@@ -721,6 +721,10 @@ impl<
     ///
     /// Returns `Ok(())` without doing anything if the session has been
     /// removed meanwhile (e.g. peer sent `EndSession` in the race window).
+    ///
+    /// For [`OutboundWork::End`], the session is removed from the table
+    /// before the peer is contacted, so that it is freed without waiting
+    /// for the peer to send an `EndSession`.
     async fn push_outbound(
         &self,
         ctx: &impl HandlerContext,
@@ -736,6 +740,17 @@ impl<
             // Session dropped concurrently — not an error, just a race.
             return Ok(());
         };
+
+        if let OutboundWork::End { .. } = work {
+            // Remove the session without waiting for an `EndSession`, which
+            // might never come.
+            self.remove_session(session_id);
+            ctx.notify_attr_changed(
+                self.endpoint_id,
+                Self::CLUSTER.id,
+                AttributeId::CurrentSessions as _,
+            );
+        }
 
         // Pre-fetch any async-supplied request payload (SDPs for
         // Offer/Answer; the ICE-candidate snapshot is similarly
