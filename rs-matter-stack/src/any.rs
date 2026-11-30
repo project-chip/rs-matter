@@ -653,9 +653,10 @@ where
         K: KvBlobStoreAccess + 't,
         U: UserTask + 't,
     {
-        // The task of the operational phase of `any_no_coex_task`, type for type, so that a
-        // firmware that runs both - commissioned and not - compiles the operational stack once.
-        // Not wrapped in `UntilBleCommWindow`, so it never hands the radio over.
+        // This builds the task of the operational phase of `any_no_coex_task`, with the same
+        // types, so that a firmware that runs both, commissioned and not, compiles the
+        // operational stack once. It is not wrapped in `UntilBleCommWindow`, so it never hands
+        // the radio over.
         async move {
             let task =
                 MatterStackWirelessTask::<'_, _, AnyNetwork, _, _, _, _, _, _, AnyCtl<'_, W>> {
