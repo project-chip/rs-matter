@@ -20,8 +20,8 @@
 use core::fmt;
 use core::num::NonZeroU8;
 
-use crate::error::{Error, ErrorCode};
 use crate::tlv::{FromTLV, TLVArray, TLVElement, TlvError, ToTLV};
+use crate::ImError;
 
 use super::{ClusterId, CmdId, EndptId, GenericPath, IMStatusCode, Status};
 
@@ -327,18 +327,20 @@ impl<'a> InvokeResp<'a> {
     /// - **`Ok(R)`** — `CmdResp::Cmd` entry; the embedded `data` is
     ///   decoded via `FromTLV` into `R`.
     /// - **`Err(_)`** — `CmdResp::Status` entry; the `IMStatusCode` is
-    ///   converted to an [`Error`]. This covers access-check failures
-    ///   (`UnsupportedAccess` etc.) and all `Unsupported*` cases
-    ///   (`UnsupportedEndpoint`, `UnsupportedCluster`, `UnsupportedCommand`)
-    ///   uniformly — the peer echoes the requested path on status, so
-    ///   the filter still catches them.
+    ///   converted to an [`ImErrorCode::Status`](crate::ImErrorCode::Status).
+    ///   This covers access-check failures (`UnsupportedAccess` etc.) and all
+    ///   `Unsupported*` cases (`UnsupportedEndpoint`, `UnsupportedCluster`,
+    ///   `UnsupportedCommand`) uniformly — the peer echoes the requested path
+    ///   on status, so the filter still catches them. A `Success` status has
+    ///   no response to decode, so it is an `InvalidResponse`.
     /// - Entries with a non-matching cluster/cmd are silently filtered
     ///   out (they belong to a *different* `.responses(...)` call).
     /// - Entries with an absent endpoint in the path are skipped
     ///   (the wire spec requires concrete paths on invoke responses;
     ///   a missing endpoint indicates a malformed response).
     ///
-    /// `R = ()` for `DefaultSuccess` commands. Codegen-emitted
+    /// This is for commands with a response. A `DefaultSuccess` command
+    /// answers with a status, so use [`Self::statuses`] for it. Codegen-emitted
     /// response structs (e.g. `MoveToLevelResponse<'a>`) implement
     /// `FromTLV` over `'a` and plug in directly.
     ///
@@ -351,7 +353,7 @@ impl<'a> InvokeResp<'a> {
         &self,
         cluster: ClusterId,
         cmd: CmdId,
-    ) -> impl Iterator<Item = (EndptId, Result<R, Error>)> + use<'_, 'a, R>
+    ) -> impl Iterator<Item = (EndptId, Result<R, ImError>)> + use<'_, 'a, R>
     where
         R: FromTLV<'a> + 'a,
     {
@@ -366,13 +368,13 @@ impl<'a> InvokeResp<'a> {
     /// commands — the ones whose IDL `output` is `DefaultSuccess` and
     /// thus carry no per-command response payload. Filters the
     /// `invoke_responses` list by `(cluster, cmd)` and yields
-    /// `(endpoint, Result<(), Error>)`:
+    /// `(endpoint, Result<(), ImError>)`:
     ///
     /// - **`Ok(())`** — a `CmdResp::Status(Success)` entry for the
     ///   given path (this is what a batched DefaultSuccess command
     ///   produces on the wire).
     /// - **`Err(_)`** — a non-`Success` `CmdResp::Status`, with the
-    ///   same `IMStatusCode`-to-[`Error`] mapping as
+    ///   same `IMStatusCode`-to-[`ImError`] mapping as
     ///   [`Self::responses`].
     /// - `CmdResp::Cmd` entries (which would indicate the peer
     ///   replied with payload data for a command we asked to be
@@ -392,7 +394,7 @@ impl<'a> InvokeResp<'a> {
         &self,
         cluster: ClusterId,
         cmd: CmdId,
-    ) -> impl Iterator<Item = (EndptId, Result<(), Error>)> + '_ {
+    ) -> impl Iterator<Item = (EndptId, Result<(), ImError>)> + '_ {
         self.invoke_responses
             .as_ref()
             .into_iter()
@@ -403,16 +405,9 @@ impl<'a> InvokeResp<'a> {
                         return None;
                     }
                     let endpoint = s.path.endpoint?;
-                    let result = if s.status.status == IMStatusCode::Success {
-                        Ok(())
-                    } else {
-                        let err: Error = s
-                            .status
-                            .status
-                            .to_error_code()
-                            .unwrap_or(ErrorCode::Failure)
-                            .into();
-                        Err(err)
+                    let result = match s.status.status {
+                        IMStatusCode::Success => Ok(()),
+                        status => Err(ImError::for_status(status)),
                     };
                     Some((endpoint, result))
                 }
@@ -422,13 +417,13 @@ impl<'a> InvokeResp<'a> {
 }
 
 /// Helper for [`InvokeResp::responses`] — extracts `(endpoint,
-/// Result<R, Error>)` from a single `CmdResp` if it matches the
+/// Result<R, ImError>)` from a single `CmdResp` if it matches the
 /// requested `(cluster, cmd)` filter.
 fn filter_cmd_resp<'a, R>(
     resp: CmdResp<'a>,
     cluster: ClusterId,
     cmd: CmdId,
-) -> Option<(EndptId, Result<R, Error>)>
+) -> Option<(EndptId, Result<R, ImError>)>
 where
     R: FromTLV<'a>,
 {
@@ -438,20 +433,14 @@ where
                 return None;
             }
             let endpoint = data.path.endpoint?;
-            Some((endpoint, R::from_tlv(&data.data).map_err(Into::into)))
+            Some((endpoint, R::from_tlv(&data.data).map_err(ImError::from)))
         }
         CmdResp::Status(s) => {
             if s.path.cluster != Some(cluster) || s.path.cmd != Some(cmd) {
                 return None;
             }
             let endpoint = s.path.endpoint?;
-            let err: Error = s
-                .status
-                .status
-                .to_error_code()
-                .unwrap_or(ErrorCode::Failure)
-                .into();
-            Some((endpoint, Err(err)))
+            Some((endpoint, Err(ImError::for_status(s.status.status))))
         }
     }
 }
@@ -461,9 +450,9 @@ where
 mod tests {
     use core::num::NonZeroU8;
 
-    use crate::error::ErrorCode;
     use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, ToTLV};
     use crate::utils::storage::WriteBuf;
+    use crate::ImErrorCode;
     use crate::IM_REVISION;
 
     use super::{
@@ -621,7 +610,10 @@ mod tests {
         );
         let (endpoint, data) = responses.next().unwrap();
         assert_eq!(endpoint, 3);
-        assert_eq!(data.unwrap_err().code(), ErrorCode::EndpointNotFound);
+        assert_eq!(
+            data.unwrap_err().code(),
+            ImErrorCode::Status(IMStatusCode::UnsupportedEndpoint)
+        );
         assert!(responses.next().is_none());
 
         let mut statuses = resp.statuses(6, 2);
@@ -630,7 +622,10 @@ mod tests {
         assert!(result.is_ok());
         let (endpoint, result) = statuses.next().unwrap();
         assert_eq!(endpoint, 2);
-        assert_eq!(result.unwrap_err().code(), ErrorCode::Busy);
+        assert_eq!(
+            result.unwrap_err().code(),
+            ImErrorCode::Status(IMStatusCode::Busy)
+        );
         assert!(statuses.next().is_none());
 
         // `statuses` ignores data-bearing entries even for a matching path

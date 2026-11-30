@@ -577,13 +577,13 @@ fn cmd_responses_trait(cluster: &Cluster, context: &IdlGenerateContext) -> Token
         let cmd_code = Literal::u32_unsuffixed(cmd.code as u32);
 
         if cmd.output == NO_RESPONSE {
-            // DefaultSuccess: iterator of (EndptId, Result<(), Error>)
+            // DefaultSuccess: iterator of (EndptId, Result<(), ImError>)
             quote!(
                 pub fn #method_name(
                     &self,
                 ) -> impl Iterator<Item = (
                     #krate::dm::EndptId,
-                    Result<(), #krate::error::Error>,
+                    Result<(), #krate::im::ImError>,
                 )> + '_ {
                     self.resp.statuses(#cluster_code, #cmd_code)
                 }
@@ -595,7 +595,7 @@ fn cmd_responses_trait(cluster: &Cluster, context: &IdlGenerateContext) -> Token
                     &self,
                 ) -> impl Iterator<Item = (
                     #krate::dm::EndptId,
-                    Result<#resp_ty<'a>, #krate::error::Error>,
+                    Result<#resp_ty<'a>, #krate::im::ImError>,
                 )> + use<'_, 'a, 'r> {
                     self.resp.responses::<#resp_ty<'a>>(#cluster_code, #cmd_code)
                 }
@@ -712,7 +712,7 @@ fn attr_responses_trait(
                 &self,
             ) -> impl Iterator<Item = (
                 #krate::dm::EndptId,
-                Result<#value_ty, #krate::error::Error>,
+                Result<#value_ty, #krate::im::ImError>,
             )> + use<'_, 'a, 'r> {
                 self.resp.attrs::<#value_ty>(#cluster_code, #attr_code)
             }
@@ -798,7 +798,7 @@ fn write_responses_trait(cluster: &Cluster, context: &IdlGenerateContext) -> Tok
                 &self,
             ) -> impl Iterator<Item = (
                 #krate::dm::EndptId,
-                Result<(), #krate::error::Error>,
+                Result<(), #krate::im::ImError>,
             )> + '_ {
                 self.resp.statuses(#cluster_code, #attr_code)
             }

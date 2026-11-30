@@ -38,10 +38,25 @@ rs_matter_utils::error_type!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ImErrorCode {
-    /// The peer answered with this status, which is not `Success`.
+    /// The peer answered with this status. Never `Success`, which is not an error.
     Status(IMStatusCode),
     /// The response cannot be decoded, or lacks what was asked for.
     InvalidResponse,
+}
+
+impl ImError {
+    /// The error for a status the peer answered with in place of data.
+    ///
+    /// A failure is `Status`. `Success` is not an error, so it is never a
+    /// `Status`: answering with it in place of data leaves out the data, which
+    /// is an `InvalidResponse`. Where `Success` is a valid answer, e.g. for a
+    /// write, the caller handles it before calling this.
+    pub(crate) fn for_status(status: IMStatusCode) -> Self {
+        match status {
+            IMStatusCode::Success => ImErrorCode::InvalidResponse.into(),
+            status => ImErrorCode::Status(status).into(),
+        }
+    }
 }
 
 /// Every TLV error is an `InvalidResponse`: the only TLV errors that reach an
@@ -187,6 +202,19 @@ mod tests {
     #[should_panic(expected = "TLV NoSpace converted to an ImError")]
     fn tlv_no_space_is_a_bug() {
         let _ = ImError::from(TlvError::new(TlvErrorCode::NoSpace));
+    }
+
+    #[test]
+    fn statuses_in_place_of_data() {
+        assert_eq!(
+            ImError::for_status(IMStatusCode::UnsupportedAttribute).code(),
+            ImErrorCode::Status(IMStatusCode::UnsupportedAttribute)
+        );
+        // `Success` carries no data
+        assert_eq!(
+            ImError::for_status(IMStatusCode::Success).code(),
+            ImErrorCode::InvalidResponse
+        );
     }
 
     #[test]

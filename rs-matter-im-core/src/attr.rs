@@ -17,8 +17,8 @@
 
 use core::num::NonZeroU8;
 
-use crate::error::{Error, ErrorCode};
 use crate::tlv::{FromTLV, Nullable, TLVArray, TLVElement, TlvError, ToTLV};
+use crate::ImError;
 use crate::{EventFilter, NodeId};
 
 use super::{AttrId, ClusterId, EndptId, EventPath, EventResp, GenericPath, IMStatusCode, Status};
@@ -325,7 +325,7 @@ impl<'a> ReportDataResp<'a> {
     /// - **`Ok(T)`** — `AttrResp::Data` entry; the embedded `data` is
     ///   decoded via `FromTLV` into `T`.
     /// - **`Err(_)`** — `AttrResp::Status` entry; the `IMStatusCode`
-    ///   becomes an [`Error`]. This catches access-check failures
+    ///   becomes an [`ImErrorCode::Status`](crate::ImErrorCode::Status). This catches access-check failures
     ///   (`UnsupportedAccess`, …) and `Unsupported{Endpoint,Cluster,Attribute}`
     ///   uniformly — the peer echoes the requested path on status, so
     ///   the filter still matches those entries.
@@ -340,7 +340,7 @@ impl<'a> ReportDataResp<'a> {
         &self,
         cluster: ClusterId,
         attr: AttrId,
-    ) -> impl Iterator<Item = (EndptId, Result<T, Error>)> + use<'_, 'a, T>
+    ) -> impl Iterator<Item = (EndptId, Result<T, ImError>)> + use<'_, 'a, T>
     where
         T: FromTLV<'a> + 'a,
     {
@@ -353,13 +353,13 @@ impl<'a> ReportDataResp<'a> {
 }
 
 /// Helper for [`ReportDataResp::attrs`] — extracts `(endpoint,
-/// Result<T, Error>)` from a single `AttrResp` if it matches the
+/// Result<T, ImError>)` from a single `AttrResp` if it matches the
 /// requested `(cluster, attr)` filter.
 fn filter_attr_resp<'a, T>(
     resp: AttrResp<'a>,
     cluster: ClusterId,
     attr: AttrId,
-) -> Option<(EndptId, Result<T, Error>)>
+) -> Option<(EndptId, Result<T, ImError>)>
 where
     T: FromTLV<'a>,
 {
@@ -369,20 +369,14 @@ where
                 return None;
             }
             let endpoint = data.path.endpoint?;
-            Some((endpoint, T::from_tlv(&data.data).map_err(Into::into)))
+            Some((endpoint, T::from_tlv(&data.data).map_err(ImError::from)))
         }
         AttrResp::Status(s) => {
             if s.path.cluster != Some(cluster) || s.path.attr != Some(attr) {
                 return None;
             }
             let endpoint = s.path.endpoint?;
-            let err: Error = s
-                .status
-                .status
-                .to_error_code()
-                .unwrap_or(ErrorCode::Failure)
-                .into();
-            Some((endpoint, Err(err)))
+            Some((endpoint, Err(ImError::for_status(s.status.status))))
         }
     }
 }
@@ -407,9 +401,9 @@ pub enum ReportDataRespTag {
 mod tests {
     use core::num::NonZeroU8;
 
-    use crate::error::ErrorCode;
     use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, TlvErrorCode, ToTLV};
     use crate::utils::storage::WriteBuf;
+    use crate::ImErrorCode;
     use crate::{IMStatusCode, IM_REVISION};
 
     use super::{
@@ -596,7 +590,10 @@ mod tests {
         assert_eq!(value.unwrap(), 7);
         let (endpoint, value) = attrs.next().unwrap();
         assert_eq!(endpoint, 2);
-        assert_eq!(value.unwrap_err().code(), ErrorCode::UnsupportedAccess);
+        assert_eq!(
+            value.unwrap_err().code(),
+            ImErrorCode::Status(IMStatusCode::UnsupportedAccess)
+        );
         assert!(attrs.next().is_none());
         drop(attrs);
 

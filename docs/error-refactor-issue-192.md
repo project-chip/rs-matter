@@ -921,8 +921,16 @@ Each commit builds and passes the tests on its own.
    Unlike the codes of the crates below, `ImErrorCode` cannot take the values of
    the legacy codes, as `Status` carries a payload, so this bridge does not
    compile to nothing. It is not on a hot path.
-6. The response helpers (`filter_attr_resp`, `filter_attr_status`,
-   `filter_cmd_resp`, `InvokeResp::responses` and `statuses`) return `ImError`.
+6. **Done.** The response helpers (`ReportDataResp::attrs`,
+   `WriteResp::statuses`, `InvokeResp::responses` and `statuses`, and the
+   `filter_*` functions behind them) return `ImError`. A peer's status is
+   `ImErrorCode::Status` with the status itself, not the nearest legacy code.
+   `ImError::for_status` makes it, and turns a `Success` where data was expected
+   into `InvalidResponse`. Before, that case was `Failure`; through the bridge it
+   is now `InvalidData`. In `codegen/src/idl/client.rs`, the cluster views that
+   forward these iterators (`<Cluster>AttrResponsesView`,
+   `<Cluster>WriteResponsesView`, `<Cluster>CmdResponsesView`) name `ImError`, and the `UnitTesting` snapshot was
+   regenerated. Nothing else needed a change.
 
 The next commits change `rs-matter-transport` and the `codegen` client template
 too.

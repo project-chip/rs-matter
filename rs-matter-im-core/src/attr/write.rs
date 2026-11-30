@@ -17,9 +17,9 @@
 
 use core::fmt;
 
-use crate::error::{Error, ErrorCode};
 use crate::tlv::{FromTLV, TLVArray, TLVElement, TlvError, ToTLV};
-use crate::{AttrData, AttrStatus};
+use crate::ImError;
+use crate::{AttrData, AttrStatus, IMStatusCode};
 use crate::{AttrId, ClusterId, EndptId};
 
 /// A request to write attributes to a Matter device.
@@ -132,7 +132,7 @@ impl<'a> WriteResp<'a> {
     /// - **`Ok(())`** — the per-attribute write succeeded
     ///   (`IMStatusCode::Success`).
     /// - **`Err(_)`** — non-`Success` status; the `IMStatusCode`
-    ///   becomes an [`Error`], covering access-check and
+    ///   becomes an [`ImErrorCode::Status`](crate::ImErrorCode::Status), covering access-check and
     ///   `Unsupported{Endpoint,Cluster,Attribute}` failures uniformly.
     /// - Entries with non-matching cluster/attr are skipped.
     /// - Entries with an absent endpoint in the path are skipped.
@@ -144,7 +144,7 @@ impl<'a> WriteResp<'a> {
         &self,
         cluster: ClusterId,
         attr: AttrId,
-    ) -> impl Iterator<Item = (EndptId, Result<(), Error>)> + '_ {
+    ) -> impl Iterator<Item = (EndptId, Result<(), ImError>)> + '_ {
         self.write_responses
             .iter()
             .filter_map(move |status| filter_attr_status(status.ok()?, cluster, attr))
@@ -152,27 +152,20 @@ impl<'a> WriteResp<'a> {
 }
 
 /// Helper for [`WriteResp::statuses`] — extracts `(endpoint, Result<(),
-/// Error>)` from a single `AttrStatus` if it matches the requested
+/// ImError>)` from a single `AttrStatus` if it matches the requested
 /// `(cluster, attr)` filter.
 fn filter_attr_status(
     s: AttrStatus,
     cluster: ClusterId,
     attr: AttrId,
-) -> Option<(EndptId, Result<(), Error>)> {
+) -> Option<(EndptId, Result<(), ImError>)> {
     if s.path.cluster != Some(cluster) || s.path.attr != Some(attr) {
         return None;
     }
     let endpoint = s.path.endpoint?;
-    let result = if s.status.status == crate::IMStatusCode::Success {
-        Ok(())
-    } else {
-        let err: Error = s
-            .status
-            .status
-            .to_error_code()
-            .unwrap_or(ErrorCode::Failure)
-            .into();
-        Err(err)
+    let result = match s.status.status {
+        IMStatusCode::Success => Ok(()),
+        status => Err(ImError::for_status(status)),
     };
     Some((endpoint, result))
 }
