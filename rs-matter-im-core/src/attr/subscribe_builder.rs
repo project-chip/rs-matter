@@ -69,7 +69,6 @@
 //! }).await
 //! ```
 
-use crate::error::Error;
 use crate::tlv::{TLVBuilder, TLVBuilderParent, TLVTag, TLVWrite, TlvError, ToTLV};
 use crate::{
     AttrPath, AttrPathArrayBuilder, DataVersionFilter, EventFilter, EventPath, SubscribeReqTag,
@@ -136,7 +135,7 @@ where
     /// value) instructs the peer to keep any existing subscriptions
     /// for this fabric+peer pair alongside the new one; `false`
     /// terminates them before establishing this subscription.
-    pub fn keep_subs(mut self, value: bool) -> Result<SubscribeReqBuilder<P, 1>, Error> {
+    pub fn keep_subs(mut self, value: bool) -> Result<SubscribeReqBuilder<P, 1>, TlvError> {
         self.p
             .writer()
             .bool(&TLVTag::Context(SubscribeReqTag::KeepSubs as u8), value)?;
@@ -154,7 +153,7 @@ where
     /// Write the mandatory `MinIntervalFloor` field (seconds). The
     /// minimum reporting interval the peer is allowed to use; the
     /// server may pick any interval at or above this floor.
-    pub fn min_int_floor(mut self, value: u16) -> Result<SubscribeReqBuilder<P, 2>, Error> {
+    pub fn min_int_floor(mut self, value: u16) -> Result<SubscribeReqBuilder<P, 2>, TlvError> {
         self.p
             .writer()
             .u16(&TLVTag::Context(SubscribeReqTag::MinIntFloor as u8), value)?;
@@ -173,7 +172,7 @@ where
     /// peer MUST report no less frequently than this even if nothing
     /// has changed (heartbeat). The server may pick any interval at
     /// or below this ceiling — see Matter Core spec.
-    pub fn max_int_ceil(mut self, value: u16) -> Result<SubscribeReqBuilder<P, 3>, Error> {
+    pub fn max_int_ceil(mut self, value: u16) -> Result<SubscribeReqBuilder<P, 3>, TlvError> {
         self.p
             .writer()
             .u16(&TLVTag::Context(SubscribeReqTag::MaxIntCeil as u8), value)?;
@@ -191,11 +190,13 @@ where
     /// Open the optional `AttributeRequests` array. Each `.push()`
     /// yields an [`AttrPathBuilder`]; close with `.end()` to advance
     /// to the next message field.
-    pub fn attr_requests(self) -> Result<AttrPathArrayBuilder<SubscribeReqBuilder<P, 4>>, Error> {
-        Ok(AttrPathArrayBuilder::new(
+    pub fn attr_requests(
+        self,
+    ) -> Result<AttrPathArrayBuilder<SubscribeReqBuilder<P, 4>>, TlvError> {
+        AttrPathArrayBuilder::new(
             SubscribeReqBuilder { p: self.p },
             &TLVTag::Context(SubscribeReqTag::AttrRequests as u8),
-        )?)
+        )
     }
 
     /// Write `AttributeRequests` from a pre-built slice. Convenience
@@ -203,7 +204,7 @@ where
     pub fn attr_requests_from(
         mut self,
         paths: &[AttrPath],
-    ) -> Result<SubscribeReqBuilder<P, 4>, Error> {
+    ) -> Result<SubscribeReqBuilder<P, 4>, TlvError> {
         let w = self.p.writer();
         w.start_array(&TLVTag::Context(SubscribeReqTag::AttrRequests as u8))?;
         for p in paths {
@@ -226,7 +227,7 @@ where
     pub fn event_requests_from(
         self,
         paths: &[EventPath],
-    ) -> Result<SubscribeReqBuilder<P, 5>, Error> {
+    ) -> Result<SubscribeReqBuilder<P, 5>, TlvError> {
         SubscribeReqBuilder::<P, 4> { p: self.p }.event_requests_from(paths)
     }
 }
@@ -239,7 +240,7 @@ where
     pub fn event_requests_from(
         mut self,
         paths: &[EventPath],
-    ) -> Result<SubscribeReqBuilder<P, 5>, Error> {
+    ) -> Result<SubscribeReqBuilder<P, 5>, TlvError> {
         let w = self.p.writer();
         w.start_array(&TLVTag::Context(SubscribeReqTag::EventRequests as u8))?;
         for p in paths {
@@ -260,7 +261,7 @@ where
     pub fn event_filters_from(
         self,
         filters: &[EventFilter],
-    ) -> Result<SubscribeReqBuilder<P, 6>, Error> {
+    ) -> Result<SubscribeReqBuilder<P, 6>, TlvError> {
         SubscribeReqBuilder::<P, 5> { p: self.p }.event_filters_from(filters)
     }
 }
@@ -272,7 +273,7 @@ where
     pub fn event_filters_from(
         self,
         filters: &[EventFilter],
-    ) -> Result<SubscribeReqBuilder<P, 6>, Error> {
+    ) -> Result<SubscribeReqBuilder<P, 6>, TlvError> {
         SubscribeReqBuilder::<P, 5> { p: self.p }.event_filters_from(filters)
     }
 }
@@ -285,7 +286,7 @@ where
     pub fn event_filters_from(
         mut self,
         filters: &[EventFilter],
-    ) -> Result<SubscribeReqBuilder<P, 6>, Error> {
+    ) -> Result<SubscribeReqBuilder<P, 6>, TlvError> {
         let w = self.p.writer();
         w.start_array(&TLVTag::Context(SubscribeReqTag::EventFilters as u8))?;
         for ef in filters {
@@ -306,7 +307,7 @@ where
     /// Write the mandatory `FabricFiltered` field, implicitly
     /// skipping `AttributeRequests`, `EventRequests`, and
     /// `EventFilters`.
-    pub fn fabric_filtered(self, value: bool) -> Result<SubscribeReqBuilder<P, 7>, Error> {
+    pub fn fabric_filtered(self, value: bool) -> Result<SubscribeReqBuilder<P, 7>, TlvError> {
         SubscribeReqBuilder::<P, 6> { p: self.p }.fabric_filtered(value)
     }
 }
@@ -315,7 +316,7 @@ impl<P> SubscribeReqBuilder<P, 4>
 where
     P: TLVBuilderParent,
 {
-    pub fn fabric_filtered(self, value: bool) -> Result<SubscribeReqBuilder<P, 7>, Error> {
+    pub fn fabric_filtered(self, value: bool) -> Result<SubscribeReqBuilder<P, 7>, TlvError> {
         SubscribeReqBuilder::<P, 6> { p: self.p }.fabric_filtered(value)
     }
 }
@@ -324,7 +325,7 @@ impl<P> SubscribeReqBuilder<P, 5>
 where
     P: TLVBuilderParent,
 {
-    pub fn fabric_filtered(self, value: bool) -> Result<SubscribeReqBuilder<P, 7>, Error> {
+    pub fn fabric_filtered(self, value: bool) -> Result<SubscribeReqBuilder<P, 7>, TlvError> {
         SubscribeReqBuilder::<P, 6> { p: self.p }.fabric_filtered(value)
     }
 }
@@ -336,7 +337,7 @@ where
     /// Write the mandatory `FabricFiltered` field. `true` (the
     /// typical value) constrains the subscription to attribute /
     /// event reports for the accessing fabric only.
-    pub fn fabric_filtered(mut self, value: bool) -> Result<SubscribeReqBuilder<P, 7>, Error> {
+    pub fn fabric_filtered(mut self, value: bool) -> Result<SubscribeReqBuilder<P, 7>, TlvError> {
         self.p.writer().bool(
             &TLVTag::Context(SubscribeReqTag::FabricFiltered as u8),
             value,
@@ -358,7 +359,7 @@ where
     pub fn dataver_filters_from(
         mut self,
         filters: &[DataVersionFilter],
-    ) -> Result<SubscribeReqBuilder<P, 8>, Error> {
+    ) -> Result<SubscribeReqBuilder<P, 8>, TlvError> {
         let w = self.p.writer();
         w.start_array(&TLVTag::Context(SubscribeReqTag::DataVersionFilters as u8))?;
         for f in filters {
@@ -378,7 +379,7 @@ where
 {
     /// Close the message struct, implicitly skipping
     /// `DataVersionFilters`. Returns the parent.
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         SubscribeReqBuilder::<P, 8> { p: self.p }.end()
     }
 }
@@ -394,7 +395,10 @@ where
     /// the optional preceding field can advance straight to setting
     /// (or auto-injecting) `InteractionModelRevision` without an
     /// explicit no-op transition.
-    pub fn interaction_model_revision(self, value: u8) -> Result<SubscribeReqBuilder<P, 9>, Error> {
+    pub fn interaction_model_revision(
+        self,
+        value: u8,
+    ) -> Result<SubscribeReqBuilder<P, 9>, TlvError> {
         SubscribeReqBuilder::<P, 8> { p: self.p }.interaction_model_revision(value)
     }
 }
@@ -410,7 +414,7 @@ where
     pub fn interaction_model_revision(
         mut self,
         value: u8,
-    ) -> Result<SubscribeReqBuilder<P, 9>, Error> {
+    ) -> Result<SubscribeReqBuilder<P, 9>, TlvError> {
         self.p
             .writer()
             .u8(&TLVTag::Context(crate::IM_REVISION_TAG), value)?;
@@ -420,7 +424,7 @@ where
     /// Close the message struct, auto-injecting
     /// `InteractionModelRevision` at its default value
     /// [`IM_REVISION`]. Returns the parent.
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         self.interaction_model_revision(IM_REVISION)?.end()
     }
 }
@@ -430,7 +434,7 @@ where
     P: TLVBuilderParent,
 {
     /// Close the message struct and return the parent.
-    pub fn end(mut self) -> Result<P, Error> {
+    pub fn end(mut self) -> Result<P, TlvError> {
         self.p.writer().end_container()?;
         Ok(self.p)
     }

@@ -404,7 +404,8 @@ async fn group_toggle(
 
     exchange
         .group_invoke_with(|b| {
-            b.push()?
+            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+            Ok(b.push()?
                 .path_from(&CmdPath::new(
                     None,
                     Some(on_off_cluster::FULL_CLUSTER.id),
@@ -412,9 +413,9 @@ async fn group_toggle(
                 ))?
                 .data(|w| {
                     w.start_struct(&TLVTag::Context(CmdDataTag::Data as u8))?;
-                    Ok(w.end_container()?)
+                    w.end_container()
                 })?
-                .end()
+                .end()?)
         })
         .await
 }

@@ -166,7 +166,7 @@ fn attr_reads_trait(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStr
             pub fn #method_name(
                 self,
                 endpoint: #krate::dm::EndptId,
-            ) -> Result<Self, #krate::error::Error> {
+            ) -> Result<Self, #krate::tlv::TlvError> {
                 let array = self.array
                     .push()?
                     .endpoint(endpoint)?
@@ -214,7 +214,7 @@ fn attr_reads_trait(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStr
             #(#attr_methods)*
 
             /// Close the wrapped array and return its parent.
-            pub fn end(self) -> Result<P, #krate::error::Error> {
+            pub fn end(self) -> Result<P, #krate::tlv::TlvError> {
                 self.array.end()
             }
         }
@@ -300,7 +300,7 @@ fn attr_writes_trait(
                 pub fn #method_name(
                     self,
                     endpoint: #krate::dm::EndptId,
-                ) -> Result<#ty, #krate::error::Error> {
+                ) -> Result<#ty, #krate::tlv::TlvError> {
                     self.array
                         .push()?
                         .path(endpoint, #cluster_code, #attr_code)?
@@ -313,7 +313,7 @@ fn attr_writes_trait(
                     self,
                     endpoint: #krate::dm::EndptId,
                     value: #ty,
-                ) -> Result<Self, #krate::error::Error> {
+                ) -> Result<Self, #krate::tlv::TlvError> {
                     let array = self.array
                         .push()?
                         .path(endpoint, #cluster_code, #attr_code)?
@@ -325,7 +325,6 @@ fn attr_writes_trait(
                                 ),
                                 w,
                             )
-                            .map_err(Into::into)
                         })?
                         .end()?;
                     Ok(Self { array })
@@ -373,7 +372,7 @@ fn attr_writes_trait(
             #(#attr_methods)*
 
             /// Close the wrapped array and return its parent.
-            pub fn end(self) -> Result<P, #krate::error::Error> {
+            pub fn end(self) -> Result<P, #krate::tlv::TlvError> {
                 self.array.end()
             }
         }
@@ -444,7 +443,7 @@ fn cmd_requests_trait(cluster: &Cluster, context: &IdlGenerateContext) -> TokenS
                             >,
                             0,
                         >,
-                        #krate::error::Error,
+                        #krate::tlv::TlvError,
                     > {
                         self.array
                             .push()?
@@ -458,7 +457,7 @@ fn cmd_requests_trait(cluster: &Cluster, context: &IdlGenerateContext) -> TokenS
                     pub fn #method_name(
                         self,
                         endpoint: #krate::dm::EndptId,
-                    ) -> Result<Self, #krate::error::Error> {
+                    ) -> Result<Self, #krate::tlv::TlvError> {
                         use #krate::tlv::TLVWrite;
                         let array = self.array
                             .push()?
@@ -467,7 +466,7 @@ fn cmd_requests_trait(cluster: &Cluster, context: &IdlGenerateContext) -> TokenS
                                 w.start_struct(&#krate::tlv::TLVTag::Context(
                                     #krate::im::CmdDataTag::Data as u8,
                                 ))?;
-                                Ok(w.end_container()?)
+                                w.end_container()
                             })?
                             .end()?;
                         Ok(Self { array })
@@ -515,7 +514,7 @@ fn cmd_requests_trait(cluster: &Cluster, context: &IdlGenerateContext) -> TokenS
             #(#cmd_methods)*
 
             /// Close the wrapped array and return its parent.
-            pub fn end(self) -> Result<P, #krate::error::Error> {
+            pub fn end(self) -> Result<P, #krate::tlv::TlvError> {
                 self.array.end()
             }
         }
@@ -993,7 +992,8 @@ fn client_trait(
                 let view = msg.invoke_requests()?.#cmd_requests_entry();
                 let req_builder = view.#view_method_name(endpoint)?;
                 let cmd_data = request(req_builder)?;
-                cmd_data.end()?.end()?.end()
+                // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError` (step 7 of the `im-core` plan)
+                Ok(cmd_data.end()?.end()?.end()?)
             }));
 
             quote!(
@@ -1037,11 +1037,12 @@ fn client_trait(
                 // empty-request command (possibly `cmd_<cmd>`
                 // on collision — see `view_cmd_method_name`);
                 // `.end()?` on the view closes the array.
-                msg.invoke_requests()?
+                // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError` (step 7 of the `im-core` plan)
+                Ok(msg.invoke_requests()?
                     .#cmd_requests_entry()
                     .#view_method_name(endpoint)?
                     .end()?
-                    .end()
+                    .end()?)
             }));
 
             quote!(
@@ -1164,12 +1165,13 @@ fn client_trait(
         let snake = idl_field_name_to_rs_name(&attr.field.field.id);
 
         let read_build = quote!(move |msg| {
-            msg.attr_requests()?
+            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError` (step 7 of the `im-core` plan)
+            Ok(msg.attr_requests()?
                 .#attr_reads_entry()
                 .#attr_method(endpoint)?
                 .end()?
                 .fabric_filtered(true)?
-                .end()
+                .end()?)
         });
 
         if is_non_scalar {
@@ -1274,11 +1276,12 @@ fn client_trait(
                 use self::#attr_writes_trait_name as _Writes;
 
                 #krate::im::write_attr(self.tx, None, move |msg| {
-                    msg.write_requests()?
+                    // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError` (step 7 of the `im-core` plan)
+                    Ok(msg.write_requests()?
                         .#attr_writes_entry()
                         .#attr_method(endpoint, value.clone())?
                         .end()?
-                        .end()
+                        .end()?)
                 })
             }
         ))

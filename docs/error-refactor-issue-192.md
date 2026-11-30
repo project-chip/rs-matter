@@ -897,9 +897,23 @@ Each commit builds and passes the tests on its own.
    `SubscribeResp::write` return `TlvError`, without the `Ok(x?)` and
    `.map_err(Into::into)` wrappers. No dependent needed a change. `bloat-check`
    on x86_64: `.text` 208 bytes smaller, `.rodata` unchanged.
-4. The builders return `TlvError`, and the closure of `CmdDataBuilder::data`
-   returns a generic `E: From<TlvError>`. Tests check `TlvErrorCode::NoSpace`.
-   Split by builder if the diff is too large to review.
+4. **Done.** The builders return `TlvError`. Tests check
+   `TlvErrorCode::NoSpace`. The closures of `CmdDataBuilder::data` and
+   `AttrDataBuilder::data` return a generic `E` with no bound, like
+   `TLVBuilder::with`, as the methods produce no error of their own. A closure
+   written as `Ok(x?)` or `x.map_err(Into::into)` no longer compiles, as nothing
+   fixes `E`; it returns the TLV call instead.
+
+   This could not stay within `im-core`: `codegen` emits client code that
+   returns the builders' results as `Error`. In `codegen/src/idl/client.rs`, the
+   cluster views (`<Cluster>AttrReadsView` and friends) return `TlvError`, and
+   the snapshot of the `UnitTesting` cluster in `idl.rs` was regenerated. The
+   closures given to `ImClient::{read,write,invoke}_with` and
+   `Exchange::group_invoke_with` must still return `Error`, so those that end on
+   a builder call are wrapped in `Ok(..?)` for now, with a `TODO` pointing to
+   step 7: four templates in `codegen`, and the closures in
+   `dm/src/clusters/time_sync/client.rs`, `rs-matter/tests/binding.rs`,
+   `tests/src/bin/light_tests.rs` and `examples/src/bin/onoff_light_switch.rs`.
 5. Add `ImError` and `ImErrorCode`, `From<TlvError> for ImError`, and the bridge
    `From<ImError> for Error` (`Status` through `to_error_code()`,
    `InvalidResponse` to `InvalidData`, as today). Nothing uses them yet.
@@ -909,8 +923,10 @@ Each commit builds and passes the tests on its own.
 The next commits change `rs-matter-transport` and the `codegen` client template
 too.
 
-7. The build closures of `ImClient` return `TlvError`. First check that the
-   generated clients' closures use `?` only on TLV calls.
+7. The build closures of `ImClient` (and `Exchange::group_invoke_with`) return
+   `TlvError`. First check that the generated clients' closures use `?` only on
+   TLV calls. Remove the `Ok(..?)` wraps that step 4 added: search for
+   `TODO: \`Ok(..?)\``.
 8. `ImClient` and the chunk traits get an associated `Error`. `read_attr`,
    `write_attr`, `invoke_cmd` and `complete_invoke` are generic over it. The
    `codegen` client template builds `ImErrorCode::Status(..)` instead of calling

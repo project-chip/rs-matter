@@ -103,7 +103,6 @@
 
 use core::marker::PhantomData;
 
-use crate::error::Error;
 use crate::tlv::{TLVBuilder, TLVBuilderParent, TLVTag, TLVWrite, TlvError};
 use crate::{AttrDataTag, AttrPathTag, WriteReqTag, IM_REVISION};
 use crate::{AttrId, ClusterId, EndptId};
@@ -167,7 +166,7 @@ where
 {
     /// Write the optional `SuppressResponse` field. Omit (don't call)
     /// to leave the field absent on the wire.
-    pub fn suppress_response(mut self, value: bool) -> Result<WriteReqBuilder<P, 1>, Error> {
+    pub fn suppress_response(mut self, value: bool) -> Result<WriteReqBuilder<P, 1>, TlvError> {
         self.p
             .writer()
             .bool(&TLVTag::Context(WriteReqTag::SuppressResponse as u8), value)?;
@@ -184,7 +183,7 @@ where
 {
     /// Write the `TimedRequest` field. Calling this from state 0
     /// implicitly skips `SuppressResponse`.
-    pub fn timed_request(self, value: bool) -> Result<WriteReqBuilder<P, 2>, Error> {
+    pub fn timed_request(self, value: bool) -> Result<WriteReqBuilder<P, 2>, TlvError> {
         WriteReqBuilder::<P, 1> { p: self.p }.timed_request(value)
     }
 }
@@ -195,7 +194,7 @@ where
 {
     /// Write the `TimedRequest` field: `true` for a write following a
     /// `TimedRequest` action.
-    pub fn timed_request(mut self, value: bool) -> Result<WriteReqBuilder<P, 2>, Error> {
+    pub fn timed_request(mut self, value: bool) -> Result<WriteReqBuilder<P, 2>, TlvError> {
         self.p
             .writer()
             .bool(&TLVTag::Context(WriteReqTag::TimedRequest as u8), value)?;
@@ -212,7 +211,7 @@ where
 {
     /// Open the `WriteRequests` array. Calling from state 0 implicitly
     /// skips `SuppressResponse` and writes `TimedRequest(false)`.
-    pub fn write_requests(self) -> Result<AttrDataArrayBuilder<WriteReqBuilder<P, 3>>, Error> {
+    pub fn write_requests(self) -> Result<AttrDataArrayBuilder<WriteReqBuilder<P, 3>>, TlvError> {
         self.timed_request(false)?.write_requests()
     }
 }
@@ -223,7 +222,7 @@ where
 {
     /// Open the `WriteRequests` array, implicitly writing
     /// `TimedRequest(false)`.
-    pub fn write_requests(self) -> Result<AttrDataArrayBuilder<WriteReqBuilder<P, 3>>, Error> {
+    pub fn write_requests(self) -> Result<AttrDataArrayBuilder<WriteReqBuilder<P, 3>>, TlvError> {
         self.timed_request(false)?.write_requests()
     }
 }
@@ -235,11 +234,11 @@ where
     /// Open the `WriteRequests` array. Each `.push()` on the returned
     /// builder starts one `AttrData` entry; close with `.end()` to
     /// return to the message builder.
-    pub fn write_requests(self) -> Result<AttrDataArrayBuilder<WriteReqBuilder<P, 3>>, Error> {
-        Ok(AttrDataArrayBuilder::new(
+    pub fn write_requests(self) -> Result<AttrDataArrayBuilder<WriteReqBuilder<P, 3>>, TlvError> {
+        AttrDataArrayBuilder::new(
             WriteReqBuilder { p: self.p },
             &TLVTag::Context(WriteReqTag::WriteRequests as u8),
-        )?)
+        )
     }
 }
 
@@ -252,7 +251,7 @@ where
 {
     /// Write the optional `MoreChunkedMessages` field. Omit (don't
     /// call — go straight to `.end()`) for single-chunk writes.
-    pub fn more_chunks(mut self, value: bool) -> Result<WriteReqBuilder<P, 4>, Error> {
+    pub fn more_chunks(mut self, value: bool) -> Result<WriteReqBuilder<P, 4>, TlvError> {
         self.p
             .writer()
             .bool(&TLVTag::Context(WriteReqTag::MoreChunked as u8), value)?;
@@ -269,7 +268,7 @@ where
 {
     /// Close the message struct, implicitly skipping
     /// `MoreChunkedMessages`. Returns the parent.
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         WriteReqBuilder::<P, 4> { p: self.p }.end()
     }
 }
@@ -285,7 +284,7 @@ where
     /// the optional preceding field can advance straight to setting
     /// (or auto-injecting) `InteractionModelRevision` without an
     /// explicit no-op transition.
-    pub fn interaction_model_revision(self, value: u8) -> Result<WriteReqBuilder<P, 5>, Error> {
+    pub fn interaction_model_revision(self, value: u8) -> Result<WriteReqBuilder<P, 5>, TlvError> {
         WriteReqBuilder::<P, 4> { p: self.p }.interaction_model_revision(value)
     }
 }
@@ -298,7 +297,10 @@ where
     /// field (Matter Core: value is `13` since Matter
     /// 1.3, unchanged in 1.4 and 1.5). Optional at the API level —
     /// omit and `end()` injects [`IM_REVISION`] automatically.
-    pub fn interaction_model_revision(mut self, value: u8) -> Result<WriteReqBuilder<P, 5>, Error> {
+    pub fn interaction_model_revision(
+        mut self,
+        value: u8,
+    ) -> Result<WriteReqBuilder<P, 5>, TlvError> {
         self.p
             .writer()
             .u8(&TLVTag::Context(crate::IM_REVISION_TAG), value)?;
@@ -308,7 +310,7 @@ where
     /// Close the message struct, auto-injecting
     /// `InteractionModelRevision` at its default value
     /// [`IM_REVISION`]. Returns the parent.
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         self.interaction_model_revision(IM_REVISION)?.end()
     }
 }
@@ -318,7 +320,7 @@ where
     P: TLVBuilderParent,
 {
     /// Close the message struct and return the parent.
-    pub fn end(mut self) -> Result<P, Error> {
+    pub fn end(mut self) -> Result<P, TlvError> {
         self.p.writer().end_container()?;
         Ok(self.p)
     }
@@ -379,13 +381,13 @@ where
 
     /// Start a new `AttrData` entry. The returned [`AttrDataBuilder`]
     /// terminates with `.end()` which returns this array builder.
-    pub fn push(self) -> Result<AttrDataBuilder<Self, 0>, Error> {
+    pub fn push(self) -> Result<AttrDataBuilder<Self, 0>, TlvError> {
         // Each AttrData is an anonymous-tagged struct (we're inside an array).
-        Ok(AttrDataBuilder::new(self, &TLVTag::Anonymous)?)
+        AttrDataBuilder::new(self, &TLVTag::Anonymous)
     }
 
     /// Close the array and return the message builder.
-    pub fn end(mut self) -> Result<P, Error> {
+    pub fn end(mut self) -> Result<P, TlvError> {
         self.p.writer().end_container()?;
         Ok(self.p)
     }
@@ -485,7 +487,7 @@ where
     /// Omit (don't call) for unconditional writes; subsequent `path*`
     /// methods are also available on state 0 and implicitly skip
     /// this field.
-    pub fn data_version(mut self, value: u32) -> Result<AttrDataBuilder<P, 1>, Error> {
+    pub fn data_version(mut self, value: u32) -> Result<AttrDataBuilder<P, 1>, TlvError> {
         self.p
             .writer()
             .u32(&TLVTag::Context(AttrDataTag::DataVer as u8), value)?;
@@ -510,7 +512,7 @@ where
         endpoint: EndptId,
         cluster: ClusterId,
         attr: AttrId,
-    ) -> Result<AttrDataBuilder<P, 2>, Error> {
+    ) -> Result<AttrDataBuilder<P, 2>, TlvError> {
         AttrDataBuilder::<P, 1> {
             p: self.p,
             _f: PhantomData,
@@ -521,7 +523,7 @@ where
     /// Write the path from an existing [`crate::AttrPath`],
     /// implicitly skipping `DataVersion`. Used by the
     /// snapshot→streaming bridge in `ImClient::write`.
-    pub fn path_from(self, path: &crate::AttrPath) -> Result<AttrDataBuilder<P, 2>, Error> {
+    pub fn path_from(self, path: &crate::AttrPath) -> Result<AttrDataBuilder<P, 2>, TlvError> {
         AttrDataBuilder::<P, 1> {
             p: self.p,
             _f: PhantomData,
@@ -543,7 +545,7 @@ where
         endpoint: EndptId,
         cluster: ClusterId,
         attr: AttrId,
-    ) -> Result<AttrDataBuilder<P, 2>, Error> {
+    ) -> Result<AttrDataBuilder<P, 2>, TlvError> {
         let w = self.p.writer();
         w.start_list(&TLVTag::Context(AttrDataTag::Path as u8))?;
         w.u16(&TLVTag::Context(AttrPathTag::Endpoint as u8), endpoint)?;
@@ -561,7 +563,7 @@ where
     /// pre-built `AttrPath` (which may carry wildcards or
     /// `list_index`) is re-emitted faithfully. New call sites should
     /// prefer [`Self::path`].
-    pub fn path_from(mut self, path: &crate::AttrPath) -> Result<AttrDataBuilder<P, 2>, Error> {
+    pub fn path_from(mut self, path: &crate::AttrPath) -> Result<AttrDataBuilder<P, 2>, TlvError> {
         use crate::tlv::ToTLV;
         path.to_tlv(&TLVTag::Context(AttrDataTag::Path as u8), self.p.writer())?;
         Ok(AttrDataBuilder {
@@ -598,9 +600,9 @@ where
     /// // A codegen-emitted typed helper that already knows the tag:
     /// .data(|w| on_off::write_on_time_value(60u16, w))?
     /// ```
-    pub fn data<F>(mut self, f: F) -> Result<AttrDataBuilder<P, 3>, Error>
+    pub fn data<F, E>(mut self, f: F) -> Result<AttrDataBuilder<P, 3>, E>
     where
-        F: FnOnce(&mut P::Write) -> Result<(), Error>,
+        F: FnOnce(&mut P::Write) -> Result<(), E>,
     {
         f(self.p.writer())?;
         Ok(AttrDataBuilder {
@@ -625,7 +627,7 @@ where
     ///
     /// Soundness of the phantom typestate advance: see
     /// [`CmdDataBuilder::data_builder`].
-    pub fn data_builder<B>(self) -> Result<B, Error>
+    pub fn data_builder<B>(self) -> Result<B, TlvError>
     where
         B: TLVBuilder<AttrDataBuilder<P, 3>>,
     {
@@ -633,7 +635,7 @@ where
             p: self.p,
             _f: PhantomData,
         };
-        Ok(B::new(advanced, &TLVTag::Context(AttrDataTag::Data as u8))?)
+        B::new(advanced, &TLVTag::Context(AttrDataTag::Data as u8))
     }
 }
 
@@ -643,7 +645,7 @@ where
 {
     /// Close the `AttrData` struct and return the array builder so
     /// the caller can `.push()` another entry or `.end()` the array.
-    pub fn end(mut self) -> Result<P, Error> {
+    pub fn end(mut self) -> Result<P, TlvError> {
         self.p.writer().end_container()?;
         Ok(self.p)
     }
@@ -682,10 +684,9 @@ where
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use crate::error::{Error, ErrorCode};
     use crate::tlv::{
         Nullable, Octets, OctetsBuilder, TLVArray, TLVBuilderParent, TLVElement, TLVTag, TLVWrite,
-        TLVWriteParent, ToTLVArrayBuilder,
+        TLVWriteParent, TlvError, TlvErrorCode, ToTLVArrayBuilder,
     };
     use crate::utils::storage::WriteBuf;
     use crate::{AttrData, AttrPath, WriteReq, IM_REVISION};
@@ -720,7 +721,7 @@ mod tests {
             .unwrap()
             .path(1, 6, 0x4001)
             .unwrap()
-            .data(|w| Ok(w.u16(&TLVTag::Context(2), 60)?))
+            .data(|w| w.u16(&TLVTag::Context(2), 60))
             .unwrap()
             .end()
             .unwrap()
@@ -912,10 +913,10 @@ mod tests {
     fn push_entry<P: TLVBuilderParent>(
         arr: AttrDataArrayBuilder<P>,
         attr: u32,
-    ) -> Result<AttrDataArrayBuilder<P>, Error> {
+    ) -> Result<AttrDataArrayBuilder<P>, TlvError> {
         arr.push()?
             .path(1, 6, attr)?
-            .data(|w| Ok(w.u32(&TLVTag::Context(2), 0xDEAD_BEEF)?))?
+            .data(|w| w.u32(&TLVTag::Context(2), 0xDEAD_BEEF))?
             .end()
     }
 
@@ -944,7 +945,7 @@ mod tests {
                     written += 1;
                 }
                 Err(e) => {
-                    assert_eq!(e.code(), ErrorCode::NoSpace);
+                    assert_eq!(e.code(), TlvErrorCode::NoSpace);
                     break tail;
                 }
             }
