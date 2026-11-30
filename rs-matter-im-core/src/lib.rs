@@ -55,6 +55,7 @@ mod error;
 
 pub use attr::*;
 pub use client::*;
+pub use error::{ImError, ImErrorCode};
 pub use event::*;
 pub use invoke::*;
 pub use invoke_builder::*;

@@ -914,9 +914,13 @@ Each commit builds and passes the tests on its own.
    step 7: four templates in `codegen`, and the closures in
    `dm/src/clusters/time_sync/client.rs`, `rs-matter/tests/binding.rs`,
    `tests/src/bin/light_tests.rs` and `examples/src/bin/onoff_light_switch.rs`.
-5. Add `ImError` and `ImErrorCode`, `From<TlvError> for ImError`, and the bridge
-   `From<ImError> for Error` (`Status` through `to_error_code()`,
-   `InvalidResponse` to `InvalidData`, as today). Nothing uses them yet.
+5. **Done.** Add `ImError` and `ImErrorCode`, `From<TlvError> for ImError`, and
+   the bridge `From<ImErrorCode> for ErrorCode` (`Status` through
+   `to_error_code()`, `InvalidResponse` to `InvalidData`, as today), which
+   `error_type!` uses for `From<ImError> for Error`. Nothing uses them yet.
+   Unlike the codes of the crates below, `ImErrorCode` cannot take the values of
+   the legacy codes, as `Status` carries a payload, so this bridge does not
+   compile to nothing. It is not on a hot path.
 6. The response helpers (`filter_attr_resp`, `filter_attr_status`,
    `filter_cmd_resp`, `InvokeResp::responses` and `statuses`) return `ImError`.
 

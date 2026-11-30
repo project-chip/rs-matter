@@ -17,12 +17,72 @@
 
 //! The errors of `rs-matter-im-core`, and the bridge to the legacy `Error`.
 
+use crate::tlv::{TlvError, TlvErrorCode};
 use crate::IMStatusCode;
 
 // TODO: The legacy error, re-exported so that the modules of this crate can keep
 // naming it as `crate::error::Error` until each is converted. Remove once nothing
 // outside of the bridge below uses it.
 pub(crate) use rs_matter_utils::error::{Error, ErrorCode};
+
+rs_matter_utils::error_type!(
+    /// The error of `rs-matter-im-core`.
+    pub ImError, ImErrorCode
+);
+
+/// The errors raised when reading a peer's response to an Interaction Model
+/// request.
+///
+/// A failure to read a request, or to build one, is a [`TlvError`]; this crate
+/// raises nothing else on its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ImErrorCode {
+    /// The peer answered with this status, which is not `Success`.
+    Status(IMStatusCode),
+    /// The response cannot be decoded, or lacks what was asked for.
+    InvalidResponse,
+}
+
+/// Every TLV error is an `InvalidResponse`: the only TLV errors that reach an
+/// `ImError` come from decoding a response, and no caller can act on why it could
+/// not be decoded. The TLV code is logged here, and with `alloc` and `backtrace`
+/// the `TlvError` is kept as the source.
+///
+/// Do not use this for a TLV error raised while building a request: a `NoSpace`
+/// there means the request did not fit, not that the response was invalid.
+impl From<TlvError> for ImError {
+    fn from(err: TlvError) -> Self {
+        match err.code() {
+            TlvErrorCode::NoSpace => {
+                // Only the TLV writer raises `NoSpace`, so this is a request-side
+                // error that its caller should have handled
+                warn!("TLV NoSpace converted to an ImError: a request-side error was not handled");
+                debug_assert!(false, "TLV NoSpace converted to an ImError");
+            }
+            code => debug!("Invalid response: {:?}", code),
+        }
+
+        err.convert(ImErrorCode::InvalidResponse).into()
+    }
+}
+
+// TODO: Remove this bridge once all dependent crates have been refactored to
+// explicitly handle `ImError`.
+impl From<ImErrorCode> for ErrorCode {
+    fn from(value: ImErrorCode) -> Self {
+        match value {
+            ImErrorCode::Status(status) => status.to_error_code().unwrap_or(ErrorCode::Failure),
+            ImErrorCode::InvalidResponse => ErrorCode::InvalidData,
+        }
+    }
+}
+
+impl From<ImErrorCode> for Error {
+    fn from(value: ImErrorCode) -> Self {
+        ErrorCode::from(value).into()
+    }
+}
 
 impl From<ErrorCode> for IMStatusCode {
     fn from(e: ErrorCode) -> Self {
@@ -91,5 +151,61 @@ impl IMStatusCode {
             Self::InvalidInState => Some(ErrorCode::InvalidInState),
             _ => Some(ErrorCode::Failure),
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn code_is_one_byte() {
+        // `InvalidResponse` takes one of the values that `IMStatusCode` leaves unused
+        assert_eq!(core::mem::size_of::<ImErrorCode>(), 1);
+    }
+
+    #[test]
+    fn tlv_errors_are_invalid_responses() {
+        for code in [
+            TlvErrorCode::Malformed,
+            TlvErrorCode::TypeMismatch,
+            TlvErrorCode::NotFound,
+            TlvErrorCode::InvalidValue,
+            TlvErrorCode::CapacityExceeded,
+            TlvErrorCode::UnexpectedNull,
+        ] {
+            assert_eq!(
+                ImError::from(TlvError::new(code)).code(),
+                ImErrorCode::InvalidResponse
+            );
+        }
+    }
+
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "TLV NoSpace converted to an ImError")]
+    fn tlv_no_space_is_a_bug() {
+        let _ = ImError::from(TlvError::new(TlvErrorCode::NoSpace));
+    }
+
+    #[test]
+    fn bridge_to_legacy_error() {
+        let legacy = |code: ImErrorCode| Error::from(ImError::new(code)).code();
+
+        assert_eq!(
+            legacy(ImErrorCode::Status(IMStatusCode::UnsupportedAttribute)),
+            ErrorCode::AttributeNotFound
+        );
+        assert_eq!(
+            legacy(ImErrorCode::Status(IMStatusCode::Busy)),
+            ErrorCode::Busy
+        );
+        // A status without a legacy code of its own
+        assert_eq!(
+            legacy(ImErrorCode::Status(IMStatusCode::Timeout)),
+            ErrorCode::Failure
+        );
+        assert_eq!(legacy(ImErrorCode::InvalidResponse), ErrorCode::InvalidData);
     }
 }
