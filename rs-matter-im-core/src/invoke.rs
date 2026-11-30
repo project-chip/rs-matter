@@ -21,7 +21,7 @@ use core::fmt;
 use core::num::NonZeroU8;
 
 use crate::error::{Error, ErrorCode};
-use crate::tlv::{FromTLV, TLVArray, TLVElement, ToTLV};
+use crate::tlv::{FromTLV, TLVArray, TLVElement, TlvError, ToTLV};
 
 use super::{ClusterId, CmdId, EndptId, GenericPath, IMStatusCode, Status};
 
@@ -226,30 +226,28 @@ impl<'a> InvReq<'a> {
     }
 
     /// Return `true` if the request indicates that the response should be suppressed.
-    pub fn suppress_response(&self) -> Result<bool, Error> {
-        Ok(self
-            .0
+    pub fn suppress_response(&self) -> Result<bool, TlvError> {
+        self.0
             .r#struct()?
             .find_ctx(0)?
             .non_empty()
             .map(|t| t.bool())
-            .unwrap_or(Ok(false))?)
+            .unwrap_or(Ok(false))
     }
 
     /// Return `true` if the request indicates that it is a timed request.
-    pub fn timed_request(&self) -> Result<bool, Error> {
-        Ok(self
-            .0
+    pub fn timed_request(&self) -> Result<bool, TlvError> {
+        self.0
             .r#struct()?
             .find_ctx(1)?
             .non_empty()
             .map(|t| t.bool())
-            .unwrap_or(Ok(false))?)
+            .unwrap_or(Ok(false))
     }
 
     /// Return the invocation requests contained in this request.
-    pub fn inv_requests(&self) -> Result<Option<TLVArray<'a, CmdData<'a>>>, Error> {
-        Option::from_tlv(&self.0.r#struct()?.find_ctx(2)?).map_err(Into::into)
+    pub fn inv_requests(&self) -> Result<Option<TLVArray<'a, CmdData<'a>>>, TlvError> {
+        Option::from_tlv(&self.0.r#struct()?.find_ctx(2)?)
     }
 }
 

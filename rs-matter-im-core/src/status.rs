@@ -19,8 +19,7 @@
 
 use core::num::NonZeroU8;
 
-use crate::error::Error;
-use crate::tlv::{FromTLV, TagType, ToTLV};
+use crate::tlv::{FromTLV, TagType, TlvError, ToTLV};
 use crate::utils::storage::WriteBuf;
 
 use super::{IMStatusCode, IM_REVISION};
@@ -80,13 +79,12 @@ impl Default for StatusResp {
 }
 
 impl StatusResp {
-    pub fn write(wb: &mut WriteBuf, status: IMStatusCode) -> Result<(), Error> {
+    pub fn write(wb: &mut WriteBuf, status: IMStatusCode) -> Result<(), TlvError> {
         Self {
             status,
             ..Default::default()
         }
         .to_tlv(&TagType::Anonymous, &mut *wb)
-        .map_err(Into::into)
     }
 }
 

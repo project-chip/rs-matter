@@ -18,7 +18,7 @@
 use core::num::NonZeroU8;
 
 use crate::error::{Error, ErrorCode};
-use crate::tlv::{FromTLV, Nullable, TLVArray, TLVElement, ToTLV};
+use crate::tlv::{FromTLV, Nullable, TLVArray, TLVElement, TlvError, ToTLV};
 use crate::{EventFilter, NodeId};
 
 use super::{AttrId, ClusterId, EndptId, EventPath, EventResp, GenericPath, IMStatusCode, Status};
@@ -262,21 +262,21 @@ pub enum ReportDataReq<'a> {
 }
 
 impl<'a> ReportDataReq<'a> {
-    pub fn attr_requests(&self) -> Result<Option<TLVArray<'a, AttrPath>>, Error> {
+    pub fn attr_requests(&self) -> Result<Option<TLVArray<'a, AttrPath>>, TlvError> {
         match self {
             Self::Read(req) => req.attr_requests(),
             Self::Subscribe(req) | Self::SubscribeReport(req) => req.attr_requests(),
         }
     }
 
-    pub fn event_requests(&self) -> Result<Option<TLVArray<'a, EventPath>>, Error> {
+    pub fn event_requests(&self) -> Result<Option<TLVArray<'a, EventPath>>, TlvError> {
         match self {
             Self::Read(req) => req.event_requests(),
             Self::Subscribe(req) | Self::SubscribeReport(req) => req.event_requests(),
         }
     }
 
-    pub fn dataver_filters(&self) -> Result<Option<TLVArray<'_, DataVersionFilter>>, Error> {
+    pub fn dataver_filters(&self) -> Result<Option<TLVArray<'_, DataVersionFilter>>, TlvError> {
         match self {
             Self::Read(req) => req.dataver_filters(),
             Self::Subscribe(req) => req.dataver_filters(),
@@ -284,14 +284,14 @@ impl<'a> ReportDataReq<'a> {
         }
     }
 
-    pub fn event_filters(&self) -> Result<Option<TLVArray<'_, EventFilter>>, Error> {
+    pub fn event_filters(&self) -> Result<Option<TLVArray<'_, EventFilter>>, TlvError> {
         match self {
             Self::Read(req) => req.event_filters(),
             Self::Subscribe(req) | Self::SubscribeReport(req) => req.event_filters(),
         }
     }
 
-    pub fn fabric_filtered(&self) -> Result<bool, Error> {
+    pub fn fabric_filtered(&self) -> Result<bool, TlvError> {
         match self {
             Self::Read(req) => req.fabric_filtered(),
             Self::Subscribe(req) | Self::SubscribeReport(req) => req.fabric_filtered(),

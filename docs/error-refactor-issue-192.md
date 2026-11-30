@@ -892,10 +892,11 @@ Each commit builds and passes the tests on its own.
    re-exports the legacy `Error` and `ErrorCode` to the rest of the crate for now,
    so no other file changes.
 2. **Done.** `GenericPath::not_wildcard` returns an `Option`.
-3. The request accessors (`read.rs`, `subscribe.rs`, `InvReq` in `invoke.rs`, the
-   ones in `attr.rs` and `write.rs`) and `StatusResp::write` return `TlvError`,
-   without the `Ok(x?)` and `.map_err(Into::into)` wrappers. Measure the flash
-   saved with `bloat-check`.
+3. **Done.** The request accessors (`read.rs`, `subscribe.rs`, `InvReq` in
+   `invoke.rs`, the ones in `attr.rs` and `write.rs`), `StatusResp::write` and
+   `SubscribeResp::write` return `TlvError`, without the `Ok(x?)` and
+   `.map_err(Into::into)` wrappers. No dependent needed a change. `bloat-check`
+   on x86_64: `.text` 208 bytes smaller, `.rodata` unchanged.
 4. The builders return `TlvError`, and the closure of `CmdDataBuilder::data`
    returns a generic `E: From<TlvError>`. Tests check `TlvErrorCode::NoSpace`.
    Split by builder if the diff is too large to review.
