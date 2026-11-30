@@ -891,7 +891,7 @@ Each commit builds and passes the tests on its own.
 1. **Done.** Move the legacy bridge into a new `src/error.rs`, unchanged. It
    re-exports the legacy `Error` and `ErrorCode` to the rest of the crate for now,
    so no other file changes.
-2. `GenericPath::not_wildcard` returns an `Option`.
+2. **Done.** `GenericPath::not_wildcard` returns an `Option`.
 3. The request accessors (`read.rs`, `subscribe.rs`, `InvReq` in `invoke.rs`, the
    ones in `attr.rs` and `write.rs`) and `StatusResp::write` return `TlvError`,
    without the `Ok(x?)` and `.map_err(Into::into)` wrappers. Measure the flash

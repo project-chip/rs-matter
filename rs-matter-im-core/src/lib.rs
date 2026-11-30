@@ -36,7 +36,6 @@
 use num::FromPrimitive;
 use num_derive::FromPrimitive;
 
-use crate::error::{Error, ErrorCode};
 use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, TlvError, TlvErrorCode, ToTLV, TLV};
 
 // The dependencies, under the names the code uses for them
@@ -214,15 +213,15 @@ impl GenericPath {
         }
     }
 
-    /// Return Ok, if the path is non wildcard, otherwise returns an error
-    pub fn not_wildcard(&self) -> Result<(EndptId, ClusterId, u32), Error> {
+    /// Return the endpoint, cluster and leaf, if the path is not a wildcard
+    pub fn not_wildcard(&self) -> Option<(EndptId, ClusterId, u32)> {
         match *self {
             GenericPath {
                 endpoint: Some(e),
                 cluster: Some(c),
                 leaf: Some(l),
-            } => Ok((e, c, l)),
-            _ => Err(ErrorCode::Invalid.into()),
+            } => Some((e, c, l)),
+            _ => None,
         }
     }
 
@@ -252,7 +251,7 @@ mod tests {
     fn generic_path_wildcard_helpers() {
         let concrete = GenericPath::new(Some(1), Some(6), Some(0));
         assert!(!concrete.is_wildcard());
-        assert_eq!(concrete.not_wildcard().unwrap(), (1, 6, 0));
+        assert_eq!(concrete.not_wildcard(), Some((1, 6, 0)));
 
         for wildcard in [
             GenericPath::new(None, Some(6), Some(0)),
@@ -261,10 +260,7 @@ mod tests {
             GenericPath::default(),
         ] {
             assert!(wildcard.is_wildcard());
-            assert_eq!(
-                wildcard.not_wildcard().unwrap_err().code(),
-                ErrorCode::Invalid
-            );
+            assert_eq!(wildcard.not_wildcard(), None);
         }
     }
 
