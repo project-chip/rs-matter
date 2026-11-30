@@ -809,3 +809,113 @@ compiles to nothing. A TLV error converts to `InvalidFormat`, or to
 
 `FileAttestationTrustStore::from_directory` skips the files it cannot use, so
 reading the directory is its only failure, and it returns a `std::io::Error`.
+
+## `rs-matter-im-core` (in progress)
+
+This section is the working plan for the step. Replace it with a record like the
+ones above once the step is done.
+
+### What the crate raises
+
+Outside of TLV, the crate raises few errors of its own. They are all on the client
+side, where a peer's response is read:
+
+- The response cannot be decoded, or lacks what was asked for. Today this is
+  `InvalidData` in `client.rs`, or a `TlvError` widened to `Error`.
+- The peer answered with a non-success status. Today the status is turned into a
+  legacy code with `to_error_code().unwrap_or(Failure)`.
+
+On the server side, `rs-matter-im` calls the request accessors and handles their
+`TlvError` itself, so it never needs an `im-core` error.
+
+### The codes
+
+```rust
+pub enum ImErrorCode {
+    /// The peer answered with this non-success status.
+    Status(IMStatusCode),
+    /// The response cannot be decoded, or lacks what was asked for.
+    InvalidResponse,
+}
+```
+
+`IMStatusCode` has unused values, so `InvalidResponse` fits in one of them and
+`ImErrorCode` is one byte. A test checks this.
+
+`From<TlvError> for ImError` gives `InvalidResponse` for every code, and logs the
+`TlvErrorCode` with `debug!`: no caller can act on why a peer's response could not
+be decoded, and with `alloc` and `backtrace` the `TlvError` is kept as the source
+anyway. `NoSpace` comes only from the TLV writer, so it can only reach `ImError`
+when the caller failed to handle an error while building a request. That is a bug,
+so the `From` logs it with `warn!` and has a `debug_assert!`.
+
+Functions whose only failures are TLV failures return `TlvError` rather than
+wrapping it: the request accessors, `StatusResp::write` and the builders.
+
+`GenericPath::not_wildcard` returns an `Option`, as a wildcard path is an answer,
+not a failure.
+
+### `ImClient`
+
+`ImClient` is implemented outside of this crate (in `rs-matter-transport`), and its
+implementations fail for reasons `im-core` cannot express: timeouts, a session that
+is gone. So the trait gets an associated `type Error: From<TlvError> + From<ImError>`.
+`transport` sets it to the legacy `Error` for now, and to its own error on its step.
+
+The build closures only build the request, so they return `TlvError`, not
+`Self::Error`. The `response()` accessors of the chunk traits only parse what was
+received, so they return `ImError`.
+
+For the `transport` step: `From<ImError> for TransportError` must keep
+`Status(IMStatusCode)`. Generic code only passes the error along, and the
+application, which knows the concrete type, is the one that branches on e.g.
+`UnsupportedAttribute`.
+
+### The bridge
+
+`src/error.rs` holds everything that names the legacy `Error` or `ErrorCode`:
+`From<ErrorCode> for IMStatusCode`, `From<Error> for IMStatusCode` (how `im` and
+`dm` turn a handler's error into a status), `IMStatusCode::to_error_code()`
+(still used by `transport`, `dm` and the `codegen` client template), and
+`From<ImError> for Error`. They have to live here because `rs-matter-utils` cannot
+see `IMStatusCode`.
+
+The module is private: `rs-matter-im` glob-re-exports this crate, and a public
+`error` module would clash with its own `error` import. `ImError` and
+`ImErrorCode` are re-exported at the root.
+
+### Commits
+
+Each commit builds and passes the tests on its own.
+
+1. **Done.** Move the legacy bridge into a new `src/error.rs`, unchanged. It
+   re-exports the legacy `Error` and `ErrorCode` to the rest of the crate for now,
+   so no other file changes.
+2. `GenericPath::not_wildcard` returns an `Option`.
+3. The request accessors (`read.rs`, `subscribe.rs`, `InvReq` in `invoke.rs`, the
+   ones in `attr.rs` and `write.rs`) and `StatusResp::write` return `TlvError`,
+   without the `Ok(x?)` and `.map_err(Into::into)` wrappers. Measure the flash
+   saved with `bloat-check`.
+4. The builders return `TlvError`, and the closure of `CmdDataBuilder::data`
+   returns a generic `E: From<TlvError>`. Tests check `TlvErrorCode::NoSpace`.
+   Split by builder if the diff is too large to review.
+5. Add `ImError` and `ImErrorCode`, `From<TlvError> for ImError`, and the bridge
+   `From<ImError> for Error` (`Status` through `to_error_code()`,
+   `InvalidResponse` to `InvalidData`, as today). Nothing uses them yet.
+6. The response helpers (`filter_attr_resp`, `filter_attr_status`,
+   `filter_cmd_resp`, `InvokeResp::responses` and `statuses`) return `ImError`.
+
+The next commits change `rs-matter-transport` and the `codegen` client template
+too.
+
+7. The build closures of `ImClient` return `TlvError`. First check that the
+   generated clients' closures use `?` only on TLV calls.
+8. `ImClient` and the chunk traits get an associated `Error`. `read_attr`,
+   `write_attr`, `invoke_cmd` and `complete_invoke` are generic over it. The
+   `codegen` client template builds `ImErrorCode::Status(..)` instead of calling
+   `to_error_code()`.
+9. The chunk `response()` accessors, `attr_data` and `cmd_status` return
+   `ImError`. This removes the last `ErrorCode::InvalidData` from `client.rs`.
+10. Tests that check legacy codes check the new ones. Only `error.rs` names
+    `Error` or `ErrorCode`; drop the re-export from it.
+11. Replace this section with the record of the step.
