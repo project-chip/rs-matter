@@ -250,7 +250,7 @@ where
         kv: K,
         gen_diag: &'t dyn GenDiag,
         comm_policy: &'t dyn CommPolicy,
-        user: U,
+        mut user: U,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
     where
         W: ThreadDriver,
@@ -259,24 +259,40 @@ where
         K: KvBlobStoreAccess + 't,
         U: UserTask + 't,
     {
-        // There is no BLE phase, so the phantom net-ctl type is an irrelevant placeholder.
-        // The task is not wrapped in `UntilBleCommWindow`, so it never hands the radio over.
-        thread.run(
-            MatterStackWirelessTask::<'_, _, _, _, _, _, _, _, _, NoopWirelessNetCtl> {
-                stack: self,
-                gen_diag,
-                comm_policy,
-                networks,
-                crypto,
-                handler,
-                kv,
-                user_task: user,
-                net_type: NetworkType::Thread,
-                btp: None,
-                _network: PhantomData::<fn() -> wireless::Thread>,
-                _net_ctl: PhantomData,
-            },
-        )
+        // The task of the operational phase of `thread_no_coex_task`, type for type, so that a
+        // firmware that runs both - commissioned and not - compiles the operational stack once.
+        // Not wrapped in `UntilBleCommWindow`, so it never hands the radio over.
+        async move {
+            ThreadDriver::run(
+                thread,
+                MatterStackWirelessTask::<
+                    '_,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    _,
+                    <W as ThreadDriver>::NetCtl<'_>,
+                > {
+                    stack: self,
+                    gen_diag,
+                    comm_policy,
+                    networks,
+                    crypto: &crypto,
+                    handler: &handler,
+                    kv: &kv,
+                    user_task: &mut user,
+                    net_type: NetworkType::Thread,
+                    btp: None,
+                    _network: PhantomData::<fn() -> wireless::Thread>,
+                    _net_ctl: PhantomData,
+                },
+            )
+            .await
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

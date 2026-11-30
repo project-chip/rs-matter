@@ -16,9 +16,13 @@
  */
 
 //! The IP network stack, as far as the Matter stack needs one: UDP sockets
-//! that speak the network traits of the transport.
+//! that speak the network traits of the transport. For anything else, a task
+//! that knows its platform gets the platform's own stack with
+//! [`NetStack::run_native`].
 
+use core::any::TypeId;
 use core::future::{pending, ready, Future};
+use core::mem::ManuallyDrop;
 use core::net::{Ipv4Addr, SocketAddr};
 
 use rs_matter_transport::network::tcp::{NoTcp, TcpNetwork, TcpNetworkSockets};
@@ -57,6 +61,22 @@ pub trait NetStack: MaybeSendSync {
     fn tcp(&self) -> Option<impl NetTcpStack + '_> {
         None::<NoTcp>
     }
+
+    /// Run `task` with the platform's own network stack, if it is the one the task
+    /// runs with; `None` if it is not, or if the platform does not offer its stack.
+    ///
+    /// This is for what the platform's stack can do beyond this trait, such as
+    /// stream TCP sockets or DNS lookups, in a task that knows which platform it runs
+    /// on, e.g. a [`UserTask`](crate::UserTask).
+    ///
+    /// An implementation hands over its stack with [`NativeStackId::downcast`].
+    fn run_native<T, O>(&self, _task: T) -> impl Future<Output = Option<O>> + MaybeSend
+    where
+        T: for<'a> NativeTask<'a, Output = O>,
+        O: MaybeSend,
+    {
+        ready(None)
+    }
 }
 
 impl<T> NetStack for &T
@@ -80,6 +100,66 @@ where
     fn tcp(&self) -> Option<impl NetTcpStack + '_> {
         (*self).tcp()
     }
+
+    fn run_native<N, O>(&self, task: N) -> impl Future<Output = Option<O>> + MaybeSend
+    where
+        N: for<'a> NativeTask<'a, Output = O>,
+        O: MaybeSend,
+    {
+        (*self).run_native(task)
+    }
+}
+
+/// The identity of a platform's own network stack, for [`NetStack::run_native`].
+///
+/// The platform defines a type for its stack, which names the stack's handle as
+/// `NativeStack<'a>`, for the lifetime `'a` of the stack's resources. Being
+/// `'static`, that type can be compared with another, which the handle cannot.
+pub trait NativeStackId: 'static {
+    /// The handle of the stack.
+    type NativeStack<'a>;
+
+    /// `stack` as the handle of the stack `N`: `Ok` if `N` is this stack, else `Err`
+    /// with `stack` as it was.
+    ///
+    /// For implementations of [`NetStack::run_native`].
+    fn downcast<'a, N>(
+        stack: Self::NativeStack<'a>,
+    ) -> Result<N::NativeStack<'a>, Self::NativeStack<'a>>
+    where
+        N: NativeStackId,
+    {
+        if TypeId::of::<Self>() == TypeId::of::<N>() {
+            let stack = ManuallyDrop::new(stack);
+
+            // SAFETY: `Self` and `N` are the same type, so `Self::NativeStack<'a>` and
+            // `N::NativeStack<'a>` are the same type too, and `stack` is moved rather
+            // than copied
+            Ok(unsafe { core::mem::transmute_copy(&*stack) })
+        } else {
+            Err(stack)
+        }
+    }
+}
+
+/// A task that runs with a platform's own network stack, for the lifetime `'a` of
+/// the stack's resources; see [`NetStack::run_native`].
+///
+/// The task does not know `'a`, as it implements this trait for every `'a`, so it can
+/// neither keep the stack, nor give it anything borrowed for less than `'static`,
+/// such as socket buffers.
+pub trait NativeTask<'a>: MaybeSend {
+    /// The stack the task runs with.
+    type StackId: NativeStackId;
+
+    /// What the task returns.
+    type Output: MaybeSend;
+
+    /// Run the task with `stack`.
+    fn run(
+        self,
+        stack: <Self::StackId as NativeStackId>::NativeStack<'a>,
+    ) -> impl Future<Output = Self::Output> + MaybeSend;
 }
 
 /// An operational Matter-over-TCP network stack.
@@ -360,4 +440,153 @@ pub trait NetSocket: MaybeSend {
 
     /// Split the socket, so that it can send and receive at the same time.
     fn split(&mut self) -> (Self::Send<'_>, Self::Receive<'_>, Self::Multicast<'_>);
+}
+
+#[cfg(test)]
+mod tests {
+    use core::future::{ready, Future};
+    use core::net::{Ipv4Addr, SocketAddr};
+
+    use rs_matter_transport::network::NoNetwork;
+    use rs_matter_utils::error::{Error, ErrorCode};
+    use rs_matter_utils::sync::MaybeSend;
+
+    use super::{NativeStackId, NativeTask, NetSocket, NetStack};
+
+    /// A platform's stack, whose handle borrows the stack's state
+    struct Platform;
+
+    impl NativeStackId for Platform {
+        type NativeStack<'a> = &'a u32;
+    }
+
+    /// Another platform's stack
+    struct Other;
+
+    impl NativeStackId for Other {
+        type NativeStack<'a> = &'a str;
+    }
+
+    /// The platform's `NetStack`, which offers its own stack
+    struct PlatformNetStack<'a>(&'a u32);
+
+    impl NetStack for PlatformNetStack<'_> {
+        type Socket<'s>
+            = NoSocket
+        where
+            Self: 's;
+
+        fn bind(
+            &self,
+            _addr: SocketAddr,
+            _ipv4_interface: Ipv4Addr,
+            _ipv6_interface: u32,
+        ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
+            ready(Err(ErrorCode::NoNetworkInterface.into()))
+        }
+
+        fn run_native<T, O>(&self, task: T) -> impl Future<Output = Option<O>> + MaybeSend
+        where
+            T: for<'a> NativeTask<'a, Output = O>,
+            O: MaybeSend,
+        {
+            let run = Platform::downcast::<<T as NativeTask<'_>>::StackId>(self.0)
+                .ok()
+                .map(|stack| task.run(stack));
+
+            async move {
+                match run {
+                    Some(run) => Some(run.await),
+                    None => None,
+                }
+            }
+        }
+    }
+
+    /// A `NetStack` which does not offer its own stack
+    struct PlainNetStack;
+
+    impl NetStack for PlainNetStack {
+        type Socket<'s>
+            = NoSocket
+        where
+            Self: 's;
+
+        fn bind(
+            &self,
+            _addr: SocketAddr,
+            _ipv4_interface: Ipv4Addr,
+            _ipv6_interface: u32,
+        ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
+            ready(Err(ErrorCode::NoNetworkInterface.into()))
+        }
+    }
+
+    enum NoSocket {}
+
+    impl NetSocket for NoSocket {
+        type Send<'a> = NoNetwork;
+        type Receive<'a> = NoNetwork;
+        type Multicast<'a> = NoNetwork;
+
+        fn split(&mut self) -> (Self::Send<'_>, Self::Receive<'_>, Self::Multicast<'_>) {
+            match *self {}
+        }
+    }
+
+    /// Reads the platform's stack
+    struct Read;
+
+    impl<'a> NativeTask<'a> for Read {
+        type StackId = Platform;
+        type Output = u32;
+
+        async fn run(self, stack: &'a u32) -> u32 {
+            *stack
+        }
+    }
+
+    /// Wants the other platform's stack
+    struct Len;
+
+    impl<'a> NativeTask<'a> for Len {
+        type StackId = Other;
+        type Output = usize;
+
+        async fn run(self, stack: &'a str) -> usize {
+            stack.len()
+        }
+    }
+
+    /// Run `task` through a `NetStack` the caller knows only by its trait
+    fn run<S, T, O>(net_stack: S, task: T) -> Option<O>
+    where
+        S: NetStack,
+        T: for<'a> NativeTask<'a, Output = O>,
+        O: MaybeSend,
+    {
+        futures_lite::future::block_on(net_stack.run_native(task))
+    }
+
+    #[test]
+    fn runs_with_the_platform_stack() {
+        let state = 7;
+        let net_stack = PlatformNetStack(&state);
+
+        assert_eq!(run(&net_stack, Read), Some(7));
+        assert_eq!(run(&net_stack, Len), None);
+    }
+
+    #[test]
+    fn runs_with_no_stack_by_default() {
+        assert_eq!(run(PlainNetStack, Read), None);
+    }
+
+    #[test]
+    fn downcasts_only_to_the_same_stack() {
+        let state = 7;
+
+        assert_eq!(Platform::downcast::<Platform>(&state).ok(), Some(&7));
+        assert_eq!(Platform::downcast::<Other>(&state).err(), Some(&7));
+    }
 }
