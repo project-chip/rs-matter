@@ -644,7 +644,7 @@ where
         kv: K,
         gen_diag: &'t dyn GenDiag,
         comm_policy: &'t dyn CommPolicy,
-        user: U,
+        mut user: U,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
     where
         W: AnyDriver + EthernetDriver + ThreadDriver + WifiDriver + 't,
@@ -653,24 +653,27 @@ where
         K: KvBlobStoreAccess + 't,
         U: UserTask + 't,
     {
-        // There is no BLE phase, and the task is not wrapped in `UntilBleCommWindow`, so it
-        // never hands the radio over.
-        let task = MatterStackWirelessTask::<'_, _, AnyNetwork, _, _, _, _, _, _, AnyCtl<'t, W>> {
-            stack: self,
-            gen_diag,
-            comm_policy,
-            networks,
-            net_type,
-            btp: None,
-            crypto,
-            handler,
-            kv,
-            user_task: user,
-            _network: PhantomData,
-            _net_ctl: PhantomData,
-        };
-
+        // This builds the task of the operational phase of `any_no_coex_task`, with the same
+        // types, so that a firmware that runs both, commissioned and not, compiles the
+        // operational stack once. It is not wrapped in `UntilBleCommWindow`, so it never hands
+        // the radio over.
         async move {
+            let task =
+                MatterStackWirelessTask::<'_, _, AnyNetwork, _, _, _, _, _, _, AnyCtl<'_, W>> {
+                    stack: self,
+                    gen_diag,
+                    comm_policy,
+                    networks,
+                    net_type,
+                    btp: None,
+                    crypto: &crypto,
+                    handler: &handler,
+                    kv: &kv,
+                    user_task: &mut user,
+                    _network: PhantomData,
+                    _net_ctl: PhantomData,
+                };
+
             match net_type {
                 NetworkType::Ethernet => EthernetDriver::run(driver, task).await,
                 NetworkType::Wifi => WifiDriver::run(driver, task).await,
