@@ -943,14 +943,14 @@ fn client_trait(
             if cmd.output == NO_RESPONSE {
                 (
                     quote!(),
-                    quote!(impl core::future::Future<Output = Result<(), #krate::error::Error>>),
+                    quote!(impl core::future::Future<Output = Result<(), T::Error>>),
                     quote!(#krate::im::invoke_cmd(self.tx, None, #build)),
                 )
             } else {
                 let handle = ident(&format!("{}Handle", cmd.output));
                 (
                     quote!(async),
-                    quote!(Result<#handle<T::InvokeChunk>, #krate::error::Error>),
+                    quote!(Result<#handle<T::InvokeChunk>, T::Error>),
                     quote!(
                         let chunk = #krate::im::ImClient::invoke_with(self.tx, None, #build).await?;
 
@@ -1094,37 +1094,17 @@ fn client_trait(
                 /// value points into the transaction's RX buffer, which
                 /// stays valid until this handle is dropped or
                 /// `.complete()`d.
-                pub fn response(&self) -> Result<#resp_ty<'_>, #krate::error::Error> {
-                    let invoke_resp = #krate::im::ImInvokeChunk::response(&self.chunk)?
-                        .ok_or(#krate::error::ErrorCode::InvalidData)?;
-                    let invoke_responses = invoke_resp
-                        .invoke_responses
-                        .as_ref()
-                        .ok_or(#krate::error::ErrorCode::InvalidData)?;
-                    let cmd_resp = invoke_responses
-                        .iter()
-                        .next()
-                        .ok_or(#krate::error::ErrorCode::InvalidData)?
-                        .map_err(|_| #krate::error::ErrorCode::InvalidData)?;
-                    match cmd_resp {
-                        #krate::im::CmdResp::Cmd(data) => {
-                            #krate::tlv::FromTLV::from_tlv(&data.data).map_err(Into::into)
-                        }
-                        #krate::im::CmdResp::Status(s) => {
-                            Err(s.status
-                                .status
-                                .to_error_code()
-                                .unwrap_or(#krate::error::ErrorCode::Failure)
-                                .into())
-                        }
-                    }
+                pub fn response(&self) -> Result<#resp_ty<'_>, C::Error> {
+                    let resp = #krate::im::ImInvokeChunk::response(&self.chunk)?;
+
+                    #krate::im::cmd_response(resp).map_err(Into::into)
                 }
 
                 /// Send the trailing `StatusResponse(Success)` and close
                 /// the transaction. Call this once after the borrowed
                 /// response is no longer needed. Forgetting it lets the
                 /// peer time out and resend — functional but wasteful.
-                pub fn complete(self) -> impl core::future::Future<Output = Result<(), #krate::error::Error>> {
+                pub fn complete(self) -> impl core::future::Future<Output = Result<(), C::Error>> {
                     #krate::im::complete_invoke(self.chunk)
                 }
             }
@@ -1204,8 +1184,8 @@ fn client_trait(
                 pub fn #method_name<R>(
                     self,
                     endpoint: #krate::dm::EndptId,
-                    f: impl FnOnce(Result<#value_ty, #krate::error::Error>) -> R,
-                ) -> impl core::future::Future<Output = Result<R, #krate::error::Error>> {
+                    f: impl FnOnce(Result<#value_ty, #krate::im::ImError>) -> R,
+                ) -> impl core::future::Future<Output = Result<R, T::Error>> {
                     use self::#attr_reads_trait_name as _Reads;
 
                     #krate::im::read_attr_with(self.tx, #read_build, move |data| {
@@ -1232,7 +1212,7 @@ fn client_trait(
                 pub fn #method_name(
                     self,
                     endpoint: #krate::dm::EndptId,
-                ) -> impl core::future::Future<Output = Result<#value_ty, #krate::error::Error>> {
+                ) -> impl core::future::Future<Output = Result<#value_ty, T::Error>> {
                     use self::#attr_reads_trait_name as _Reads;
 
                     #krate::im::read_attr(self.tx, #read_build)
@@ -1272,7 +1252,7 @@ fn client_trait(
                 self,
                 endpoint: #krate::dm::EndptId,
                 value: #value_ty,
-            ) -> impl core::future::Future<Output = Result<(), #krate::error::Error>> {
+            ) -> impl core::future::Future<Output = Result<(), T::Error>> {
                 use self::#attr_writes_trait_name as _Writes;
 
                 #krate::im::write_attr(self.tx, None, move |msg| {

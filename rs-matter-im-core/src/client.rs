@@ -23,13 +23,13 @@
 
 use core::future::Future;
 
-use crate::error::{Error, ErrorCode};
+use crate::error::Error;
 use crate::tlv::{FromTLV, TLVBuilderParent, TLVElement};
 use crate::utils::sync::MaybeSend;
 
 use super::{
-    AttrResp, CmdResp, IMStatusCode, InvReqBuilder, InvokeResp, ReadReqBuilder, ReportDataResp,
-    SubscribeReqBuilder, WriteReqBuilder, WriteResp,
+    AttrResp, CmdResp, IMStatusCode, ImError, ImErrorCode, InvReqBuilder, InvokeResp,
+    ReadReqBuilder, ReportDataResp, SubscribeReqBuilder, WriteReqBuilder, WriteResp,
 };
 
 /// The client side of a single Interaction Model transaction with a peer: one
@@ -48,7 +48,14 @@ use super::{
 ///
 /// The generated per-cluster `<Cluster>Client` traits build on this trait, and add
 /// single-shot methods for the commands and the attributes of the cluster.
+///
+/// The `build` closures return the legacy `Error` for now: they fill the requests
+/// with the builders that `codegen` generates for the cluster structs, which still
+/// return it.
 pub trait ImClient: Sized {
+    /// The error of the transaction: a failure of the exchange, or of the request
+    /// or the response.
+    type Error: From<ImError>;
     /// The sender of a Read request, which is also the parent of its builder.
     type ReadSender: TLVBuilderParent;
     /// The sender of a Write request, which is also the parent of its builder.
@@ -58,11 +65,11 @@ pub trait ImClient: Sized {
     /// The sender of a Subscribe request, which is also the parent of its builder.
     type SubscribeSender: TLVBuilderParent;
     /// A chunk of the response to a Read request.
-    type ReadChunk: ImReadChunk;
+    type ReadChunk: ImReadChunk<Error = Self::Error>;
     /// The response to a Write request.
-    type WriteHandle: ImWriteHandle;
+    type WriteHandle: ImWriteHandle<Error = Self::Error>;
     /// A chunk of the response to an Invoke request.
-    type InvokeChunk: ImInvokeChunk;
+    type InvokeChunk: ImInvokeChunk<Error = Self::Error>;
     /// A chunk of the priming reports of a subscription.
     type SubscribeChunk;
 
@@ -70,12 +77,13 @@ pub trait ImClient: Sized {
     fn read_with<B>(
         self,
         build: B,
-    ) -> impl Future<Output = Result<Self::ReadChunk, Error>> + MaybeSend
+    ) -> impl Future<Output = Result<Self::ReadChunk, Self::Error>> + MaybeSend
     where
         B: FnMut(ReadReqBuilder<Self::ReadSender>) -> Result<Self::ReadSender, Error> + MaybeSend;
 
     /// Return a sender for driving a Read request manually.
-    fn read_sender(self) -> impl Future<Output = Result<Self::ReadSender, Error>> + MaybeSend;
+    fn read_sender(self)
+        -> impl Future<Output = Result<Self::ReadSender, Self::Error>> + MaybeSend;
 
     /// Send a Write request and return the response.
     ///
@@ -85,7 +93,7 @@ pub trait ImClient: Sized {
         self,
         timed_timeout_ms: Option<u16>,
         build: B,
-    ) -> impl Future<Output = Result<Self::WriteHandle, Error>> + MaybeSend
+    ) -> impl Future<Output = Result<Self::WriteHandle, Self::Error>> + MaybeSend
     where
         B: FnMut(WriteReqBuilder<Self::WriteSender>) -> Result<Self::WriteSender, Error>
             + MaybeSend;
@@ -96,7 +104,7 @@ pub trait ImClient: Sized {
     fn write_sender(
         self,
         timed_timeout_ms: Option<u16>,
-    ) -> impl Future<Output = Result<Self::WriteSender, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<Self::WriteSender, Self::Error>> + MaybeSend;
 
     /// Send an Invoke request and return the first chunk of the response.
     ///
@@ -106,7 +114,7 @@ pub trait ImClient: Sized {
         self,
         timed_timeout_ms: Option<u16>,
         build: B,
-    ) -> impl Future<Output = Result<Self::InvokeChunk, Error>> + MaybeSend
+    ) -> impl Future<Output = Result<Self::InvokeChunk, Self::Error>> + MaybeSend
     where
         B: FnMut(InvReqBuilder<Self::InvokeSender>) -> Result<Self::InvokeSender, Error>
             + MaybeSend;
@@ -117,7 +125,7 @@ pub trait ImClient: Sized {
     fn invoke_sender(
         self,
         timed_timeout_ms: Option<u16>,
-    ) -> impl Future<Output = Result<Self::InvokeSender, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<Self::InvokeSender, Self::Error>> + MaybeSend;
 
     /// Send a Subscribe request and return the first chunk of the priming reports.
     ///
@@ -126,7 +134,7 @@ pub trait ImClient: Sized {
     fn subscribe_with<B>(
         self,
         build: B,
-    ) -> impl Future<Output = Result<Self::SubscribeChunk, Error>> + MaybeSend
+    ) -> impl Future<Output = Result<Self::SubscribeChunk, Self::Error>> + MaybeSend
     where
         B: FnMut(
                 SubscribeReqBuilder<Self::SubscribeSender>,
@@ -136,41 +144,50 @@ pub trait ImClient: Sized {
     /// Return a sender for driving a Subscribe request manually.
     fn subscribe_sender(
         self,
-    ) -> impl Future<Output = Result<Self::SubscribeSender, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<Self::SubscribeSender, Self::Error>> + MaybeSend;
 }
 
 /// A chunk of the response to a Read request.
 pub trait ImReadChunk: Sized {
+    /// The error of the transaction, see [`ImClient::Error`].
+    type Error: From<ImError>;
+
     /// The response carried by this chunk.
-    fn response(&self) -> Result<ReportDataResp<'_>, Error>;
+    fn response(&self) -> Result<ReportDataResp<'_>, Self::Error>;
 
     /// Acknowledge this chunk and return the next one, or `None` if this was
     /// the last one.
-    fn complete(self) -> impl Future<Output = Result<Option<Self>, Error>> + MaybeSend;
+    fn complete(self) -> impl Future<Output = Result<Option<Self>, Self::Error>> + MaybeSend;
 }
 
 /// A chunk of the response to an Invoke request.
 pub trait ImInvokeChunk: Sized {
+    /// The error of the transaction, see [`ImClient::Error`].
+    type Error: From<ImError>;
+
     /// The response carried by this chunk, or `None` if the peer replied with
     /// a status only.
-    fn response(&self) -> Result<Option<InvokeResp<'_>>, Error>;
+    fn response(&self) -> Result<Option<InvokeResp<'_>>, Self::Error>;
 
     /// Acknowledge this chunk and return the next one, or `None` if this was
     /// the last one.
-    fn complete(self) -> impl Future<Output = Result<Option<Self>, Error>> + MaybeSend;
+    fn complete(self) -> impl Future<Output = Result<Option<Self>, Self::Error>> + MaybeSend;
 }
 
 /// The response to a Write request.
 pub trait ImWriteHandle {
+    /// The error of the transaction, see [`ImClient::Error`].
+    type Error: From<ImError>;
+
     /// The response.
-    fn response(&self) -> Result<WriteResp<'_>, Error>;
+    fn response(&self) -> Result<WriteResp<'_>, Self::Error>;
 }
 
 /// Send a Read request for a single attribute and return its value.
 ///
 /// If the peer replies with an error, or the value cannot be decoded, the error is
 /// returned without consuming the rest of the response.
-pub async fn read_attr<T, B, V>(tx: T, build: B) -> Result<V, Error>
+pub async fn read_attr<T, B, V>(tx: T, build: B) -> Result<V, T::Error>
 where
     T: ImClient,
     B: FnMut(ReadReqBuilder<T::ReadSender>) -> Result<T::ReadSender, Error> + MaybeSend,
@@ -178,7 +195,7 @@ where
 {
     let mut chunk = tx.read_with(build).await?;
 
-    let value = V::from_tlv(&attr_data(chunk.response()?)??)?;
+    let value = V::from_tlv(&attr_data(chunk.response()?)??).map_err(ImError::from)?;
 
     while let Some(next) = chunk.complete().await? {
         chunk = next;
@@ -191,11 +208,11 @@ where
 /// while the response is still available.
 ///
 /// `f` also gets the error if the peer replied with an error for the attribute.
-pub async fn read_attr_with<T, B, F, R>(tx: T, build: B, f: F) -> Result<R, Error>
+pub async fn read_attr_with<T, B, F, R>(tx: T, build: B, f: F) -> Result<R, T::Error>
 where
     T: ImClient,
     B: FnMut(ReadReqBuilder<T::ReadSender>) -> Result<T::ReadSender, Error> + MaybeSend,
-    F: for<'a> FnOnce(Result<TLVElement<'a>, Error>) -> R,
+    F: for<'a> FnOnce(Result<TLVElement<'a>, ImError>) -> R,
 {
     let mut chunk = tx.read_with(build).await?;
 
@@ -209,7 +226,11 @@ where
 }
 
 /// Send a Write request and return an error if the peer failed any of the writes.
-pub async fn write_attr<T, B>(tx: T, timed_timeout_ms: Option<u16>, build: B) -> Result<(), Error>
+pub async fn write_attr<T, B>(
+    tx: T,
+    timed_timeout_ms: Option<u16>,
+    build: B,
+) -> Result<(), T::Error>
 where
     T: ImClient,
     B: FnMut(WriteReqBuilder<T::WriteSender>) -> Result<T::WriteSender, Error> + MaybeSend,
@@ -217,10 +238,10 @@ where
     let handle = tx.write_with(timed_timeout_ms, build).await?;
 
     for status in handle.response()?.write_responses.iter() {
-        let status = status?.status.status;
+        let status = status.map_err(ImError::from)?.status.status;
 
         if status != IMStatusCode::Success {
-            return Err(status_error(status));
+            return Err(ImError::for_status(status).into());
         }
     }
 
@@ -231,21 +252,30 @@ where
 /// peer failed the command.
 ///
 /// The response is acknowledged in either case.
-pub async fn invoke_cmd<T, B>(tx: T, timed_timeout_ms: Option<u16>, build: B) -> Result<(), Error>
+pub async fn invoke_cmd<T, B>(
+    tx: T,
+    timed_timeout_ms: Option<u16>,
+    build: B,
+) -> Result<(), T::Error>
 where
     T: ImClient,
     B: FnMut(InvReqBuilder<T::InvokeSender>) -> Result<T::InvokeSender, Error> + MaybeSend,
 {
     let chunk = tx.invoke_with(timed_timeout_ms, build).await?;
 
-    let status = cmd_status(&chunk);
+    let status = match chunk.response() {
+        Ok(Some(resp)) => invoke_status(&resp).map_err(Into::into),
+        // A `StatusResponse(Success)` in place of an `InvokeResponse` means the command succeeded
+        Ok(None) => Ok(()),
+        Err(err) => Err(err),
+    };
     let completed = complete_invoke(chunk).await;
 
     status.and(completed)
 }
 
 /// Acknowledge the provided chunk and all the chunks following it.
-pub async fn complete_invoke<C: ImInvokeChunk>(mut chunk: C) -> Result<(), Error> {
+pub async fn complete_invoke<C: ImInvokeChunk>(mut chunk: C) -> Result<(), C::Error> {
     while let Some(next) = chunk.complete().await? {
         chunk = next;
     }
@@ -257,48 +287,56 @@ pub async fn complete_invoke<C: ImInvokeChunk>(mut chunk: C) -> Result<(), Error
 ///
 /// The outer error is for a malformed response, the inner one is for the peer
 /// replying with an error for the attribute.
-fn attr_data(resp: ReportDataResp<'_>) -> Result<Result<TLVElement<'_>, Error>, Error> {
-    let attr_reports = resp.attr_reports.as_ref().ok_or(ErrorCode::InvalidData)?;
-
-    let attr_resp = attr_reports
+fn attr_data(resp: ReportDataResp<'_>) -> Result<Result<TLVElement<'_>, ImError>, ImError> {
+    let attr_resp = resp
+        .attr_reports
+        .as_ref()
+        .ok_or(ImErrorCode::InvalidResponse)?
         .iter()
         .next()
-        .ok_or(ErrorCode::InvalidData)?
-        .map_err(|_| ErrorCode::InvalidData)?;
+        .ok_or(ImErrorCode::InvalidResponse)??;
 
     Ok(match attr_resp {
         AttrResp::Data(data) => Ok(data.data),
-        AttrResp::Status(status) => Err(status_error(status.status.status)),
+        AttrResp::Status(status) => Err(ImError::for_status(status.status.status)),
     })
 }
 
 /// Return the status of the single command without a response in a response to an
 /// Invoke request.
-///
-/// A `StatusResponse(Success)` in place of an `InvokeResponse` means the command succeeded.
-fn cmd_status<C: ImInvokeChunk>(chunk: &C) -> Result<(), Error> {
-    let Some(resp) = chunk.response()? else {
-        return Ok(());
-    };
-
+fn invoke_status(resp: &InvokeResp<'_>) -> Result<(), ImError> {
     let cmd_resp = resp
         .invoke_responses
         .as_ref()
-        .ok_or(ErrorCode::InvalidData)?
+        .ok_or(ImErrorCode::InvalidResponse)?
         .iter()
         .next()
-        .ok_or(ErrorCode::InvalidData)?
-        .map_err(|_| ErrorCode::InvalidData)?;
+        .ok_or(ImErrorCode::InvalidResponse)??;
 
     match cmd_resp {
         CmdResp::Status(status) if status.status.status != IMStatusCode::Success => {
-            Err(status_error(status.status.status))
+            Err(ImError::for_status(status.status.status))
         }
         // Data for a command that has none still means the peer ran it
         _ => Ok(()),
     }
 }
 
-fn status_error(status: IMStatusCode) -> Error {
-    status.to_error_code().unwrap_or(ErrorCode::Failure).into()
+/// Return the response of the single command in a response to an Invoke request.
+///
+/// For the generated response handles: an Invoke request with a single command is
+/// never chunked, so its response is the first and only entry.
+pub fn cmd_response<'a, R: FromTLV<'a>>(resp: Option<InvokeResp<'a>>) -> Result<R, ImError> {
+    let cmd_resp = resp
+        .ok_or(ImErrorCode::InvalidResponse)?
+        .invoke_responses
+        .ok_or(ImErrorCode::InvalidResponse)?
+        .iter()
+        .next()
+        .ok_or(ImErrorCode::InvalidResponse)??;
+
+    match cmd_resp {
+        CmdResp::Cmd(data) => Ok(R::from_tlv(&data.data)?),
+        CmdResp::Status(status) => Err(ImError::for_status(status.status.status)),
+    }
 }

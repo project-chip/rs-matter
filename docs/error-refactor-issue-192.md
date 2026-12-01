@@ -384,6 +384,78 @@ generic over the caller's error with a `From<TlvError>` bound, because their
 bodies do TLV work of their own. Cluster handlers pass closures to them, so
 whatever `dm-core` ends up with has to implement `From<TlvError>`.
 
+### A shape for the handler error
+
+The only TLV code that `rs-matter-im` acts on is `NoSpace`: it chunks the
+response. The only status it acts on is `CONSTRAINT_ERROR` when it reads the
+items of a list one by one (`rs-matter-im/src/lib.rs`): a handler such as
+`desc.rs` returns it when the index runs past the end, and the IM takes it as the
+end of the list. Every other error becomes a status. So this is enough:
+
+```rust
+pub enum DmErrorCode {
+    /// The TLV writer ran out of room: chunk, do not report.
+    NoSpace,
+    /// Any other TLV failure, collapsed and logged.
+    Tlv,
+    /// A failure to report as this status, e.g. `ConstraintError`.
+    Status(IMStatusCode),
+}
+```
+
+Like `ImErrorCode`, the two variants without a payload fit in values that
+`IMStatusCode` leaves unused, so the code is one byte. `From<TlvError>` gives
+`NoSpace` for `NoSpace` and `Tlv` for the rest, so `?` works in the handlers.
+
+This also fixes a bug that exists today. `TlvErrorCode::CapacityExceeded` has the
+numeric value of the legacy `ErrorCode::ConstraintError`, so a TLV failure in a
+handler that reads a list item is taken for the end of the list. `Tlv` and
+`Status(ConstraintError)` cannot be confused.
+
+Collapsing `Tlv` changes some statuses. Today a TLV error becomes a status by its
+code: `CapacityExceeded` and `UnexpectedNull` give `CONSTRAINT_ERROR`, `NotFound`
+gives `NOT_FOUND`, the rest `FAILURE`. With `Tlv`, the IM picks the status by
+where it happened, as "Where errors are handled" above asks: `INVALID_COMMAND`
+for a command field, `CONSTRAINT_ERROR` for an attribute value. On the read path
+it hardly matters, as the TLV writer raises only `NoSpace`.
+
+### Handlers that end on a builder call
+
+The builders that `codegen` generates for the cluster structs
+(`codegen/src/idl/struct_out.rs`) only do TLV work, but still return the legacy
+`Error`. They should return `TlvError`. Most handlers end on one of them:
+
+```rust
+fn device_type_list<P: TLVBuilderParent>(..) -> Result<P, Error> {
+    ...
+    builder.end()   // the builder's own Result
+}
+```
+
+When the builders return `TlvError` and the handlers anything else, that tail no
+longer type-checks: `?` converts an error in the middle of a chain, but not the
+value of the tail. Trying it showed 214 such places in `rs-matter-dm` and 4 in
+`rs-matter-onboard`. The ways out:
+
+- Wrap each tail, `Ok(builder.end()?)`. This copies the `Ok` value, often a
+  builder of a few words, from one `Result` into the other, and at
+  `opt-level = "z"` the copy and the branch stay even when the error conversion
+  compiles to nothing. About 10 bytes each on x86_64: step 3 of `im-core` removed
+  21 such wraps and saved 208 bytes. Only the handlers that a firmware links
+  count, so for a device with a handful of clusters this is a few hundred bytes.
+- Make the builders generic over the caller's error, `E: From<TlvError>`. The
+  tail then type-checks, but every `?` in a chain leaves `E` open ("type
+  annotations needed"), as `CmdDataBuilder::data` showed in step 4 of `im-core`.
+  Not workable.
+- Give `DmError` a copy of every `TlvErrorCode`, so the builders can return it.
+  This goes against one error per crate, collapsed where the detail stops being
+  actionable.
+
+So the wraps are the way, with their cost measured on thumbv7em for a realistic
+set of clusters before the step. Converting the struct builders in the same step
+fixes each handler once, in its final form. Doing it before would wrap every tail
+in `Error` first, and change it again here.
+
 ---
 
 # Appendix A - ErrorCode / IMStatusCode usage by crate (production code only)
@@ -859,12 +931,28 @@ not a failure.
 
 `ImClient` is implemented outside of this crate (in `rs-matter-transport`), and its
 implementations fail for reasons `im-core` cannot express: timeouts, a session that
-is gone. So the trait gets an associated `type Error: From<TlvError> + From<ImError>`.
-`transport` sets it to the legacy `Error` for now, and to its own error on its step.
+is gone. So the trait gets an associated `type Error: From<ImError>`. `transport`
+sets it to the legacy `Error` for now, and to its own error on its step.
 
-The build closures only build the request, so they return `TlvError`, not
-`Self::Error`. The `response()` accessors of the chunk traits only parse what was
-received, so they return `ImError`.
+The bound is `From<ImError>` only, not also `From<TlvError>`: the generic code in
+`im-core` and `codegen` meets a TLV error only when it decodes a response, and
+that is an `InvalidResponse`. Without the bound, a `?` cannot pass such an error
+on as a `TlvError` by mistake. A TLV error raised while building a request (e.g.
+`NoSpace`) is the implementor's to handle, and the implementor knows its own
+error type.
+
+The build closures only build the request, so they should return `TlvError`, not
+`Self::Error`. But the closure of a command with fields fills them with the
+builder that `codegen` generates for the request struct, and those builders still
+return the legacy `Error`. So the closures keep returning `Error` until the
+`dm-core` step converts the struct builders (see "Handlers that end on a builder
+call" above). This is the one place where `im-core` still names `Error` outside of
+the bridge.
+
+The chunk traits (`ImReadChunk`, `ImInvokeChunk`, `ImWriteHandle`) have the same
+associated `Error`, and `ImClient` ties theirs to its own. Their `response()`
+returns it too, not `ImError`: the implementations in `transport` first get the
+received message from the exchange, which can fail for reasons of the exchange.
 
 For the `transport` step: `From<ImError> for TransportError` must keep
 `Status(IMStatusCode)`. Generic code only passes the error along, and the
@@ -929,22 +1017,44 @@ Each commit builds and passes the tests on its own.
    into `InvalidResponse`. Before, that case was `Failure`; through the bridge it
    is now `InvalidData`. In `codegen/src/idl/client.rs`, the cluster views that
    forward these iterators (`<Cluster>AttrResponsesView`,
-   `<Cluster>WriteResponsesView`, `<Cluster>CmdResponsesView`) name `ImError`, and the `UnitTesting` snapshot was
-   regenerated. Nothing else needed a change.
+   `<Cluster>WriteResponsesView`, `<Cluster>CmdResponsesView`) name `ImError`,
+   and the `UnitTesting` snapshot was regenerated. Nothing else needed a change.
 
 The next commits change `rs-matter-transport` and the `codegen` client template
 too.
 
-7. The build closures of `ImClient` (and `Exchange::group_invoke_with`) return
-   `TlvError`. First check that the generated clients' closures use `?` only on
-   TLV calls. Remove the `Ok(..?)` wraps that step 4 added: search for
-   `TODO: \`Ok(..?)\``.
-8. `ImClient` and the chunk traits get an associated `Error`. `read_attr`,
-   `write_attr`, `invoke_cmd` and `complete_invoke` are generic over it. The
-   `codegen` client template builds `ImErrorCode::Status(..)` instead of calling
-   `to_error_code()`.
-9. The chunk `response()` accessors, `attr_data` and `cmd_status` return
-   `ImError`. This removes the last `ErrorCode::InvalidData` from `client.rs`.
-10. Tests that check legacy codes check the new ones. Only `error.rs` names
-    `Error` or `ErrorCode`; drop the re-export from it.
+7. **Moved to the `dm-core` + `codegen` step.** The build closures of `ImClient`
+   (and `Exchange::group_invoke_with`) return `TlvError`. Trying it showed that
+   the closures of commands with fields call the generated struct builders, which
+   still return `Error`, so those must return `TlvError` first. That change
+   touches the tail of most cluster handlers (see "Handlers that end on a builder
+   call"), so it belongs with the handler error. Then: switch the 17 closure
+   bounds in `im-core/src/client.rs` and `transport/src/proto/im.rs`, and the
+   `request` closure of the generated command clients, and remove the `Ok(..?)`
+   wraps that step 4 added: search for `TODO: \`Ok(..?)\``.
+8. **Done, with step 9.** `ImClient` and the chunk traits get an associated
+   `Error: From<ImError>`; `transport` sets it to the legacy
+   `Error`. `read_attr`, `read_attr_with`, `write_attr`, `invoke_cmd` and
+   `complete_invoke` return it. What is wrong with a response is an `ImError`:
+   `attr_data` and `invoke_status` (which replaces `cmd_status`) return it, and
+   so does the decoding of the value in `read_attr`. The `f` of `read_attr_with`
+   gets the peer's error as an `ImError`.
+
+   For each command with a response, `codegen` generates a handle (e.g.
+   `TestSpecificResponseHandle`) whose `response()` decodes the peer's answer.
+   That method used to do the decoding itself: it returned
+   `ErrorCode::InvalidData` for a malformed answer, and turned the peer's
+   status into a legacy error with `to_error_code()`. Now it calls the new
+   `im::cmd_response`, which does the same decoding and returns an `ImError`.
+   The decoding is written once in `im-core` rather than once per response
+   struct.
+
+   The generated `<Cluster>ClientView` returns `T::Error`, and the
+   `UnitTesting` snapshot was regenerated. Outside of `codegen`, only
+   `rs-matter/tests/commissioning.rs` needed a change.
+9. **Merged into step 8.** The plan was for `response()` to return `ImError`,
+   but it cannot (see "`ImClient`"), and `attr_data` and `cmd_status` had to
+   change with the helpers that call them.
+10. The tests of the bridge in `lib.rs` move to `error.rs`. Then only `error.rs`
+    and the `ImClient` build closures (step 7) name `Error` or `ErrorCode`.
 11. Replace this section with the record of the step.

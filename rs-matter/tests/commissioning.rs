@@ -924,14 +924,14 @@ async fn read_vendor_name(exchange: Exchange<'_>) -> Result<String, Error> {
     // `VendorName` is a *string* attribute, so its value (`Utf8Str<'_>`)
     // borrows the response buffer and can't be returned by value. The
     // codegen emits `<attr>_read_with(endpoint, f)` for non-scalar
-    // attributes: it reads, hands the borrowed `Result<Utf8Str, Error>`
+    // attributes: it reads, hands the borrowed `Result<Utf8Str, ImError>`
     // to `f` while the buffer is live, and returns the owned value `f`
     // produces — here, an owned `String`. (Scalar attributes like OnOff
     // use the by-value `<attr>_read` instead.)
-    exchange
+    Ok(exchange
         .basic_information()
         .vendor_name_read_with(0, |v| v.map(String::from))
-        .await?
+        .await??)
 }
 
 async fn invoke_toggle_with_timeout(
