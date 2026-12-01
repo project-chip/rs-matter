@@ -1055,6 +1055,9 @@ too.
 9. **Merged into step 8.** The plan was for `response()` to return `ImError`,
    but it cannot (see "`ImClient`"), and `attr_data` and `cmd_status` had to
    change with the helpers that call them.
-10. The tests of the bridge in `lib.rs` move to `error.rs`. Then only `error.rs`
-    and the `ImClient` build closures (step 7) name `Error` or `ErrorCode`.
+10. **Done.** The tests of the mapping between `IMStatusCode` and the legacy
+    codes move from `lib.rs` to `error.rs`. Only `error.rs` and the `ImClient`
+    build closures (step 7) name `Error` or `ErrorCode`: `error.rs` keeps
+    `ErrorCode` private, and re-exports `Error` to the crate only for those
+    closures.
 11. Replace this section with the record of the step.

@@ -242,7 +242,6 @@ impl GenericPath {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use crate::error::ErrorCode;
     use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
     use crate::utils::storage::WriteBuf;
 
@@ -266,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn im_status_code_serde_and_error_mapping() {
+    fn im_status_code_serde_and_opcode() {
         let mut buf = [0; 8];
         let mut wb = WriteBuf::new(&mut buf);
 
@@ -281,29 +280,6 @@ mod tests {
 
         // Unknown numeric values are rejected
         assert!(IMStatusCode::from_tlv(&TLVElement::new(&[0x24, 0, 0x02])).is_err());
-
-        // The error-code mapping is its own inverse for the codes that have a dedicated error
-        for code in [
-            IMStatusCode::UnsupportedAccess,
-            IMStatusCode::UnsupportedEndpoint,
-            IMStatusCode::UnsupportedCluster,
-            IMStatusCode::UnsupportedAttribute,
-            IMStatusCode::UnsupportedCommand,
-            IMStatusCode::ConstraintError,
-            IMStatusCode::Busy,
-            IMStatusCode::NeedsTimedInteraction,
-        ] {
-            assert_eq!(IMStatusCode::from(code.to_error_code().unwrap()), code);
-        }
-        assert_eq!(IMStatusCode::Success.to_error_code(), None);
-        assert_eq!(
-            IMStatusCode::Timeout.to_error_code(),
-            Some(ErrorCode::Failure)
-        );
-        assert_eq!(
-            IMStatusCode::from(ErrorCode::NoSpace),
-            IMStatusCode::Failure
-        );
 
         assert!(OpCode::ReadRequest.is_tlv());
         assert!(!OpCode::Reserved.is_tlv());

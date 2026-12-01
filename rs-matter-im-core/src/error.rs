@@ -20,10 +20,13 @@
 use crate::tlv::{TlvError, TlvErrorCode};
 use crate::IMStatusCode;
 
-// TODO: The legacy error, re-exported so that the modules of this crate can keep
-// naming it as `crate::error::Error` until each is converted. Remove once nothing
-// outside of the bridge below uses it.
-pub(crate) use rs_matter_utils::error::{Error, ErrorCode};
+// Only for the bridge to the legacy `Error` below
+use rs_matter_utils::error::ErrorCode;
+
+// TODO: Re-exported for the build closures of `ImClient` (`client.rs`), which return
+// it until the builders that `codegen` generates for the cluster structs return
+// `TlvError`. Make it private then, like `ErrorCode`.
+pub(crate) use rs_matter_utils::error::Error;
 
 rs_matter_utils::error_type!(
     /// The error of `rs-matter-im-core`.
@@ -214,6 +217,32 @@ mod tests {
         assert_eq!(
             ImError::for_status(IMStatusCode::Success).code(),
             ImErrorCode::InvalidResponse
+        );
+    }
+
+    #[test]
+    fn legacy_status_mapping() {
+        // The error-code mapping is its own inverse for the codes that have a dedicated error
+        for code in [
+            IMStatusCode::UnsupportedAccess,
+            IMStatusCode::UnsupportedEndpoint,
+            IMStatusCode::UnsupportedCluster,
+            IMStatusCode::UnsupportedAttribute,
+            IMStatusCode::UnsupportedCommand,
+            IMStatusCode::ConstraintError,
+            IMStatusCode::Busy,
+            IMStatusCode::NeedsTimedInteraction,
+        ] {
+            assert_eq!(IMStatusCode::from(code.to_error_code().unwrap()), code);
+        }
+        assert_eq!(IMStatusCode::Success.to_error_code(), None);
+        assert_eq!(
+            IMStatusCode::Timeout.to_error_code(),
+            Some(ErrorCode::Failure)
+        );
+        assert_eq!(
+            IMStatusCode::from(ErrorCode::NoSpace),
+            IMStatusCode::Failure
         );
     }
 
