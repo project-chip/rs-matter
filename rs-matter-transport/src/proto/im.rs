@@ -55,6 +55,7 @@ pub type GroupInvokeRequestsBuilder<'x, 'y> = crate::im::CmdDataArrayBuilder<
 >;
 
 impl<'a> ImClient for Exchange<'a> {
+    type Error = Error;
     type ReadSender = ReadSender<'a>;
     type WriteSender = WriteSender<'a>;
     type InvokeSender = InvokeSender<'a>;
@@ -174,6 +175,8 @@ impl Exchange<'_> {
 }
 
 impl ImReadChunk for ReadRespChunk<'_> {
+    type Error = Error;
+
     fn response(&self) -> Result<ReportDataResp<'_>, Error> {
         ReadRespChunk::response(self)
     }
@@ -184,6 +187,8 @@ impl ImReadChunk for ReadRespChunk<'_> {
 }
 
 impl ImInvokeChunk for InvokeRespChunk<'_> {
+    type Error = Error;
+
     fn response(&self) -> Result<Option<InvokeResp<'_>>, Error> {
         InvokeRespChunk::response(self)
     }
@@ -194,6 +199,8 @@ impl ImInvokeChunk for InvokeRespChunk<'_> {
 }
 
 impl ImWriteHandle for WriteRespHandle<'_> {
+    type Error = Error;
+
     fn response(&self) -> Result<WriteResp<'_>, Error> {
         WriteRespHandle::response(self)
     }

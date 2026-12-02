@@ -523,7 +523,9 @@ async fn provision_group_keys<C: Crypto>(
                 .fabric_index(None)?
                 .end()?;
 
-            map.end()?.end()?.end()?.end()
+            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+
+            Ok(map.end()?.end()?.end()?.end()?)
         })
         .await?;
 
@@ -586,7 +588,9 @@ async fn write_switch_group_binding<C: Crypto>(
                 .fabric_index(None)?
                 .end()?;
 
-            bindings.end()?.end()?.end()?.end()
+            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+
+            Ok(bindings.end()?.end()?.end()?.end()?)
         })
         .await?;
 
@@ -791,7 +795,9 @@ async fn write_light_acl<C: Crypto>(
                 .fabric_index(None)?
                 .end()?;
 
-            acl.end()?.end()?.end()?.end()
+            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+
+            Ok(acl.end()?.end()?.end()?.end()?)
         })
         .await?;
 
@@ -831,7 +837,9 @@ async fn write_switch_binding<C: Crypto>(
                 .fabric_index(None)?
                 .end()?;
 
-            bindings.end()?.end()?.end()?.end()
+            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+
+            Ok(bindings.end()?.end()?.end()?.end()?)
         })
         .await?;
 
@@ -896,7 +904,8 @@ async fn press_switch<C: Crypto>(
 
             exchange
                 .group_invoke_with(|b| {
-                    b.push()?
+                    // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                    Ok(b.push()?
                         .path_from(&CmdPath::new(
                             None,
                             Some(on_off::FULL_CLUSTER.id),
@@ -904,9 +913,9 @@ async fn press_switch<C: Crypto>(
                         ))?
                         .data(|w| {
                             w.start_struct(&TLVTag::Context(CmdDataTag::Data as u8))?;
-                            Ok(w.end_container()?)
+                            w.end_container()
                         })?
-                        .end()
+                        .end()?)
                 })
                 .await?;
 

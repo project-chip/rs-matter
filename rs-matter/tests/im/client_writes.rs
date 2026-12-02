@@ -59,11 +59,7 @@ fn test_client_write_sender() {
                                 echo_cluster::ID,
                                 echo_cluster::AttributesDiscriminants::AttWrite as u32,
                             )?
-                            .data(|w| {
-                                value
-                                    .to_tlv(&TLVTag::Context(AttrDataTag::Data as u8), w)
-                                    .map_err(Into::into)
-                            })?
+                            .data(|w| value.to_tlv(&TLVTag::Context(AttrDataTag::Data as u8), w))?
                             .end()?; // close AttrData → AttrDataArrayBuilder
                         sender = entry.end()?.end()?; // close array, close msg
                     }

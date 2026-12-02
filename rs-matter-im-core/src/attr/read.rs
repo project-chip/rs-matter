@@ -17,8 +17,7 @@
 
 use core::fmt;
 
-use crate::error::Error;
-use crate::tlv::{FromTLV, TLVArray, TLVElement, ToTLV};
+use crate::tlv::{FromTLV, TLVArray, TLVElement, TlvError, ToTLV};
 use crate::{AttrPath, DataVersionFilter, EventFilter, EventPath};
 
 /// A request to read attributes and events from a Matter device.
@@ -35,28 +34,28 @@ impl<'a> ReadReq<'a> {
     }
 
     /// Return the attribute requests in this read request, if any.
-    pub fn attr_requests(&self) -> Result<Option<TLVArray<'a, AttrPath>>, Error> {
-        Ok(Option::from_tlv(&self.0.r#struct()?.find_ctx(0)?)?)
+    pub fn attr_requests(&self) -> Result<Option<TLVArray<'a, AttrPath>>, TlvError> {
+        Option::from_tlv(&self.0.r#struct()?.find_ctx(0)?)
     }
 
     /// Return the event requests in this read request, if any.
-    pub fn event_requests(&self) -> Result<Option<TLVArray<'a, EventPath>>, Error> {
-        Ok(Option::from_tlv(&self.0.r#struct()?.find_ctx(1)?)?)
+    pub fn event_requests(&self) -> Result<Option<TLVArray<'a, EventPath>>, TlvError> {
+        Option::from_tlv(&self.0.r#struct()?.find_ctx(1)?)
     }
 
     /// Return the event filters in this read request, if any.
-    pub fn event_filters(&self) -> Result<Option<TLVArray<'a, EventFilter>>, Error> {
-        Ok(Option::from_tlv(&self.0.r#struct()?.find_ctx(2)?)?)
+    pub fn event_filters(&self) -> Result<Option<TLVArray<'a, EventFilter>>, TlvError> {
+        Option::from_tlv(&self.0.r#struct()?.find_ctx(2)?)
     }
 
     /// Return Ok(`true`) if this read request is fabric-filtered.
-    pub fn fabric_filtered(&self) -> Result<bool, Error> {
-        Ok(self.0.r#struct()?.find_ctx(3)?.bool()?)
+    pub fn fabric_filtered(&self) -> Result<bool, TlvError> {
+        self.0.r#struct()?.find_ctx(3)?.bool()
     }
 
     /// Return the data version filters in this read request, if any.
-    pub fn dataver_filters(&self) -> Result<Option<TLVArray<'a, DataVersionFilter>>, Error> {
-        Ok(Option::from_tlv(&self.0.r#struct()?.find_ctx(4)?)?)
+    pub fn dataver_filters(&self) -> Result<Option<TLVArray<'a, DataVersionFilter>>, TlvError> {
+        Option::from_tlv(&self.0.r#struct()?.find_ctx(4)?)
     }
 }
 

@@ -36,13 +36,11 @@
 use num::FromPrimitive;
 use num_derive::FromPrimitive;
 
-use crate::error::{Error, ErrorCode};
 use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, TlvError, TlvErrorCode, ToTLV, TLV};
 
 // The dependencies, under the names the code uses for them
 use rs_matter_tlv as tlv;
 use rs_matter_utils as utils;
-use rs_matter_utils::error;
 
 #[cfg(feature = "alloc")]
 extern crate alloc;
@@ -50,8 +48,14 @@ extern crate alloc;
 // This mod MUST go first, so that the others see its macros.
 pub(crate) mod fmt;
 
+// Private: `rs-matter-im` glob-re-exports this crate, and a public `error`
+// module would clash with its own `error` import. The error types are
+// re-exported at the root instead.
+mod error;
+
 pub use attr::*;
 pub use client::*;
+pub use error::{ImError, ImErrorCode};
 pub use event::*;
 pub use invoke::*;
 pub use invoke_builder::*;
@@ -132,76 +136,6 @@ pub enum IMStatusCode {
     InvalidTransportType = 0xd1,
 }
 
-impl From<ErrorCode> for IMStatusCode {
-    fn from(e: ErrorCode) -> Self {
-        match e {
-            ErrorCode::NodeNotFound => IMStatusCode::UnsupportedNode,
-            ErrorCode::EndpointNotFound => IMStatusCode::UnsupportedEndpoint,
-            ErrorCode::ClusterNotFound => IMStatusCode::UnsupportedCluster,
-            ErrorCode::AttributeNotFound => IMStatusCode::UnsupportedAttribute,
-            ErrorCode::CommandNotFound => IMStatusCode::UnsupportedCommand,
-            ErrorCode::EventNotFound => IMStatusCode::UnsupportedEvent,
-            ErrorCode::InvalidAction => IMStatusCode::InvalidAction,
-            ErrorCode::InvalidCommand => IMStatusCode::InvalidCommand,
-            ErrorCode::InvalidDataType => IMStatusCode::InvalidDataType,
-            ErrorCode::UnsupportedAccess => IMStatusCode::UnsupportedAccess,
-            ErrorCode::Busy => IMStatusCode::Busy,
-            ErrorCode::DataVersionMismatch => IMStatusCode::DataVersionMismatch,
-            ErrorCode::ResourceExhausted | ErrorCode::NoMemory => IMStatusCode::ResourceExhausted,
-            ErrorCode::FailSafeRequired => IMStatusCode::FailSafeRequired,
-            ErrorCode::NeedsTimedInteraction => IMStatusCode::NeedsTimedInteraction,
-            ErrorCode::ConstraintError | ErrorCode::TLVUnexpectedNull => {
-                IMStatusCode::ConstraintError
-            }
-            ErrorCode::DynamicConstraintError => IMStatusCode::DynamicConstraintError,
-            ErrorCode::NotFound => IMStatusCode::NotFound,
-            ErrorCode::AlreadyExists => IMStatusCode::AlreadyExists,
-            ErrorCode::InvalidTransportType => IMStatusCode::InvalidTransportType,
-            ErrorCode::InvalidInState => IMStatusCode::InvalidInState,
-            ErrorCode::Failure => IMStatusCode::Failure,
-            _ => IMStatusCode::Failure,
-        }
-    }
-}
-
-impl From<Error> for IMStatusCode {
-    fn from(value: Error) -> Self {
-        Self::from(value.code())
-    }
-}
-
-impl IMStatusCode {
-    /// Convert a non-success IM status code to an `ErrorCode`.
-    ///
-    /// Returns `None` for `Success`, since success is not an error.
-    pub fn to_error_code(self) -> Option<ErrorCode> {
-        match self {
-            Self::Success => None,
-            Self::UnsupportedAccess => Some(ErrorCode::UnsupportedAccess),
-            Self::InvalidAction => Some(ErrorCode::InvalidAction),
-            Self::UnsupportedCommand => Some(ErrorCode::CommandNotFound),
-            Self::InvalidCommand => Some(ErrorCode::InvalidCommand),
-            Self::UnsupportedAttribute => Some(ErrorCode::AttributeNotFound),
-            Self::ConstraintError => Some(ErrorCode::ConstraintError),
-            Self::DynamicConstraintError => Some(ErrorCode::DynamicConstraintError),
-            Self::ResourceExhausted => Some(ErrorCode::ResourceExhausted),
-            Self::NotFound => Some(ErrorCode::NotFound),
-            Self::InvalidDataType => Some(ErrorCode::InvalidDataType),
-            Self::DataVersionMismatch => Some(ErrorCode::DataVersionMismatch),
-            Self::Busy => Some(ErrorCode::Busy),
-            Self::UnsupportedNode => Some(ErrorCode::NodeNotFound),
-            Self::UnsupportedEndpoint => Some(ErrorCode::EndpointNotFound),
-            Self::UnsupportedCluster => Some(ErrorCode::ClusterNotFound),
-            Self::UnsupportedEvent => Some(ErrorCode::EventNotFound),
-            Self::NeedsTimedInteraction => Some(ErrorCode::NeedsTimedInteraction),
-            Self::FailSafeRequired => Some(ErrorCode::FailSafeRequired),
-            Self::InvalidTransportType => Some(ErrorCode::InvalidTransportType),
-            Self::InvalidInState => Some(ErrorCode::InvalidInState),
-            _ => Some(ErrorCode::Failure),
-        }
-    }
-}
-
 impl FromTLV<'_> for IMStatusCode {
     fn from_tlv(t: &TLVElement) -> Result<Self, TlvError> {
         FromPrimitive::from_u16(t.u16()?).ok_or_else(|| TlvErrorCode::InvalidValue.into())
@@ -280,15 +214,15 @@ impl GenericPath {
         }
     }
 
-    /// Return Ok, if the path is non wildcard, otherwise returns an error
-    pub fn not_wildcard(&self) -> Result<(EndptId, ClusterId, u32), Error> {
+    /// Return the endpoint, cluster and leaf, if the path is not a wildcard
+    pub fn not_wildcard(&self) -> Option<(EndptId, ClusterId, u32)> {
         match *self {
             GenericPath {
                 endpoint: Some(e),
                 cluster: Some(c),
                 leaf: Some(l),
-            } => Ok((e, c, l)),
-            _ => Err(ErrorCode::Invalid.into()),
+            } => Some((e, c, l)),
+            _ => None,
         }
     }
 
@@ -308,7 +242,6 @@ impl GenericPath {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use crate::error::ErrorCode;
     use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
     use crate::utils::storage::WriteBuf;
 
@@ -318,7 +251,7 @@ mod tests {
     fn generic_path_wildcard_helpers() {
         let concrete = GenericPath::new(Some(1), Some(6), Some(0));
         assert!(!concrete.is_wildcard());
-        assert_eq!(concrete.not_wildcard().unwrap(), (1, 6, 0));
+        assert_eq!(concrete.not_wildcard(), Some((1, 6, 0)));
 
         for wildcard in [
             GenericPath::new(None, Some(6), Some(0)),
@@ -327,15 +260,12 @@ mod tests {
             GenericPath::default(),
         ] {
             assert!(wildcard.is_wildcard());
-            assert_eq!(
-                wildcard.not_wildcard().unwrap_err().code(),
-                ErrorCode::Invalid
-            );
+            assert_eq!(wildcard.not_wildcard(), None);
         }
     }
 
     #[test]
-    fn im_status_code_serde_and_error_mapping() {
+    fn im_status_code_serde_and_opcode() {
         let mut buf = [0; 8];
         let mut wb = WriteBuf::new(&mut buf);
 
@@ -350,29 +280,6 @@ mod tests {
 
         // Unknown numeric values are rejected
         assert!(IMStatusCode::from_tlv(&TLVElement::new(&[0x24, 0, 0x02])).is_err());
-
-        // The error-code mapping is its own inverse for the codes that have a dedicated error
-        for code in [
-            IMStatusCode::UnsupportedAccess,
-            IMStatusCode::UnsupportedEndpoint,
-            IMStatusCode::UnsupportedCluster,
-            IMStatusCode::UnsupportedAttribute,
-            IMStatusCode::UnsupportedCommand,
-            IMStatusCode::ConstraintError,
-            IMStatusCode::Busy,
-            IMStatusCode::NeedsTimedInteraction,
-        ] {
-            assert_eq!(IMStatusCode::from(code.to_error_code().unwrap()), code);
-        }
-        assert_eq!(IMStatusCode::Success.to_error_code(), None);
-        assert_eq!(
-            IMStatusCode::Timeout.to_error_code(),
-            Some(ErrorCode::Failure)
-        );
-        assert_eq!(
-            IMStatusCode::from(ErrorCode::NoSpace),
-            IMStatusCode::Failure
-        );
 
         assert!(OpCode::ReadRequest.is_tlv());
         assert!(!OpCode::Reserved.is_tlv());

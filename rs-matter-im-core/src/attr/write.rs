@@ -17,9 +17,9 @@
 
 use core::fmt;
 
-use crate::error::{Error, ErrorCode};
-use crate::tlv::{FromTLV, TLVArray, TLVElement, ToTLV};
-use crate::{AttrData, AttrStatus};
+use crate::tlv::{FromTLV, TLVArray, TLVElement, TlvError, ToTLV};
+use crate::ImError;
+use crate::{AttrData, AttrStatus, IMStatusCode};
 use crate::{AttrId, ClusterId, EndptId};
 
 /// A request to write attributes to a Matter device.
@@ -36,42 +36,39 @@ impl<'a> WriteReq<'a> {
     }
 
     /// Return `Ok(true)` if this write request should suppress the response.
-    pub fn supress_response(&self) -> Result<bool, Error> {
-        Ok(self
-            .0
+    pub fn supress_response(&self) -> Result<bool, TlvError> {
+        self.0
             .r#struct()?
             .find_ctx(0)?
             .non_empty()
             .map(|t| t.bool())
-            .unwrap_or(Ok(false))?)
+            .unwrap_or(Ok(false))
     }
 
     /// Return `Ok(true)` if this write request is a timed request.
-    pub fn timed_request(&self) -> Result<bool, Error> {
-        Ok(self
-            .0
+    pub fn timed_request(&self) -> Result<bool, TlvError> {
+        self.0
             .r#struct()?
             .find_ctx(1)?
             .non_empty()
             .map(|t| t.bool())
-            .unwrap_or(Ok(false))?)
+            .unwrap_or(Ok(false))
     }
 
     /// Return the attribute data to write in this write request.
-    pub fn write_requests(&self) -> Result<TLVArray<'a, AttrData<'_>>, Error> {
-        Ok(TLVArray::new(self.0.r#struct()?.find_ctx(2)?)?)
+    pub fn write_requests(&self) -> Result<TLVArray<'a, AttrData<'_>>, TlvError> {
+        TLVArray::new(self.0.r#struct()?.find_ctx(2)?)
     }
 
     /// Return `Ok(true)` if this write request has more chunks
     /// (i.e. more write requests coming after this one, which are for the same exchange/transaction).
-    pub fn more_chunks(&self) -> Result<bool, Error> {
-        Ok(self
-            .0
+    pub fn more_chunks(&self) -> Result<bool, TlvError> {
+        self.0
             .r#struct()?
             .find_ctx(3)?
             .non_empty()
             .map(|t| t.bool())
-            .unwrap_or(Ok(false))?)
+            .unwrap_or(Ok(false))
     }
 }
 
@@ -135,7 +132,7 @@ impl<'a> WriteResp<'a> {
     /// - **`Ok(())`** — the per-attribute write succeeded
     ///   (`IMStatusCode::Success`).
     /// - **`Err(_)`** — non-`Success` status; the `IMStatusCode`
-    ///   becomes an [`Error`], covering access-check and
+    ///   becomes an [`ImErrorCode::Status`](crate::ImErrorCode::Status), covering access-check and
     ///   `Unsupported{Endpoint,Cluster,Attribute}` failures uniformly.
     /// - Entries with non-matching cluster/attr are skipped.
     /// - Entries with an absent endpoint in the path are skipped.
@@ -147,7 +144,7 @@ impl<'a> WriteResp<'a> {
         &self,
         cluster: ClusterId,
         attr: AttrId,
-    ) -> impl Iterator<Item = (EndptId, Result<(), Error>)> + '_ {
+    ) -> impl Iterator<Item = (EndptId, Result<(), ImError>)> + '_ {
         self.write_responses
             .iter()
             .filter_map(move |status| filter_attr_status(status.ok()?, cluster, attr))
@@ -155,27 +152,20 @@ impl<'a> WriteResp<'a> {
 }
 
 /// Helper for [`WriteResp::statuses`] — extracts `(endpoint, Result<(),
-/// Error>)` from a single `AttrStatus` if it matches the requested
+/// ImError>)` from a single `AttrStatus` if it matches the requested
 /// `(cluster, attr)` filter.
 fn filter_attr_status(
     s: AttrStatus,
     cluster: ClusterId,
     attr: AttrId,
-) -> Option<(EndptId, Result<(), Error>)> {
+) -> Option<(EndptId, Result<(), ImError>)> {
     if s.path.cluster != Some(cluster) || s.path.attr != Some(attr) {
         return None;
     }
     let endpoint = s.path.endpoint?;
-    let result = if s.status.status == crate::IMStatusCode::Success {
-        Ok(())
-    } else {
-        let err: Error = s
-            .status
-            .status
-            .to_error_code()
-            .unwrap_or(ErrorCode::Failure)
-            .into();
-        Err(err)
+    let result = match s.status.status {
+        IMStatusCode::Success => Ok(()),
+        status => Err(ImError::for_status(status)),
     };
     Some((endpoint, result))
 }

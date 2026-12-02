@@ -63,7 +63,6 @@
 
 use core::marker::PhantomData;
 
-use crate::error::Error;
 use crate::tlv::{TLVBuilder, TLVBuilderParent, TLVTag, TLVWrite, TlvError, ToTLV};
 use crate::{AttrId, ClusterId, EndptId};
 use crate::{
@@ -127,16 +126,19 @@ where
     /// Open the optional `AttributeRequests` array. Each `.push()`
     /// yields an [`AttrPathBuilder`]; close with `.end()` to advance
     /// to the next message field.
-    pub fn attr_requests(self) -> Result<AttrPathArrayBuilder<ReadReqBuilder<P, 1>>, Error> {
-        Ok(AttrPathArrayBuilder::new(
+    pub fn attr_requests(self) -> Result<AttrPathArrayBuilder<ReadReqBuilder<P, 1>>, TlvError> {
+        AttrPathArrayBuilder::new(
             ReadReqBuilder { p: self.p },
             &TLVTag::Context(ReadReqTag::AttrRequests as u8),
-        )?)
+        )
     }
 
     /// Write `AttributeRequests` from a pre-built slice. Convenience
     /// for callers that already have an `&[AttrPath]` on hand.
-    pub fn attr_requests_from(mut self, paths: &[AttrPath]) -> Result<ReadReqBuilder<P, 1>, Error> {
+    pub fn attr_requests_from(
+        mut self,
+        paths: &[AttrPath],
+    ) -> Result<ReadReqBuilder<P, 1>, TlvError> {
         let w = self.p.writer();
         w.start_array(&TLVTag::Context(ReadReqTag::AttrRequests as u8))?;
         for p in paths {
@@ -156,7 +158,10 @@ where
 {
     /// Write `EventRequests` from a pre-built slice, implicitly
     /// skipping `AttributeRequests`.
-    pub fn event_requests_from(self, paths: &[EventPath]) -> Result<ReadReqBuilder<P, 2>, Error> {
+    pub fn event_requests_from(
+        self,
+        paths: &[EventPath],
+    ) -> Result<ReadReqBuilder<P, 2>, TlvError> {
         ReadReqBuilder::<P, 1> { p: self.p }.event_requests_from(paths)
     }
 }
@@ -171,7 +176,7 @@ where
     pub fn event_requests_from(
         mut self,
         paths: &[EventPath],
-    ) -> Result<ReadReqBuilder<P, 2>, Error> {
+    ) -> Result<ReadReqBuilder<P, 2>, TlvError> {
         let w = self.p.writer();
         w.start_array(&TLVTag::Context(ReadReqTag::EventRequests as u8))?;
         for p in paths {
@@ -192,7 +197,7 @@ where
     pub fn event_filters_from(
         self,
         filters: &[EventFilter],
-    ) -> Result<ReadReqBuilder<P, 3>, Error> {
+    ) -> Result<ReadReqBuilder<P, 3>, TlvError> {
         ReadReqBuilder::<P, 2> { p: self.p }.event_filters_from(filters)
     }
 }
@@ -204,7 +209,7 @@ where
     pub fn event_filters_from(
         self,
         filters: &[EventFilter],
-    ) -> Result<ReadReqBuilder<P, 3>, Error> {
+    ) -> Result<ReadReqBuilder<P, 3>, TlvError> {
         ReadReqBuilder::<P, 2> { p: self.p }.event_filters_from(filters)
     }
 }
@@ -217,7 +222,7 @@ where
     pub fn event_filters_from(
         mut self,
         filters: &[EventFilter],
-    ) -> Result<ReadReqBuilder<P, 3>, Error> {
+    ) -> Result<ReadReqBuilder<P, 3>, TlvError> {
         let w = self.p.writer();
         w.start_array(&TLVTag::Context(ReadReqTag::EventFilters as u8))?;
         for ef in filters {
@@ -238,7 +243,7 @@ where
     /// Write the mandatory `FabricFiltered` field, implicitly
     /// skipping `AttributeRequests`, `EventRequests`, and
     /// `EventFilters`.
-    pub fn fabric_filtered(self, value: bool) -> Result<ReadReqBuilder<P, 4>, Error> {
+    pub fn fabric_filtered(self, value: bool) -> Result<ReadReqBuilder<P, 4>, TlvError> {
         ReadReqBuilder::<P, 3> { p: self.p }.fabric_filtered(value)
     }
 }
@@ -247,7 +252,7 @@ impl<P> ReadReqBuilder<P, 1>
 where
     P: TLVBuilderParent,
 {
-    pub fn fabric_filtered(self, value: bool) -> Result<ReadReqBuilder<P, 4>, Error> {
+    pub fn fabric_filtered(self, value: bool) -> Result<ReadReqBuilder<P, 4>, TlvError> {
         ReadReqBuilder::<P, 3> { p: self.p }.fabric_filtered(value)
     }
 }
@@ -256,7 +261,7 @@ impl<P> ReadReqBuilder<P, 2>
 where
     P: TLVBuilderParent,
 {
-    pub fn fabric_filtered(self, value: bool) -> Result<ReadReqBuilder<P, 4>, Error> {
+    pub fn fabric_filtered(self, value: bool) -> Result<ReadReqBuilder<P, 4>, TlvError> {
         ReadReqBuilder::<P, 3> { p: self.p }.fabric_filtered(value)
     }
 }
@@ -269,7 +274,7 @@ where
     /// reads of fabric-scoped attributes to the accessing fabric;
     /// `false` returns entries for every fabric the accessor has
     /// access to.
-    pub fn fabric_filtered(mut self, value: bool) -> Result<ReadReqBuilder<P, 4>, Error> {
+    pub fn fabric_filtered(mut self, value: bool) -> Result<ReadReqBuilder<P, 4>, TlvError> {
         self.p
             .writer()
             .bool(&TLVTag::Context(ReadReqTag::FabricFiltered as u8), value)?;
@@ -290,7 +295,7 @@ where
     pub fn dataver_filters_from(
         mut self,
         filters: &[DataVersionFilter],
-    ) -> Result<ReadReqBuilder<P, 5>, Error> {
+    ) -> Result<ReadReqBuilder<P, 5>, TlvError> {
         let w = self.p.writer();
         w.start_array(&TLVTag::Context(ReadReqTag::DataVersionFilters as u8))?;
         for f in filters {
@@ -310,7 +315,7 @@ where
 {
     /// Close the message struct, implicitly skipping
     /// `DataVersionFilters`. Returns the parent.
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         ReadReqBuilder::<P, 5> { p: self.p }.end()
     }
 }
@@ -326,7 +331,7 @@ where
     /// the optional preceding field can advance straight to setting
     /// (or auto-injecting) `InteractionModelRevision` without an
     /// explicit no-op transition.
-    pub fn interaction_model_revision(self, value: u8) -> Result<ReadReqBuilder<P, 6>, Error> {
+    pub fn interaction_model_revision(self, value: u8) -> Result<ReadReqBuilder<P, 6>, TlvError> {
         ReadReqBuilder::<P, 5> { p: self.p }.interaction_model_revision(value)
     }
 }
@@ -342,7 +347,10 @@ where
     /// explicitly only when speaking a non-default revision is
     /// required (e.g. interop testing against a peer pinned to an
     /// older revision).
-    pub fn interaction_model_revision(mut self, value: u8) -> Result<ReadReqBuilder<P, 6>, Error> {
+    pub fn interaction_model_revision(
+        mut self,
+        value: u8,
+    ) -> Result<ReadReqBuilder<P, 6>, TlvError> {
         self.p
             .writer()
             .u8(&TLVTag::Context(crate::IM_REVISION_TAG), value)?;
@@ -352,7 +360,7 @@ where
     /// Close the message struct, auto-injecting
     /// `InteractionModelRevision` at its default value
     /// [`IM_REVISION`]. Returns the parent.
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         self.interaction_model_revision(IM_REVISION)?.end()
     }
 }
@@ -362,7 +370,7 @@ where
     P: TLVBuilderParent,
 {
     /// Close the message struct and return the parent.
-    pub fn end(mut self) -> Result<P, Error> {
+    pub fn end(mut self) -> Result<P, TlvError> {
         self.p.writer().end_container()?;
         Ok(self.p)
     }
@@ -422,12 +430,12 @@ where
 
     /// Start a new `AttrPath` entry. The returned [`AttrPathBuilder`]
     /// terminates with `.end()` which returns this array builder.
-    pub fn push(self) -> Result<AttrPathBuilder<Self, 0>, Error> {
-        Ok(AttrPathBuilder::new(self, &TLVTag::Anonymous)?)
+    pub fn push(self) -> Result<AttrPathBuilder<Self, 0>, TlvError> {
+        AttrPathBuilder::new(self, &TLVTag::Anonymous)
     }
 
     /// Close the array and return the message builder.
-    pub fn end(mut self) -> Result<P, Error> {
+    pub fn end(mut self) -> Result<P, TlvError> {
         self.p.writer().end_container()?;
         Ok(self.p)
     }
@@ -534,7 +542,7 @@ where
 {
     /// Write the optional `Node` field. Rarely used on writes/reads
     /// to "self" — exists for proxied reads against other nodes.
-    pub fn node(mut self, value: NodeId) -> Result<AttrPathBuilder<P, 1>, Error> {
+    pub fn node(mut self, value: NodeId) -> Result<AttrPathBuilder<P, 1>, TlvError> {
         self.p
             .writer()
             .u64(&TLVTag::Context(AttrPathTag::Node as u8), value)?;
@@ -553,7 +561,7 @@ where
     /// Write the optional `Endpoint` field, implicitly skipping
     /// `Node`. Omit (call `.cluster(...)` instead) for a
     /// wildcard-endpoint read.
-    pub fn endpoint(self, value: EndptId) -> Result<AttrPathBuilder<P, 2>, Error> {
+    pub fn endpoint(self, value: EndptId) -> Result<AttrPathBuilder<P, 2>, TlvError> {
         AttrPathBuilder::<P, 1> {
             p: self.p,
             _f: PhantomData,
@@ -566,7 +574,7 @@ impl<P> AttrPathBuilder<P, 1>
 where
     P: TLVBuilderParent,
 {
-    pub fn endpoint(mut self, value: EndptId) -> Result<AttrPathBuilder<P, 2>, Error> {
+    pub fn endpoint(mut self, value: EndptId) -> Result<AttrPathBuilder<P, 2>, TlvError> {
         self.p
             .writer()
             .u16(&TLVTag::Context(AttrPathTag::Endpoint as u8), value)?;
@@ -582,7 +590,7 @@ impl<P> AttrPathBuilder<P, 0>
 where
     P: TLVBuilderParent,
 {
-    pub fn cluster(self, value: ClusterId) -> Result<AttrPathBuilder<P, 3>, Error> {
+    pub fn cluster(self, value: ClusterId) -> Result<AttrPathBuilder<P, 3>, TlvError> {
         AttrPathBuilder::<P, 2> {
             p: self.p,
             _f: PhantomData,
@@ -595,7 +603,7 @@ impl<P> AttrPathBuilder<P, 1>
 where
     P: TLVBuilderParent,
 {
-    pub fn cluster(self, value: ClusterId) -> Result<AttrPathBuilder<P, 3>, Error> {
+    pub fn cluster(self, value: ClusterId) -> Result<AttrPathBuilder<P, 3>, TlvError> {
         AttrPathBuilder::<P, 2> {
             p: self.p,
             _f: PhantomData,
@@ -608,7 +616,7 @@ impl<P> AttrPathBuilder<P, 2>
 where
     P: TLVBuilderParent,
 {
-    pub fn cluster(mut self, value: ClusterId) -> Result<AttrPathBuilder<P, 3>, Error> {
+    pub fn cluster(mut self, value: ClusterId) -> Result<AttrPathBuilder<P, 3>, TlvError> {
         self.p
             .writer()
             .u32(&TLVTag::Context(AttrPathTag::Cluster as u8), value)?;
@@ -624,7 +632,7 @@ impl<P> AttrPathBuilder<P, 0>
 where
     P: TLVBuilderParent,
 {
-    pub fn attr(self, value: AttrId) -> Result<AttrPathBuilder<P, 4>, Error> {
+    pub fn attr(self, value: AttrId) -> Result<AttrPathBuilder<P, 4>, TlvError> {
         AttrPathBuilder::<P, 3> {
             p: self.p,
             _f: PhantomData,
@@ -637,7 +645,7 @@ impl<P> AttrPathBuilder<P, 1>
 where
     P: TLVBuilderParent,
 {
-    pub fn attr(self, value: AttrId) -> Result<AttrPathBuilder<P, 4>, Error> {
+    pub fn attr(self, value: AttrId) -> Result<AttrPathBuilder<P, 4>, TlvError> {
         AttrPathBuilder::<P, 3> {
             p: self.p,
             _f: PhantomData,
@@ -650,7 +658,7 @@ impl<P> AttrPathBuilder<P, 2>
 where
     P: TLVBuilderParent,
 {
-    pub fn attr(self, value: AttrId) -> Result<AttrPathBuilder<P, 4>, Error> {
+    pub fn attr(self, value: AttrId) -> Result<AttrPathBuilder<P, 4>, TlvError> {
         AttrPathBuilder::<P, 3> {
             p: self.p,
             _f: PhantomData,
@@ -663,7 +671,7 @@ impl<P> AttrPathBuilder<P, 3>
 where
     P: TLVBuilderParent,
 {
-    pub fn attr(mut self, value: AttrId) -> Result<AttrPathBuilder<P, 4>, Error> {
+    pub fn attr(mut self, value: AttrId) -> Result<AttrPathBuilder<P, 4>, TlvError> {
         self.p
             .writer()
             .u32(&TLVTag::Context(AttrPathTag::Attribute as u8), value)?;
@@ -681,7 +689,7 @@ where
 {
     /// Write the optional `ListIndex` field — used to read a specific
     /// index within a list-typed attribute.
-    pub fn list_index(mut self, value: Option<u16>) -> Result<AttrPathBuilder<P, 5>, Error> {
+    pub fn list_index(mut self, value: Option<u16>) -> Result<AttrPathBuilder<P, 5>, TlvError> {
         // Nullable<u16> = Option<u16> with `None` encoded as TLV null.
         // Encode via the regular `to_tlv` of `Nullable`.
         let n: crate::tlv::Nullable<u16> = match value {
@@ -705,7 +713,7 @@ impl<P> AttrPathBuilder<P, 0>
 where
     P: TLVBuilderParent,
 {
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         AttrPathBuilder::<P, 5> {
             p: self.p,
             _f: PhantomData,
@@ -717,7 +725,7 @@ impl<P> AttrPathBuilder<P, 1>
 where
     P: TLVBuilderParent,
 {
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         AttrPathBuilder::<P, 5> {
             p: self.p,
             _f: PhantomData,
@@ -729,7 +737,7 @@ impl<P> AttrPathBuilder<P, 2>
 where
     P: TLVBuilderParent,
 {
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         AttrPathBuilder::<P, 5> {
             p: self.p,
             _f: PhantomData,
@@ -741,7 +749,7 @@ impl<P> AttrPathBuilder<P, 3>
 where
     P: TLVBuilderParent,
 {
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         AttrPathBuilder::<P, 5> {
             p: self.p,
             _f: PhantomData,
@@ -753,7 +761,7 @@ impl<P> AttrPathBuilder<P, 4>
 where
     P: TLVBuilderParent,
 {
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         AttrPathBuilder::<P, 5> {
             p: self.p,
             _f: PhantomData,
@@ -767,7 +775,7 @@ where
 {
     /// Close the `AttrPath` list and return the array builder so the
     /// caller can `.push()` another entry or `.end()` the array.
-    pub fn end(mut self) -> Result<P, Error> {
+    pub fn end(mut self) -> Result<P, TlvError> {
         self.p.writer().end_container()?;
         Ok(self.p)
     }
@@ -806,8 +814,9 @@ where
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use crate::error::{Error, ErrorCode};
-    use crate::tlv::{Nullable, TLVBuilderParent, TLVElement, TLVTag, TLVWriteParent};
+    use crate::tlv::{
+        Nullable, TLVBuilderParent, TLVElement, TLVTag, TLVWriteParent, TlvError, TlvErrorCode,
+    };
     use crate::utils::storage::WriteBuf;
     use crate::{
         AttrPath, ClusterPath, DataVersionFilter, EventFilter, EventPath, ReadReq, IM_REVISION,
@@ -1171,7 +1180,7 @@ mod tests {
     fn push_path<P: TLVBuilderParent>(
         arr: AttrPathArrayBuilder<P>,
         attr: u32,
-    ) -> Result<AttrPathArrayBuilder<P>, Error> {
+    ) -> Result<AttrPathArrayBuilder<P>, TlvError> {
         arr.push()?.endpoint(1)?.cluster(6)?.attr(attr)?.end()
     }
 
@@ -1201,7 +1210,7 @@ mod tests {
                     written += 1;
                 }
                 Err(e) => {
-                    assert_eq!(e.code(), ErrorCode::NoSpace);
+                    assert_eq!(e.code(), TlvErrorCode::NoSpace);
                     break tail;
                 }
             }

@@ -83,7 +83,6 @@
 
 use core::marker::PhantomData;
 
-use crate::error::Error;
 use crate::tlv::{TLVBuilder, TLVBuilderParent, TLVTag, TLVWrite, TlvError, ToTLV};
 use crate::{ClusterId, CmdId, EndptId};
 use crate::{CmdDataTag, CmdPathTag, InvReqTag, IM_REVISION};
@@ -157,7 +156,7 @@ where
     /// default automatically when `timed_request` or
     /// `invoke_requests` is called from state 0. Set to `true` only
     /// for fire-and-forget commands.
-    pub fn suppress_response(mut self, value: bool) -> Result<InvReqBuilder<P, 1>, Error> {
+    pub fn suppress_response(mut self, value: bool) -> Result<InvReqBuilder<P, 1>, TlvError> {
         self.p
             .writer()
             .bool(&TLVTag::Context(InvReqTag::SupressResponse as u8), value)?;
@@ -175,7 +174,7 @@ where
 {
     /// Write the `TimedRequest` field, implicitly emitting
     /// `SuppressResponse(false)` first (the common-case default).
-    pub fn timed_request(self, value: bool) -> Result<InvReqBuilder<P, 2>, Error> {
+    pub fn timed_request(self, value: bool) -> Result<InvReqBuilder<P, 2>, TlvError> {
         self.suppress_response(false)?.timed_request(value)
     }
 }
@@ -190,7 +189,7 @@ where
     /// state 1. Set to `true` only when the surrounding flow sent a
     /// `TimedRequest` IM message first (some commands like ACL
     /// writes require this).
-    pub fn timed_request(mut self, value: bool) -> Result<InvReqBuilder<P, 2>, Error> {
+    pub fn timed_request(mut self, value: bool) -> Result<InvReqBuilder<P, 2>, TlvError> {
         self.p
             .writer()
             .bool(&TLVTag::Context(InvReqTag::TimedReq as u8), value)?;
@@ -209,7 +208,7 @@ where
 {
     /// Open the `InvokeRequests` array, implicitly emitting
     /// `SuppressResponse(false)` and `TimedRequest(false)` first.
-    pub fn invoke_requests(self) -> Result<CmdDataArrayBuilder<InvReqBuilder<P, 3>>, Error> {
+    pub fn invoke_requests(self) -> Result<CmdDataArrayBuilder<InvReqBuilder<P, 3>>, TlvError> {
         self.suppress_response(false)?.invoke_requests()
     }
 }
@@ -220,7 +219,7 @@ where
 {
     /// Open the `InvokeRequests` array, implicitly emitting
     /// `TimedRequest(false)` first.
-    pub fn invoke_requests(self) -> Result<CmdDataArrayBuilder<InvReqBuilder<P, 3>>, Error> {
+    pub fn invoke_requests(self) -> Result<CmdDataArrayBuilder<InvReqBuilder<P, 3>>, TlvError> {
         self.timed_request(false)?.invoke_requests()
     }
 }
@@ -232,11 +231,11 @@ where
     /// Open the `InvokeRequests` array. Each `.push()` starts one
     /// [`CmdDataBuilder`]; close with `.end()` to return to the
     /// message builder.
-    pub fn invoke_requests(self) -> Result<CmdDataArrayBuilder<InvReqBuilder<P, 3>>, Error> {
-        Ok(CmdDataArrayBuilder::new(
+    pub fn invoke_requests(self) -> Result<CmdDataArrayBuilder<InvReqBuilder<P, 3>>, TlvError> {
+        CmdDataArrayBuilder::new(
             InvReqBuilder { p: self.p },
             &TLVTag::Context(InvReqTag::InvokeRequests as u8),
-        )?)
+        )
     }
 }
 
@@ -248,7 +247,10 @@ where
     /// field (Matter Core: value is `13` since Matter
     /// 1.3, unchanged in 1.4 and 1.5). Optional at the API level —
     /// omit and `end()` injects [`IM_REVISION`] automatically.
-    pub fn interaction_model_revision(mut self, value: u8) -> Result<InvReqBuilder<P, 4>, Error> {
+    pub fn interaction_model_revision(
+        mut self,
+        value: u8,
+    ) -> Result<InvReqBuilder<P, 4>, TlvError> {
         self.p
             .writer()
             .u8(&TLVTag::Context(crate::IM_REVISION_TAG), value)?;
@@ -258,7 +260,7 @@ where
     /// Close the message struct, auto-injecting
     /// `InteractionModelRevision` at its default value
     /// [`IM_REVISION`]. Returns the parent.
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         self.interaction_model_revision(IM_REVISION)?.end()
     }
 }
@@ -268,7 +270,7 @@ where
     P: TLVBuilderParent,
 {
     /// Close the message struct and return the parent.
-    pub fn end(mut self) -> Result<P, Error> {
+    pub fn end(mut self) -> Result<P, TlvError> {
         self.p.writer().end_container()?;
         Ok(self.p)
     }
@@ -327,12 +329,12 @@ where
 
     /// Start a new `CmdData` entry. The returned [`CmdDataBuilder`]
     /// terminates with `.end()` which returns this array builder.
-    pub fn push(self) -> Result<CmdDataBuilder<Self, 0>, Error> {
-        Ok(CmdDataBuilder::new(self, &TLVTag::Anonymous)?)
+    pub fn push(self) -> Result<CmdDataBuilder<Self, 0>, TlvError> {
+        CmdDataBuilder::new(self, &TLVTag::Anonymous)
     }
 
     /// Close the array and return the message builder.
-    pub fn end(mut self) -> Result<P, Error> {
+    pub fn end(mut self) -> Result<P, TlvError> {
         self.p.writer().end_container()?;
         Ok(self.p)
     }
@@ -438,7 +440,7 @@ where
         endpoint: EndptId,
         cluster: ClusterId,
         cmd: CmdId,
-    ) -> Result<CmdDataBuilder<P, 1>, Error> {
+    ) -> Result<CmdDataBuilder<P, 1>, TlvError> {
         let w = self.p.writer();
         w.start_list(&TLVTag::Context(CmdDataTag::Path as u8))?;
         w.u16(&TLVTag::Context(CmdPathTag::Endpoint as u8), endpoint)?;
@@ -453,7 +455,7 @@ where
 
     /// Write the path from an existing [`crate::CmdPath`]. Used
     /// by the snapshot→streaming bridge in `ImClient::invoke`.
-    pub fn path_from(mut self, path: &crate::CmdPath) -> Result<CmdDataBuilder<P, 1>, Error> {
+    pub fn path_from(mut self, path: &crate::CmdPath) -> Result<CmdDataBuilder<P, 1>, TlvError> {
         path.to_tlv(&TLVTag::Context(CmdDataTag::Path as u8), self.p.writer())?;
         Ok(CmdDataBuilder {
             p: self.p,
@@ -491,9 +493,9 @@ where
     /// .data(|w| MoveToHueRequestBuilder::new(w, ...)?
     ///             .hue(180)? .direction(...)? .end())?
     /// ```
-    pub fn data<F>(mut self, f: F) -> Result<CmdDataBuilder<P, 2>, Error>
+    pub fn data<F, E>(mut self, f: F) -> Result<CmdDataBuilder<P, 2>, E>
     where
-        F: FnOnce(&mut P::Write) -> Result<(), Error>,
+        F: FnOnce(&mut P::Write) -> Result<(), E>,
     {
         f(self.p.writer())?;
         Ok(CmdDataBuilder {
@@ -519,7 +521,7 @@ where
     /// closes it. So by the time the caller observes the returned
     /// `CmdDataBuilder<P, 2>`, the `Data` field has been fully written
     /// and the typestate matches the wire state.
-    pub fn data_builder<B>(self) -> Result<B, Error>
+    pub fn data_builder<B>(self) -> Result<B, TlvError>
     where
         B: TLVBuilder<CmdDataBuilder<P, 2>>,
     {
@@ -527,7 +529,7 @@ where
             p: self.p,
             _f: PhantomData,
         };
-        Ok(B::new(advanced, &TLVTag::Context(CmdDataTag::Data as u8))?)
+        B::new(advanced, &TLVTag::Context(CmdDataTag::Data as u8))
     }
 }
 
@@ -541,7 +543,7 @@ where
     /// the server echoes this back so the client can
     /// correlate responses to requests). For single-command invokes,
     /// omit (go straight to `.end()`).
-    pub fn command_ref(mut self, value: u16) -> Result<CmdDataBuilder<P, 3>, Error> {
+    pub fn command_ref(mut self, value: u16) -> Result<CmdDataBuilder<P, 3>, TlvError> {
         self.p
             .writer()
             .u16(&TLVTag::Context(CmdDataTag::CommandRef as u8), value)?;
@@ -561,7 +563,7 @@ where
     /// Close the `CmdData` struct, implicitly skipping `CommandRef`.
     /// Returns the array builder so the caller can `.push()` another
     /// entry or `.end()` the array.
-    pub fn end(self) -> Result<P, Error> {
+    pub fn end(self) -> Result<P, TlvError> {
         CmdDataBuilder::<P, 3> {
             p: self.p,
             _f: PhantomData,
@@ -575,7 +577,7 @@ where
     P: TLVBuilderParent,
 {
     /// Close the `CmdData` struct and return the array builder.
-    pub fn end(mut self) -> Result<P, Error> {
+    pub fn end(mut self) -> Result<P, TlvError> {
         self.p.writer().end_container()?;
         Ok(self.p)
     }
@@ -614,9 +616,9 @@ where
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use crate::error::{Error, ErrorCode};
     use crate::tlv::{
-        TLVBuilderParent, TLVElement, TLVTag, TLVWrite, TLVWriteParent, ToTLV, Utf8StrBuilder,
+        TLVBuilderParent, TLVElement, TLVTag, TLVWrite, TLVWriteParent, TlvError, TlvErrorCode,
+        ToTLV, Utf8StrBuilder,
     };
     use crate::utils::storage::WriteBuf;
     use crate::{CmdData, CmdPath, InvReq, IM_REVISION};
@@ -648,7 +650,7 @@ mod tests {
             .unwrap()
             .data(|w| {
                 w.start_struct(&TLVTag::Context(1))?;
-                Ok(w.end_container()?)
+                w.end_container()
             })
             .unwrap()
             .end()
@@ -735,7 +737,6 @@ mod tests {
                     transition_time: 300,
                 }
                 .to_tlv(&TLVTag::Context(1), w)
-                .map_err(Into::into)
             })
             .unwrap()
             .command_ref(7)
@@ -828,12 +829,12 @@ mod tests {
     fn push_entry<P: TLVBuilderParent>(
         arr: CmdDataArrayBuilder<P>,
         command_ref: u16,
-    ) -> Result<CmdDataArrayBuilder<P>, Error> {
+    ) -> Result<CmdDataArrayBuilder<P>, TlvError> {
         arr.push()?
             .path(1, 6, 2)?
             .data(|w| {
                 w.start_struct(&TLVTag::Context(1))?;
-                Ok(w.end_container()?)
+                w.end_container()
             })?
             .command_ref(command_ref)?
             .end()
@@ -864,7 +865,7 @@ mod tests {
                     written += 1;
                 }
                 Err(e) => {
-                    assert_eq!(e.code(), ErrorCode::NoSpace);
+                    assert_eq!(e.code(), TlvErrorCode::NoSpace);
                     break tail;
                 }
             }
