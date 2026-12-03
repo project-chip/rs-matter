@@ -202,7 +202,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         if meta.proto_opcode == OpCode::StatusReport as u8 {
             let mut rb = ReadBuf::new(rx.payload());
             let status = StatusReport::read(&mut rb)?;
-            error!(
+            debug!(
                 "PASE failed: general={:?}, proto_code={}",
                 status.general_code, status.proto_code
             );
@@ -211,7 +211,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
 
         // Verify opcode
         if meta.proto_opcode != OpCode::PBKDFParamResponse as u8 {
-            error!(
+            debug!(
                 "Unexpected opcode: expected PBKDFParamResponse, got {}",
                 meta.proto_opcode
             );
@@ -223,7 +223,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
 
         // Verify echoed random matches
         if resp.initiator_random.0 != self.initiator_random.access() {
-            error!("PBKDFParamResponse: initiator_random mismatch");
+            debug!("PBKDFParamResponse: initiator_random mismatch");
             return Err(ErrorCode::Invalid.into());
         }
 
@@ -240,14 +240,14 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
 
         // Extract PBKDF parameters
         let params = resp.params.ok_or_else(|| {
-            error!("PBKDFParamResponse: missing PBKDF params");
+            debug!("PBKDFParamResponse: missing PBKDF params");
             ErrorCode::Invalid
         })?;
 
         let mut salt = [0u8; SPAKE2P_VERIFIER_SALT_LEN];
         let salt_len = params.salt.0.len();
         if !(SPAKE2P_VERIFIER_SALT_MIN_LEN..=SPAKE2P_VERIFIER_SALT_LEN).contains(&salt_len) {
-            error!("PBKDFParamResponse: invalid salt length {}", salt_len);
+            debug!("PBKDFParamResponse: invalid salt length {}", salt_len);
             return Err(ErrorCode::Invalid.into());
         }
         salt[..salt_len].copy_from_slice(params.salt.0);
@@ -300,7 +300,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         if meta.proto_opcode == OpCode::StatusReport as u8 {
             let mut rb = ReadBuf::new(rx.payload());
             let status = StatusReport::read(&mut rb)?;
-            error!(
+            debug!(
                 "PASE Pake1 failed: general={:?}, proto_code={}",
                 status.general_code, status.proto_code
             );
@@ -309,7 +309,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
 
         // Verify opcode
         if meta.proto_opcode != OpCode::PASEPake2 as u8 {
-            error!(
+            debug!(
                 "Unexpected opcode: expected PASEPake2, got {}",
                 meta.proto_opcode
             );
@@ -331,7 +331,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         self.spake2p
             .complete_prover(self.crypto, &prover_ctx, pa.reference(), pb, cb, &mut ca)
             .map_err(|_| {
-                error!("PASE: cB verification failed (wrong password?)");
+                debug!("PASE: cB verification failed (wrong password?)");
                 ErrorCode::Invalid
             })?;
 
@@ -364,7 +364,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
 
         // Verify opcode
         if meta.proto_opcode != OpCode::StatusReport as u8 {
-            error!(
+            debug!(
                 "Unexpected opcode: expected StatusReport, got {}",
                 meta.proto_opcode
             );
@@ -379,7 +379,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         if status.general_code != GeneralCode::Success
             || status.proto_code != SCStatusCodes::SessionEstablishmentSuccess as u16
         {
-            error!(
+            debug!(
                 "PASE failed: general={:?}, proto_code={}",
                 status.general_code, status.proto_code
             );

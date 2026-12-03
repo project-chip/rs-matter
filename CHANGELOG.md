@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 * New: feature `error-location`. Each error records where it was created and where it was converted after that, up to 4 places (`max-error-locations-2` and `max-error-locations-1` lower it), and `Debug` and `defmt` print them (#XXX)
   * New: `error_from!`, for the conversions between the errors of the crates. `error_type!` also generates the bridge from the code to the legacy `Error`
-* The IM logs a failed attribute or command path with `debug!` rather than `error!`, unless the node itself failed (`FAILURE` or `NoMemory`). The transport logs a dropped message, and the crypto backends input they cannot use, with `debug!` (#XXX)
+* The IM logs a failed attribute or command path, and an invalid request, with `debug!` rather than `error!`, unless the node itself failed (`FAILURE` or `NoMemory`). The transport logs a dropped message, and the crypto backends and `rs-matter-cert` input they cannot use, with `debug!`. The CASE and PASE responders log a failed handshake with `warn!` rather than `error!`, and the commissioner logs a failed commissioning, with its step, with `warn!` (#XXX)
 * Fix: `rs-matter-stack` compiles the operational stack once rather than twice in a firmware that runs both `run_*_oper` and `run_*_no_coex` (#700)
 * New: `NetStack::run_native` - restores the access to the native operational network stack for e.g. access to TCP sockets, DNS and so on (#700)
 * Breaking: `rs-matter-crypto` reports the crate-local `CryptoError` rather than the global `Error`, including in the `Crypto` traits. It converts to `Error`, so `?` into a `Result<_, Error>` still compiles (#682)

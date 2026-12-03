@@ -385,12 +385,25 @@ What the code does at these places now:
   status is `FAILURE` or the error is `NoMemory`, i.e. when the node could not
   answer with a more specific status. Statuses from the path expansion, e.g. an
   unsupported attribute, are logged with `debug!`.
+- The IM logs an invalid request, e.g. an invalid read or subscribe request, an
+  invalid opcode, or a group message with an opcode that cannot be one, with
+  `debug!`.
+- The CASE and PASE responders log a failed handshake with `warn!`, once, where
+  they answer it with a status. The initiators log why a handshake failed with
+  `debug!`, and leave the `warn!` to their caller: `initiate.rs` for CASE, the
+  commissioner for PASE.
+- The commissioner logs a failed commissioning with `warn!`, once, with the step
+  that failed. A cancel is not logged.
 - The transport logs a message that it drops because of an error with `debug!`.
 - The crypto backends log input that cannot be used, e.g. an invalid key or
   signature, with `debug!`. An allocation failure is still an `error!`.
+  `rs-matter-cert` logs a `der` error with `debug!` where it maps it to
+  `InvalidFormat`.
 
 The other places log the errors with `warn!` or `error!` as before. Their levels
-are to be revisited when their crates are converted.
+are to be revisited when their crates are converted. `respond_once` logs every
+error that abandons an exchange with `error!`; once the IM answers its own errors
+with a status, mostly exchange errors reach it, and it can log them by cause.
 
 ## A note for the `dm-core` step: not every error is a status
 

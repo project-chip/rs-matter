@@ -208,7 +208,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
             let (local_sessid, peer_sessid, resp) = {
                 let req = PBKDFParamReq::from_tlv(&TLVElement::new(rx.payload()))?;
                 if req.passcode_id != 0 {
-                    error!("Can't yet handle passcode_id != 0");
+                    warn!("Can't yet handle passcode_id != 0");
                     Err(ErrorCode::Invalid)?;
                 }
 
@@ -477,7 +477,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
 
                 Ok(None)
             } else {
-                error!("PAKE session not found or expired");
+                warn!("PAKE session not found or expired");
                 Ok(Some(SCStatusCodes::InvalidParameter))
             }
         })?;

@@ -90,6 +90,13 @@ impl From<CryptoErrorCode> for CertErrorCode {
 
 rs_matter_utils::error_from!(CryptoError => CertError);
 
+/// Map an error of the `der` crate to `InvalidFormat`, which cannot carry it, so
+/// log it.
+pub(crate) fn invalid_der(err: der::Error) -> CertErrorCode {
+    debug!("Invalid DER: {}", display2format!(err));
+    CertErrorCode::InvalidFormat
+}
+
 // TODO: Remove this bridge once all dependent crates have been refactored to
 // explicitly handle `CertError`.
 impl From<CertErrorCode> for ErrorCode {

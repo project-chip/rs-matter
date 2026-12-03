@@ -626,17 +626,17 @@ where
 
         match meta.opcode::<OpCode>()? {
             OpCode::ReadRequest if is_groupcast => {
-                error!("Received a groupcast message for opcode: ReadRequest")
+                debug!("Received a groupcast message for opcode: ReadRequest")
             }
             OpCode::ReadRequest if !is_groupcast => self.read(exchange).await?,
             OpCode::WriteRequest => self.write(exchange, timeout_instant, is_groupcast).await?,
             OpCode::InvokeRequest => self.invoke(exchange, timeout_instant, is_groupcast).await?,
             OpCode::SubscribeRequest if is_groupcast => {
-                error!("Received a groupcast message for opcode: SubscribeRequest")
+                debug!("Received a groupcast message for opcode: SubscribeRequest")
             }
             OpCode::SubscribeRequest if !is_groupcast => self.subscribe(exchange).await?,
             OpCode::ReportData if is_groupcast => {
-                error!("Received a groupcast message for opcode: ReportData")
+                debug!("Received a groupcast message for opcode: ReportData")
             }
             OpCode::ReportData if !is_groupcast => self.handle_report_data(exchange).await?,
             OpCode::TimedRequest if !is_groupcast => {
@@ -646,7 +646,7 @@ where
                 // Silently drop unsupported opcodes for group messages
             }
             opcode => {
-                error!("Invalid opcode: {:?}", opcode);
+                debug!("Invalid opcode: {:?}", opcode);
                 Err(ErrorCode::InvalidOpcode)?
             }
         }
@@ -668,7 +668,7 @@ where
         debug!("IM: Read request: {:?}", read_req);
 
         if let Err(err) = Self::validate_read(&read_req) {
-            error!("Invalid read request: {:?}", err);
+            debug!("Invalid read request: {:?}", err);
             return Self::send_status(exchange, err.code().into()).await;
         }
 
@@ -852,7 +852,7 @@ where
         let (min_int_secs, max_int_ceil) = match self.validate_subscribe(&req, &accessor) {
             Ok(intervals) => intervals,
             Err(err) => {
-                error!("Invalid subscribe request: {:?}", err);
+                debug!("Invalid subscribe request: {:?}", err);
                 return Self::send_status(exchange, err.code().into()).await;
             }
         };

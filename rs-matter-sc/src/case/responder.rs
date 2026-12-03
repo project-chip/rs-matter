@@ -181,7 +181,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
         // is malformed and the responder rejects it with
         // `INVALID_PARAMETER`.
         if req.resumption_id.is_some() != req.initiator_resume_mic.is_some() {
-            error!("Sigma1 has mismatched resumptionID/initiatorResumeMIC presence; rejecting");
+            warn!("Sigma1 has mismatched resumptionID/initiatorResumeMIC presence; rejecting");
             complete_with_status(exchange, SCStatusCodes::InvalidParameter, &[]).await?;
 
             return Ok(false);
@@ -195,7 +195,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
         })?;
 
         if local_fabric_idx.is_none() {
-            error!("No fabric and node ID match the CASE Sigma1 destination ID");
+            warn!("No fabric and node ID match the CASE Sigma1 destination ID");
             complete_with_status(exchange, SCStatusCodes::NoSharedTrustRoots, &[]).await?;
 
             return Ok(false);
@@ -339,21 +339,21 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                 let req = match get_root_node_struct(exchange.rx()?.payload()) {
                     Ok(req) => req,
                     Err(e) => {
-                        error!("Sigma3 outer TLV parse failed: {}", e);
+                        warn!("Sigma3 outer TLV parse failed: {:?}", e);
                         return Ok(SCStatusCodes::InvalidParameter);
                     }
                 };
                 let encrypted = match req.structure().and_then(|s| s.ctx(1)).and_then(|c| c.str()) {
                     Ok(s) => s,
                     Err(e) => {
-                        error!("Sigma3 encrypted field parse failed: {}", e);
+                        warn!("Sigma3 encrypted field parse failed: {:?}", e);
                         return Ok(SCStatusCodes::InvalidParameter);
                     }
                 };
 
                 let mut decrypted = alloc!([0; CASE_LARGE_BUF_SIZE]); // TODO LARGE BUFFER
                 if encrypted.len() > decrypted.len() {
-                    error!(
+                    warn!(
                         "Encrypted Sigma3 data too large ({} bytes)",
                         encrypted.len()
                     );
@@ -370,7 +370,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                     {
                         Ok(len) => len,
                         Err(e) => {
-                            error!("Sigma3 AEAD decrypt failed: {}", e);
+                            warn!("Sigma3 AEAD decrypt failed: {:?}", e);
                             return Ok(SCStatusCodes::InvalidParameter);
                         }
                     };
@@ -380,13 +380,13 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                 {
                     Ok(req) => req,
                     Err(e) => {
-                        error!("Sigma3 decrypted TLV parse failed: {}", e);
+                        warn!("Sigma3 decrypted TLV parse failed: {:?}", e);
                         return Ok(SCStatusCodes::InvalidParameter);
                     }
                 };
 
                 let Ok(signature) = CanonPkcSignatureRef::try_new(decrypted_req.signature.0) else {
-                    error!("Sigma3 signature has a wrong length");
+                    warn!("Sigma3 signature has a wrong length");
                     return Ok(SCStatusCodes::InvalidParameter);
                 };
 
@@ -405,7 +405,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                     initiator_icac.as_ref(),
                     buf,
                 ) {
-                    error!("Certificate Chain doesn't match: {}", e);
+                    warn!("Certificate Chain doesn't match: {:?}", e);
                     Ok(SCStatusCodes::InvalidParameter)
                 } else if let Err(e) = self.casep.validate_peer_tbs_signature(
                     self.crypto,
@@ -415,7 +415,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                     signature,
                     buf,
                 ) {
-                    error!("Sigma3 Signature doesn't match: {}", e);
+                    warn!("Sigma3 Signature doesn't match: {:?}", e);
                     Ok(SCStatusCodes::InvalidParameter)
                 } else {
                     // Only now do we add this message to the TT Hash
