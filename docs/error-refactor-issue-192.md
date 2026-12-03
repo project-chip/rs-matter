@@ -272,8 +272,8 @@ The `error-location` feature of `rs-matter-utils` (also of `rs-matter`) makes
 `Error2` and the legacy `Error` record a short chain of places: where the error
 was created, followed by each place where it was converted into another error
 type, up to `MAX_ERROR_LOCATIONS` in all. Later conversions are not recorded.
-`MAX_ERROR_LOCATIONS` is 4 by default, and the features `max-error-locations-2`
-and `max-error-locations-1` lower it (each also turns on `error-location`; when
+`MAX_ERROR_LOCATIONS` is 4 by default, and the features `max-error-locations-3`,
+`max-error-locations-2` and `max-error-locations-1` lower it (each also turns on `error-location`; when
 several are on, the largest wins, as with the other `max-*` features).
 `Error2::locations` returns them, and `Debug` and `defmt::Format` print them. For
 example, a function that returns the legacy `Error` and calls `CertRef::pubkey()?`
@@ -308,14 +308,15 @@ converts an error passes a `Location`, which is 16 bytes of `.rodata` on 32-bit
 targets, and the file names are added once each.
 
 This costs a lot of flash, so the feature is for debugging. Measured with
-`bloat-check` on thumbv7em, where the build without the feature has 287,424 bytes
+`bloat-check` on thumbv7em, where the build without the feature has 287,240 bytes
 of `.text`:
 
 | Places recorded (`MAX_ERROR_LOCATIONS`) | `.text` [B] | `.rodata` [B] | `.bss` [B] |
 |---|---|---|---|
-| 1 | +58,104 | +24,488 | +104 |
-| 2 | +92,876 | +25,140 | +128 |
-| 4 | +124,588 | +25,140 | +248 |
+| 1 | +58,064 | +21,360 | +104 |
+| 2 | +92,928 | +21,932 | +128 |
+| 3 | +113,184 | +21,932 | +224 |
+| 4 | +124,600 | +21,932 | +248 |
 
 Each column is the growth of that section over the build without the feature.
 `.rodata` depends on the length of the source paths, as `bloat-check` uses the

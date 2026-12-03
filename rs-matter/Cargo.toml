@@ -236,6 +236,7 @@ error-location = ["rs-matter-utils/error-location"]
 # Number of places an error records; each also turns on `error-location`. Fewer places save flash.
 # Default number of places.
 max-error-locations-4 = ["error-location", "rs-matter-utils/max-error-locations-4"]
+max-error-locations-3 = ["error-location", "rs-matter-utils/max-error-locations-3"]
 max-error-locations-2 = ["error-location", "rs-matter-utils/max-error-locations-2"]
 max-error-locations-1 = ["error-location", "rs-matter-utils/max-error-locations-1"]
 # Enable the alloc feature for targets that support it.

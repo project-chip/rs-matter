@@ -28,10 +28,13 @@ pub mod __private {
 /// The number of places an error records with the `error-location` feature:
 /// where it was created, and the first conversions after that.
 ///
-/// 4 by default. The features `max-error-locations-2` and `max-error-locations-1`
-/// lower it, to save flash. When several of these features are on, the largest wins.
+/// 4 by default. The features `max-error-locations-3`, `max-error-locations-2` and
+/// `max-error-locations-1` lower it, to save flash. When several of these features
+/// are on, the largest wins.
 pub const MAX_ERROR_LOCATIONS: usize = if cfg!(feature = "max-error-locations-4") {
     4
+} else if cfg!(feature = "max-error-locations-3") {
+    3
 } else if cfg!(feature = "max-error-locations-2") {
     2
 } else if cfg!(feature = "max-error-locations-1") {
