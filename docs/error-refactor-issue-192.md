@@ -48,6 +48,41 @@ errors with `error_from!`, so that they record the place of the conversion.
 **TODO**: Once this work is complete, replace this documentation with descriptions of
 the latest design, usages and conventions for future work to follow.
 
+## Working on a step
+
+A step is one PR made of small commits, each reviewed on its own.
+
+- Before writing code, add a section for the crate to Appendix B, marked "in
+  progress": what the crate raises, the proposed codes, and the plan as numbered
+  commits. Mark each commit done there, with what happened when it differed from
+  the plan. When the step is done, replace the section with a record like the
+  ones already there.
+- Each commit builds and passes the tests on its own. Keep a commit to one
+  change; when a change turns out to spread into other crates, measure it first
+  (make it, count the errors per crate and file) and decide before fixing them.
+  A step may have to leave something for a later one; the record says what and
+  where (e.g. "Left for the `dm-core` step" in the `im-core` record).
+- The checks for each commit:
+  - `cargo check --workspace --all-targets` and
+    `cargo clippy --workspace --all-targets -- -D warnings`
+  - `cargo fmt --all --check`
+  - the crate with `--no-default-features --features defmt`
+  - `cargo test` for the crate, its dependents and `rs-matter` (the integration
+    tests)
+  - `cargo clippy --no-deps -- -Dwarnings` in `bloat-check`, which is a
+    workspace of its own
+- A change to a `codegen` template changes the generated `UnitTesting` cluster,
+  which `rs-matter-codegen/src/idl.rs` checks against a snapshot
+  (`TOKEN_STREAM_OUTPUT`). To regenerate it, have `test_unit_testing_cluster`
+  write `cluster_internal(..).to_string()` to a file, then put that in place of
+  the snapshot. Before that, compare the two token by token (one token per line,
+  then `diff`): every difference should come from the template change.
+- To measure flash, build `bloat-check` with `cargo build --release` before and
+  after, and compare `size -A`. Build both from paths of the same length: the
+  source paths in panic locations go into `.rodata`.
+- Commit messages: quote with single quotes, or use `git commit -F`, so that
+  backticks are not run by the shell.
+
 
 ## Why this order
 
@@ -217,6 +252,144 @@ A body after the types replaces the conversion of the code, e.g.
 the legacy `Error`, so the code only needs `impl From<ItsCode> for ErrorCode`.
 
 The newtype dereferences to the `Error2`, e.g. for its `details` and `backtrace`.
+
+## Code values
+
+Most error codes can have any values. Values only need care when an error is
+converted into another one in many places, so that the conversion has a large
+effect on flash. Today that is the conversion from `TlvError` into `DmError`:
+`DmErrorCode` holds the TLV codes and the IM status codes, and handlers convert
+a `TlvError` into a `DmError` with `?` in hundreds of places. Other codes do not
+need this, even when they hold the codes of another error: `ImErrorCode` holds
+the IM status codes, but it is not converted often, so its values are left to
+the compiler. This section lists the values that need care, so that we can see
+in one place that they do not clash. This is the target; the values are not all
+in place yet.
+
+This matters because a conversion costs nothing only when each code has the
+same byte value on both sides. Then the `?` does nothing at run time and adds no
+code. If the values differ, every `?` gets a few extra instructions. So for
+`DmErrorCode`, the TLV codes need values that:
+
+1. are not used by any IM status code, as both kinds share `DmErrorCode`, and
+2. are the same in `TlvErrorCode` and in `DmErrorCode`.
+
+`DmErrorCode` cannot write these values down itself: it holds a whole
+`IMStatusCode` in its `Status` variant, and an enum like that stays one byte only
+if the compiler picks the values of its other variants. Instead it gets the
+right values from the order of its variants. See "How `DmErrorCode` gets the same
+values" below.
+
+A new error on a hot path like this one follows the same approach, and adds its
+values here.
+
+### The value ranges
+
+| Range | Used by |
+|---|---|
+| `0x00`, `0x01` | `IMStatusCode::Success`, `IMStatusCode::Failure` |
+| `0x02`-`0x0F` | `TlvErrorCode` (7 used, the rest free for new TLV codes) |
+| `0x10`-`0x7C` | Nothing |
+| `0x7D`-`0xD1` | `IMStatusCode` |
+| `0xD2`-`0xFF` | Nothing. Kept free because the spec adds new status codes here |
+
+### `TlvErrorCode`
+
+| Code | Value | Value today |
+|---|---|---|
+| `Malformed` | `0x02` | `0x00` |
+| `TypeMismatch` | `0x03` | `0x01` |
+| `NotFound` | `0x04` | `0x02` |
+| `InvalidValue` | `0x05` | `0x03` |
+| `CapacityExceeded` | `0x06` | `0x04` |
+| `UnexpectedNull` | `0x07` | `0x05` |
+| `NoSpace` | `0x08` | `0x06` |
+
+Today the TLV codes start at `0x00`, so `Malformed` and `TypeMismatch` have the
+same values as `Success` and `Failure`. They start there because each TLV code
+has the value of the legacy `ErrorCode` it maps to, which keeps the bridge to the
+legacy `Error` free. To move them, give the first legacy code an explicit value,
+`InvalidData = 2`: the legacy codes and the TLV codes then both start at `0x02`,
+and the bridge stays free.
+
+`TlvErrorCode` must also list its codes in the order of their values. Today it
+lists `NoSpace` before `UnexpectedNull`, so those two swap places in the
+declaration. The next section explains why the order matters.
+
+### `IMStatusCode`
+
+These are the values from the Matter spec:
+
+| Value | Status | Value | Status |
+|---|---|---|---|
+| `0x00` | `Success` | `0x94` | `Timeout` |
+| `0x01` | `Failure` | `0x9B` | `UnsupportedNode` |
+| `0x7D` | `InvalidSubscription` | `0x9C` | `Busy` |
+| `0x7E` | `UnsupportedAccess` | `0x9D` | `AccessRestricted` |
+| `0x7F` | `UnsupportedEndpoint` | `0xC3` | `UnsupportedCluster` |
+| `0x80` | `InvalidAction` | `0xC5` | `NoUpstreamSubscription` |
+| `0x81` | `UnsupportedCommand` | `0xC6` | `NeedsTimedInteraction` |
+| `0x85` | `InvalidCommand` | `0xC7` | `UnsupportedEvent` |
+| `0x86` | `UnsupportedAttribute` | `0xC8` | `PathsExhausted` |
+| `0x87` | `ConstraintError` | `0xC9` | `TimedRequestMisMatch` |
+| `0x88` | `UnsupportedWrite` | `0xCA` | `FailSafeRequired` |
+| `0x89` | `ResourceExhausted` | `0xCB` | `InvalidInState` |
+| `0x8B` | `NotFound` | `0xCC` | `NoCommandResponse` |
+| `0x8C` | `UnreportableAttribute` | `0xCD` | `TermsAndConditionsChanged` |
+| `0x8D` | `InvalidDataType` | `0xCE` | `MaintenanceRequired` |
+| `0x8F` | `UnsupportedRead` | `0xCF` | `DynamicConstraintError` |
+| `0x92` | `DataVersionMismatch` | `0xD0` | `AlreadyExists` |
+| | | `0xD1` | `InvalidTransportType` |
+
+### How `DmErrorCode` gets the same values: the order of its variants
+
+`DmErrorCode` looks like this (the full version is in the `dm-core` section of
+Appendix B):
+
+```rust
+pub enum DmErrorCode {
+    TlvMalformed,
+    TlvTypeMismatch,
+    // ... the other TLV codes
+    Status(IMStatusCode),
+}
+```
+
+We cannot write `TlvMalformed = 0x02` here. Rust allows an explicit value only
+when the enum has `#[repr(u8)]`, and with `#[repr(u8)]` the `Status` variant
+needs a second byte: one byte to say which variant it is, and one for the
+`IMStatusCode`. Without `#[repr(u8)]`, the whole enum fits in one byte, but the
+compiler chooses the values of `TlvMalformed`, `TlvTypeMismatch` and the rest.
+
+The compiler always chooses values that no `IMStatusCode` uses, so these
+variants never clash with a status. Today's compiler gives them `0x02`, `0x03`,
+`0x04` and on, in the order they are written in the enum.
+
+That is why the order matters. Example:
+
+- `TlvErrorCode` lists `Malformed` first and gives it `0x02`.
+- `DmErrorCode` lists `TlvMalformed` first, and the compiler gives it `0x02`.
+- So `Malformed` and `TlvMalformed` have the same value, and converting one
+  into the other costs nothing.
+
+If `DmErrorCode` listed `TlvTypeMismatch` first, it would get `0x02`, while
+`TlvErrorCode::TypeMismatch` is `0x03`. The code would still be correct, as the
+`From` is a `match` on the names, but each `?` would cost a few bytes.
+
+The rules:
+
+- `DmErrorCode` lists the TLV codes first, in the same order as
+  `TlvErrorCode`. Both enums say so in a comment next to the variants.
+- They have a `Tlv` prefix, e.g. `TlvMalformed`, so that they stand apart from
+  codes that `DmErrorCode` may get of its own later.
+- A code of `DmErrorCode`'s own goes after `Status`. Its value does not matter,
+  as nothing converts into it.
+- A test checks that each `Tlv` variant has the same byte as its `TlvErrorCode`
+  and that `DmErrorCode` is one byte. It also runs on the oldest supported Rust
+  version (1.92), in case an older compiler chooses the values differently.
+
+Codes in different enums may share a value, e.g. `ImErrorCode::InvalidResponse`
+also gets `0x02`. That is fine, because no enum holds both.
 
 ## Where errors are handled
 
@@ -458,34 +631,14 @@ The only TLV code that `rs-matter-im` acts on is `NoSpace`: it chunks the
 response. The only status it acts on is `CONSTRAINT_ERROR` when it reads the
 items of a list one by one (`rs-matter-im/src/lib.rs`): a handler such as
 `desc.rs` returns it when the index runs past the end, and the IM takes it as the
-end of the list. Every other error becomes a status. So this is enough:
+end of the list. Every other error becomes a status, picked by where it happened.
 
-```rust
-pub enum DmErrorCode {
-    /// The TLV writer ran out of room: chunk, do not report.
-    NoSpace,
-    /// Any other TLV failure, collapsed and logged.
-    Tlv,
-    /// A failure to report as this status, e.g. `ConstraintError`.
-    Status(IMStatusCode),
-}
-```
-
-Like `ImErrorCode`, the two variants without a payload fit in values that
-`IMStatusCode` leaves unused, so the code is one byte. `From<TlvError>` gives
-`NoSpace` for `NoSpace` and `Tlv` for the rest, so `?` works in the handlers.
-
-This also fixes a bug that exists today. `TlvErrorCode::CapacityExceeded` has the
-numeric value of the legacy `ErrorCode::ConstraintError`, so a TLV failure in a
-handler that reads a list item is taken for the end of the list. `Tlv` and
-`Status(ConstraintError)` cannot be confused.
-
-Collapsing `Tlv` changes some statuses. Today a TLV error becomes a status by its
-code: `CapacityExceeded` and `UnexpectedNull` give `CONSTRAINT_ERROR`, `NotFound`
-gives `NOT_FOUND`, the rest `FAILURE`. With `Tlv`, the IM picks the status by
-where it happened, as "Where errors are handled" above asks: `INVALID_COMMAND`
-for a command field, `CONSTRAINT_ERROR` for an attribute value. On the read path
-it hardly matters, as the TLV writer raises only `NoSpace`.
+So apart from the statuses, the handler error needs only `NoSpace`. A first
+proposal was `{ NoSpace, Tlv, Status(IMStatusCode) }`, with every other TLV code
+collapsed into `Tlv`. It is not the target: a collapse is a compare at every `?`
+between the TLV calls and the handlers, and these are many. The target keeps
+every TLV code at the value it has in `TlvErrorCode`, so the conversion compiles
+to nothing. See "`DmError`" in the `dm-core` section of Appendix B.
 
 ### Handlers that end on a builder call
 
@@ -515,9 +668,10 @@ value of the tail. Trying it showed 214 such places in `rs-matter-dm` and 4 in
   tail then type-checks, but every `?` in a chain leaves `E` open ("type
   annotations needed"), as `CmdDataBuilder::data` showed in step 4 of `im-core`.
   Not workable.
-- Give `DmError` a copy of every `TlvErrorCode`, so the builders can return it.
-  This goes against one error per crate, collapsed where the detail stops being
-  actionable.
+- Have the builders return `DmError`, which holds every TLV code (see "`DmError`"
+  in Appendix B). But the builders also build the requests of `ImClient`, whose
+  closures should return `TlvError` (see "Left for the `dm-core` step" in the
+  `im-core` record). A handler error has no meaning in a request.
 
 So the wraps are the way, with their cost measured on thumbv7em for a realistic
 set of clusters before the step. Converting the struct builders in the same step
@@ -1064,3 +1218,181 @@ end on a builder call"). Once they return `TlvError`:
    `tests/src/bin/light_tests.rs` and `examples/src/bin/onoff_light_switch.rs`.
 3. Make the re-export of `Error` in `im-core/src/error.rs` private, like
    `ErrorCode`.
+
+## `rs-matter-dm-core` and `rs-matter-codegen` (in progress)
+
+### What the handlers return
+
+A cluster handler implements `Handler` (`dm-core/src/handler.rs`), whose methods
+fail in two different ways.
+
+`read`, `write` and `invoke` fail a path of a request. The IM turns each of their
+errors into a status in the reply, except `NoSpace`, on which it chunks
+(`im/src/invoker.rs`). They return `DmError`, below.
+
+Errors from other crates also reach these handlers: errors from storage
+(`KvBlobStore`), the fabrics, the fail-safe, PASE, crypto, cert and the network
+controller. These errors also end up as a status in the reply. There are two
+ways to choose that status:
+
+- A `From` impl converts the other crate's error into a `DmError` with a
+  suitable status, and logs the other crate's error, so that its details are not
+  lost.
+- Where the spec asks for a particular status, the handler chooses it itself.
+
+A handler that needs to act on one of these errors does so before converting
+it, while it still has the other crate's error. For example, `noc.rs` turns a
+label conflict error from the fabrics into the `NocLabelConflict` status.
+
+These conversions happen in only a few places and not on the hot path, so unlike
+the conversion from `TlvError`, it is fine if they cost a few bytes.
+
+### `DmError`
+
+```rust
+pub enum DmErrorCode {
+    // The TLV codes. They must come first, and in the same order as in
+    // `TlvErrorCode`. The compiler then gives each one the same value as in
+    // `TlvErrorCode`, so converting a `TlvError` into a `DmError` costs
+    // nothing. See "Code values" in docs/error-refactor-issue-192.md.
+    TlvMalformed,
+    TlvTypeMismatch,
+    TlvNotFound,
+    TlvInvalidValue,
+    TlvCapacityExceeded,
+    TlvUnexpectedNull,
+    /// The TLV writer ran out of room. The IM splits the reply into chunks;
+    /// this is not reported to the peer.
+    TlvNoSpace,
+    /// A failure to report to the peer as this status. Never `Success`.
+    Status(IMStatusCode),
+    // Codes of `DmError`'s own, if it ever needs any, go here
+}
+```
+
+`TlvErrorCode` gets a matching comment: its order is copied by `DmErrorCode`, so
+a new code goes at the end of both.
+
+A test checks that `DmErrorCode` is one byte and that each `Tlv` variant has the
+same byte as its `TlvErrorCode`. "Code values" explains why both hold.
+
+#### Why keep every TLV code
+
+We could collapse all TLV codes except `NoSpace` into one `Tlv` code, as an
+earlier proposal did. But then the conversion has to check each code, at every
+`?` where a handler passes on a TLV error. Two tests measured what that costs.
+
+The first test used the real code in `bloat-check`. Today, the bridge from
+`TlvErrorCode` to the legacy `ErrorCode` costs nothing, because each TLV code has
+the same value on both sides. For the test, the bridge was changed to collapse
+the TLV codes, and `bloat-check` was built again, with `opt-level = "z"`:
+
+| Change to the bridge | x86_64 | thumbv7em (nRF52) |
+|---|---|---|
+| None (today) | 756,967 bytes | 286,948 bytes |
+| Two groups: `NoSpace`, and the rest | +2,544 (+0.3%) | +2,060 (+0.7%) |
+| Three groups: `NoSpace`, `InvalidValue` with `CapacityExceeded`, and the rest | +11,696 (+1.5%) | +8,848 (+3.1%) |
+
+These numbers are the `.text` size. The test changes every conversion from a
+TLV error into the legacy `Error`, not only the conversions in handlers, so the
+cost for `DmError` alone would be lower.
+
+The second test used small generated code: 200 functions shaped like a command
+handler (three reads, two writes and an end), so 1,200 `?`. Each function
+returns a different shape of `DmErrorCode`:
+
+| Shape of `DmErrorCode` | Extra bytes per `?`, x86_64 | Extra bytes per `?`, thumbv7em |
+|---|---|---|
+| None: the handler returns `TlvError` | 0 | 0 |
+| `{ NoSpace, Tlv, Status(IMStatusCode) }` | 6.2 | 7.7 |
+| `{ Tlv(TlvErrorCode), Status(IMStatusCode) }` (two bytes) | 2.8 | 3.0 |
+| The shape above | 0 | 0 |
+
+Only one result of this test is reliable: the shape above costs exactly the same
+as no conversion, on both targets. The other numbers depend on how the compiler
+lays out the code, not only on the conversion:
+
+- On thumbv7em, the compiler moves repeated instruction sequences into shared
+  functions (the "machine outliner"). The 200 generated functions are almost the
+  same, so this saves far more than it would in real code, and a small change in
+  the code changes the result by kilobytes. The thumbv7em column above is
+  therefore measured with the outliner turned off
+  (`-C llvm-args=-enable-machine-outliner=never`). With it on, the collapsed
+  shape costs 3.1 bytes per `?` and the two-byte shape is slightly smaller than
+  no conversion.
+- Adding a `debug!` to the `From` stops the compiler from inlining it. The
+  compiler then sends all six `?` of a function to one shared call of the `From`,
+  which made the result smaller than no conversion at all.
+
+So the first test, on the real code, is the one to use for the cost.
+
+Keeping every code also means the IM can log the exact TLV code when it turns
+the error into a status (see "Where to log"). The `From` does not need to log.
+
+It also fixes a bug. Today `TlvErrorCode::CapacityExceeded` has the same value
+as the legacy `ConstraintError`, which a handler returns to say "end of the
+list". So a TLV error while reading a list item ends the list early. In
+`DmErrorCode`, `TlvCapacityExceeded` and `Status(ConstraintError)` are different
+values.
+
+### Which status
+
+The IM picks the status of a TLV error by where it happened, as "Where errors
+are handled" asks:
+
+| Path | TLV code | Status |
+|---|---|---|
+| `write` | any but `TlvNoSpace` | `CONSTRAINT_ERROR` |
+| `invoke` | any but `TlvNoSpace` | `INVALID_COMMAND` |
+| `read` | any but `TlvNoSpace` | `FAILURE` |
+
+- `write`: `TestCluster.yaml` expects `CONSTRAINT_ERROR` for each value it
+  writes that is invalid: an integer out of range, the null value of a nullable
+  type, an enum or bitmap value that is not defined, a string that is too long.
+- `invoke`: the dispatcher that CHIP generates (`IMClusterCommandHandler.cpp`)
+  answers any failure to decode a command with `InvalidCommand`.
+- `read`: a read decodes only stored data, and the TLV writer raises only
+  `NoSpace`.
+
+Today a TLV error becomes a status by its code instead: `CapacityExceeded` and
+`UnexpectedNull` give `CONSTRAINT_ERROR`, `NotFound` gives `NOT_FOUND`, the rest
+`FAILURE`. What changes:
+
+- A command field that is missing gives `INVALID_COMMAND` rather than
+  `NOT_FOUND`, as in CHIP.
+- An enum value that is not defined, in a command field, gives
+  `INVALID_COMMAND` rather than `FAILURE`. CHIP decodes such a value as
+  `kUnknownEnumValue` and leaves it to the handler: 21 of its handlers answer
+  `InvalidCommand`, 24 `ConstraintError`. A handler here that wants
+  `CONSTRAINT_ERROR` converts the `TlvError` of the field itself. One step of
+  `TestCluster.yaml`, "Send a command with a vendor_id and invalid enum",
+  expects `FAILURE`, which in CHIP comes from encoding the response with
+  `kUnknownEnumValue` in it. `handle_test_enums_request` in `unit_testing.rs`
+  has to give it.
+
+As the TLV codes reach the IM, the table can later be refined in one place, e.g.
+`TlvInvalidValue` on `invoke` to `CONSTRAINT_ERROR`, at no cost at the `?`.
+
+### Bridges
+
+- The legacy `ErrorCode` starts at `InvalidData = 2`, so that the TLV codes move
+  to their values in "Code values" and the bridge from `TlvErrorCode` stays
+  free.
+- `From<Error> for DmError`, for the handlers in `rs-matter-dm` until its step:
+  the legacy `NoSpace` gives `TlvNoSpace`, the rest a status through
+  `From<ErrorCode> for IMStatusCode`. The legacy `ConstraintError` is still also
+  `CapacityExceeded`, so the end-of-list bug stays in those handlers until then.
+  This is the kind of shim "Why this order" avoids, but it cannot be avoided
+  here: the handler trait is defined below the crates that implement it.
+
+### Left for later
+
+`Handler::run` and `Handler::lifecycle` still return the legacy `Error`. Their
+errors come out only at the stack, so their type is decided at the `stack` step,
+where `StackError` is built: a type of their own, or an error type associated
+with `Handler`, which is harder than it looks, as a chain of handlers combines
+handlers that would each have their own.
+
+### Plan
+
+To be written, as numbered commits, before the code.
