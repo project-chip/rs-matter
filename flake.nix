@@ -40,6 +40,8 @@
 
         rustToolchain = pkgs.rust-bin.${rustChannel}.${rustVersion}.default.override {
           extensions = [ "rust-src" "rustfmt" "clippy" "rust-analyzer" ];
+          # `bloat-check` builds for this target (see `.github/workflows/size-check.yml`).
+          targets = [ "thumbv7em-none-eabi" ];
         };
 
         # Single source of the Chip integration-test dependencies, mirroring
