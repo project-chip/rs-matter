@@ -1464,12 +1464,25 @@ Each commit builds and passes the checks in "Working on a step" on its own.
    and each `Tlv` variant has the same byte as its `TlvErrorCode`. Nothing uses
    it yet, so this commit only shows the type and its tests.
 
+   **Done.** What differed from the plan:
+   - The module is `src/dm_error.rs`, not `src/error.rs`. The name `error` is
+     taken at the root of `dm-core` by the re-export of the legacy
+     `rs_matter_utils::error`, which the macros that `dm-core` exports use. A
+     TODO says to rename the module when the legacy `Error` is gone.
+     `DmError` and `DmErrorCode` are re-exported at the root.
+   - `rs-matter-utils` got a small addition: `Error::convert`, on the legacy
+     `Error`. The bridge from the legacy `Error` into `DmError` uses it to keep
+     the legacy error as the source with `alloc` and `backtrace`, as
+     `Error2::convert` does for the other conversions. It goes with the legacy
+     `Error`.
+   - `bloat-check` is exactly the same size as after commit 1, on both targets.
+
 **Part 2: the struct builders return `TlvError`**
 
 These are the commits from "Left for the `dm-core` step" in the `im-core`
 record.
 
-3. **Builders return `TlvError`.** Change the struct builder templates in
+1. **Builders return `TlvError`.** Change the struct builder templates in
    `codegen/src/idl/struct_out.rs` (`end`, `push` and the field setters) to
    return `TlvError`, and update the snapshot. In the same commit, wrap the last
    call of each handler that ends on a builder in `Ok(..?)`: 214 places in
@@ -1480,14 +1493,14 @@ record.
    A reviewer can look at the template change and then skim the wraps, which
    are all the same change. Measure `bloat-check` on thumbv7em, as the wraps
    cost flash.
-4. **`ImClient` closures return `TlvError`.** Change the 17 closure bounds in
+2. **`ImClient` closures return `TlvError`.** Change the 17 closure bounds in
    `im-core/src/client.rs` and `transport/src/proto/im.rs`, and the bound of the
    `request` closure in `codegen/src/idl/client.rs`. Update the snapshot.
-5. **Remove the `TODO: Ok(..?)` wraps** around closures that end on a builder
+3. **Remove the `TODO: Ok(..?)` wraps** around closures that end on a builder
    call: four in the `codegen` templates, and the others in
    `dm/src/clusters/time_sync/client.rs`, `rs-matter/tests/binding.rs`,
    `tests/src/bin/light_tests.rs` and `examples/src/bin/onoff_light_switch.rs`.
-6. **Make the re-export of `Error` in `im-core/src/error.rs` private**, like
+4. **Make the re-export of `Error` in `im-core/src/error.rs` private**, like
    `ErrorCode`.
 
 **Part 3: the helpers in `dm-core`**

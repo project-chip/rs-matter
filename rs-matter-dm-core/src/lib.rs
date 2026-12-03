@@ -54,6 +54,7 @@ pub use buffer::*;
 pub use cluster::*;
 pub use command::*;
 pub use dataver::*;
+pub use dm_error::{DmError, DmErrorCode};
 pub use endpoint::*;
 pub use event::*;
 pub use groups::*;
@@ -71,6 +72,10 @@ mod buffer;
 mod cluster;
 mod command;
 mod dataver;
+// Not named `error`: that name is taken by the re-export of the legacy
+// `rs_matter_utils::error` above, which the exported macros use.
+// TODO: Rename to `error` when the legacy `Error` is gone.
+mod dm_error;
 mod endpoint;
 mod event;
 mod groups;

@@ -818,6 +818,41 @@ impl Error {
     pub fn details(&self) -> Option<&(dyn core::error::Error + Send + Sync + 'static)> {
         self.inner.as_ref().map(|err| err.as_ref())
     }
+
+    /// Convert into an [`Error2`] with the given code.
+    ///
+    /// This is for the bridges from the legacy `Error` into the error of a crate
+    /// that has been converted. It works like [`Error2::convert`]: with `alloc`
+    /// and `backtrace`, the new error captures its own backtrace and keeps this
+    /// one as its source. Otherwise only the code is kept.
+    pub fn convert<U: MatterError>(self, code: U) -> Error2<U> {
+        #[cfg(all(feature = "alloc", feature = "backtrace"))]
+        {
+            if self.keep_as_source() {
+                return Error2::new_with_details(code, Box::new(self));
+            }
+        }
+
+        Error2::new(code)
+    }
+
+    /// Whether a conversion into another error keeps this one as its source.
+    ///
+    /// Not when backtraces are disabled at run time and this error has no source
+    /// of its own: it would add only its code, at the cost of an allocation.
+    #[cfg(all(feature = "alloc", feature = "backtrace"))]
+    fn keep_as_source(&self) -> bool {
+        #[cfg(feature = "std")]
+        {
+            self.inner.is_some()
+                || self.backtrace.status() == std::backtrace::BacktraceStatus::Captured
+        }
+
+        #[cfg(not(feature = "std"))]
+        {
+            true
+        }
+    }
 }
 
 #[cfg(all(feature = "std", feature = "backtrace"))]
