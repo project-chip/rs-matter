@@ -499,7 +499,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
                 Ok(()) => return Ok(()),
                 Err(err) if Self::phase2_worth_retrying(&err) => {
                     warn!(
-                        "Commissioning phase 2 attempt {} failed: {}; retrying",
+                        "Commissioning phase 2 attempt {} failed: {:?}; retrying",
                         attempt + 1,
                         err
                     );

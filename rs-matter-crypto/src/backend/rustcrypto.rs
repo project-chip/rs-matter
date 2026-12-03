@@ -486,7 +486,7 @@ where
     /// the curve `C` corresponds to the `KEY_LEN` and `SIGNATURE_LEN` const generics.
     unsafe fn new(pub_key: CryptoSensitiveRef<'_, KEY_LEN>) -> Result<Self, CryptoError> {
         let encoded_point = Sec1Point::<C>::from_bytes(pub_key.access()).map_err(|_| {
-            error!("PublicKey creation failed - invalid key format");
+            debug!("PublicKey creation failed - invalid key format");
 
             CryptoErrorCode::InvalidInput
         })?;
@@ -495,7 +495,7 @@ where
             .into_option()
             .map(Self)
             .ok_or_else(|| {
-                error!("PublicKey creation failed - invalid key format");
+                debug!("PublicKey creation failed - invalid key format");
 
                 CryptoErrorCode::InvalidInput.into()
             })
@@ -515,13 +515,13 @@ where
         signature: CryptoSensitiveRef<'_, SIGNATURE_LEN>,
     ) -> Result<bool, CryptoError> {
         let verifying_key = VerifyingKey::<C>::from_affine(*self.0.as_affine()).map_err(|_| {
-            error!("VerifyingKey creation failed - invalid key format");
+            debug!("VerifyingKey creation failed - invalid key format");
 
             CryptoErrorCode::InvalidInput
         })?;
 
         let signature = Signature::<C>::from_slice(signature.access()).map_err(|_| {
-            error!("Signature creation failed - invalid format");
+            debug!("Signature creation failed - invalid format");
 
             CryptoErrorCode::InvalidInput
         })?;
@@ -577,7 +577,7 @@ where
         SecretKey::<C>::from_slice(secret_key.access())
             .map(Self)
             .map_err(|_| {
-                error!("SecretKey creation failed - invalid key format");
+                debug!("SecretKey creation failed - invalid key format");
 
                 CryptoErrorCode::InvalidInput.into()
             })
@@ -703,7 +703,7 @@ where
     /// the curve `C` corresponds to the `LEN` const generic (i.e. its scalar length in SEC-1 representation is exactly `LEN` bytes).
     unsafe fn new(scalar: CryptoSensitiveRef<'_, LEN>) -> Result<Self, CryptoError> {
         let repr = FieldBytes::<C>::try_from(scalar.access().as_slice()).map_err(|_| {
-            error!("EC Scalar creation failed - invalid format");
+            debug!("EC Scalar creation failed - invalid format");
             CryptoErrorCode::InvalidInput
         })?;
 
@@ -711,7 +711,7 @@ where
             .into_option()
             .map(Self)
             .ok_or_else(|| {
-                error!("EC Scalar creation failed - invalid format");
+                debug!("EC Scalar creation failed - invalid format");
 
                 CryptoErrorCode::InvalidInput.into()
             })
@@ -774,14 +774,14 @@ where
     unsafe fn new(point: CryptoSensitiveRef<'_, LEN>) -> Result<Self, CryptoError> {
         let affine_point = AffinePoint::<C>::from_sec1_point(
             &Sec1Point::<C>::from_bytes(point.access()).map_err(|_| {
-                error!("EC Point creation failed - invalid format");
+                debug!("EC Point creation failed - invalid format");
 
                 CryptoErrorCode::InvalidInput
             })?,
         )
         .into_option()
         .ok_or_else(|| {
-            error!("EC Point creation failed - invalid format");
+            debug!("EC Point creation failed - invalid format");
 
             CryptoErrorCode::InvalidInput
         })?;

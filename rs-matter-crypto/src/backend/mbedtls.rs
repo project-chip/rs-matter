@@ -919,7 +919,7 @@ impl<'a, const LEN: usize, const SCALAR_LEN: usize, R> ECPoint<'a, LEN, SCALAR_L
                 })
             })
             .map_err(|e| {
-                error!("Failed to read EC point: {}", e);
+                debug!("Failed to read EC point: {}", e);
 
                 no_memory_or(e, CryptoErrorCode::InvalidInput)
             })?;
@@ -1592,7 +1592,7 @@ fn error_or_panic(err: MbedtlsError) -> CryptoError {
 
         CryptoErrorCode::NoMemory.into()
     } else if is_invalid_key(&err) {
-        error!("MbedTLS: invalid key, point or scalar: {}", err);
+        debug!("MbedTLS: invalid key, point or scalar: {}", err);
 
         CryptoErrorCode::InvalidInput.into()
     } else {

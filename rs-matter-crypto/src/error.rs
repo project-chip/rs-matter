@@ -18,7 +18,7 @@
 //! The error type of `rs-matter-crypto`.
 
 // Only for the bridge to the legacy `Error` below
-use rs_matter_utils::error::{Error, ErrorCode};
+use rs_matter_utils::error::ErrorCode;
 
 rs_matter_utils::error_type!(
     /// The error of `rs-matter-crypto`.
@@ -55,12 +55,6 @@ impl From<CryptoErrorCode> for ErrorCode {
             CryptoErrorCode::NoMemory => ErrorCode::NoMemory,
             CryptoErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
         }
-    }
-}
-
-impl From<CryptoErrorCode> for Error {
-    fn from(value: CryptoErrorCode) -> Self {
-        ErrorCode::from(value).into()
     }
 }
 
