@@ -80,9 +80,6 @@ A step is one PR made of small commits, each reviewed on its own.
 - To measure flash, build `bloat-check` with `cargo build --release` before and
   after, and compare `size -A`. Build both from paths of the same length: the
   source paths in panic locations go into `.rodata`.
-- Commit messages: quote with single quotes, or use `git commit -F`, so that
-  backticks are not run by the shell.
-
 
 ## Why this order
 
@@ -1385,14 +1382,165 @@ As the TLV codes reach the IM, the table can later be refined in one place, e.g.
   This is the kind of shim "Why this order" avoids, but it cannot be avoided
   here: the handler trait is defined below the crates that implement it.
 
+### What this step changes, and what it leaves
+
+This step changes the traits and types that `dm-core` and `codegen` own, and
+the code generated from them. It does not change the cluster handlers in
+`rs-matter-dm`, which is step 16:
+
+- The `Handler` trait in `dm-core` returns `DmError` from `read`, `write` and
+  `invoke`.
+- The traits that `codegen` generates for each cluster (e.g. `ClusterHandler`
+  for On/Off), which the handlers in `rs-matter-dm` implement, keep returning
+  the legacy `Error`. The generated `HandlerAdaptor`, which turns such a handler
+  into a `Handler`, converts the legacy `Error` into a `DmError` with the bridge
+  above. Changing the generated traits now would mean changing every cluster
+  handler in `rs-matter-dm` (624 mentions of `ErrorCode`) in this step.
+- The builders that `codegen` generates for the cluster structs return
+  `TlvError`. This does reach `rs-matter-dm`, as explained in "Handlers that end
+  on a builder call", but only as `Ok(..?)` around the last call of a handler.
+
 ### Left for later
 
-`Handler::run` and `Handler::lifecycle` still return the legacy `Error`. Their
-errors come out only at the stack, so their type is decided at the `stack` step,
-where `StackError` is built: a type of their own, or an error type associated
-with `Handler`, which is harder than it looks, as a chain of handlers combines
-handlers that would each have their own.
+- `Handler::run`, `Handler::lifecycle` and `HandlerContext::broadcast_lifecycle`
+  still return the legacy `Error`. Their errors come out only at the stack, so
+  their type is decided at the `stack` step, where `StackError` is built: a type
+  of their own, or an error type associated with `Handler`. An associated type
+  is harder than it looks, because a chain of handlers combines handlers that
+  would each have their own error type.
+- `KvBlobStore` and `Persist` (`persist.rs`) still use the legacy `Error`. Their
+  errors come from storage, not from a request, so they are not `DmError`.
+  `KvBlobStore` is implemented outside `dm-core` (in `rs-matter-node`,
+  `rs-matter-im`, `rs-matter-dm` and the tests), so it needs an error type that
+  those implementations can fill in, like the associated `Error` of `ImClient`.
+  This is a design of its own and is left for a separate step.
+- `GroupMembership::is_member` (`groups.rs`) still returns the legacy `Error`.
+  It is implemented by `rs-matter-node`, from its group table, so its error
+  comes from there. Decide its type at the `node` step.
+- The generated per-cluster traits move to `DmError` in the `dm` step. The
+  bridge `From<Error> for DmError` goes then. At that point,
+  `handle_test_enums_request` in `unit_testing.rs` has to return `FAILURE`
+  for an enum value that is not defined, which `TestCluster.yaml` expects (see
+  "Which status"). Until then it gets `FAILURE` through the bridge, as today.
 
 ### Plan
 
-To be written, as numbered commits, before the code.
+Each commit builds and passes the checks in "Working on a step" on its own.
+"No change in behaviour" means that every status sent to a peer stays the same.
+
+**Part 1: groundwork**
+
+1. **Move the TLV codes to `0x02`-`0x08`.** In `rs-matter-utils`, give the first
+   legacy code an explicit value, `InvalidData = 2`. In `rs-matter-tlv`, declare
+   `UnexpectedNull` before `NoSpace`, so that the order of the declaration is the
+   order of the values. Add a test in `rs-matter-tlv` that checks the value of
+   each code against the table in "Code values".
+
+   This moves every legacy code up by 2, not only the ones that TLV codes map
+   to, because the legacy codes have no explicit values: each one is the value
+   of the previous one plus 1. Nothing depends on the numbers. The only code
+   that uses them is the codes of `tlv`, `crypto`, `cert` and `pairing`, which
+   are defined as `ErrorCode::X as u8`, so they move too and their bridges stay
+   free. No legacy code is cast to a number, stored or sent to a peer, and the
+   enum stays one byte (85 codes, so the last is 86). No change in behaviour or
+   flash size; check that `bloat-check` is the same size.
+2. **Add `DmError` to `dm-core`, unused.** A new `src/error.rs` with
+   `DmErrorCode` as in "`DmError`" above, `From<TlvError> for DmError`, the two
+   bridges to and from the legacy `Error`, and the tests: the code is one byte,
+   and each `Tlv` variant has the same byte as its `TlvErrorCode`. Nothing uses
+   it yet, so this commit only shows the type and its tests.
+
+**Part 2: the struct builders return `TlvError`**
+
+These are the commits from "Left for the `dm-core` step" in the `im-core`
+record.
+
+3. **Builders return `TlvError`.** Change the struct builder templates in
+   `codegen/src/idl/struct_out.rs` (`end`, `push` and the field setters) to
+   return `TlvError`, and update the snapshot. In the same commit, wrap the last
+   call of each handler that ends on a builder in `Ok(..?)`: 214 places in
+   `rs-matter-dm` and 4 in `rs-matter-onboard` when this was last measured.
+   Count them again before starting. The wraps cannot go in a commit of their
+   own before the template change: while the builders still return `Error`, an
+   `Ok(x?)` is a clippy warning (`needless_question_mark`), and the checks fail.
+   A reviewer can look at the template change and then skim the wraps, which
+   are all the same change. Measure `bloat-check` on thumbv7em, as the wraps
+   cost flash.
+4. **`ImClient` closures return `TlvError`.** Change the 17 closure bounds in
+   `im-core/src/client.rs` and `transport/src/proto/im.rs`, and the bound of the
+   `request` closure in `codegen/src/idl/client.rs`. Update the snapshot.
+5. **Remove the `TODO: Ok(..?)` wraps** around closures that end on a builder
+   call: four in the `codegen` templates, and the others in
+   `dm/src/clusters/time_sync/client.rs`, `rs-matter/tests/binding.rs`,
+   `tests/src/bin/light_tests.rs` and `examples/src/bin/onoff_light_switch.rs`.
+6. **Make the re-export of `Error` in `im-core/src/error.rs` private**, like
+   `ErrorCode`.
+
+**Part 3: the helpers in `dm-core`**
+
+These change the helpers that the generated `HandlerAdaptor` calls, before the
+`Handler` trait itself, so that commit 9 stays small.
+
+7. **The reply traits return `TlvError`.** `Reply`, `ReadReply` and
+   `InvokeReply` (`reply.rs`) only write TLV, so they return `TlvError`. Callers
+   that return the legacy `Error` still compile through the bridge, except where
+   a reply call is the last call of a function, which needs `Ok(..?)`. Count
+   these before starting (in `rs-matter-dm`, e.g. `acl.rs` and `ota_req.rs`, the
+   examples and the tests).
+8. **Lookups and checks return `DmError`.** `AttrDetails::check_dataver` and
+   `AttrDetails::cluster` (`attribute.rs`), the reads of the global attributes in
+   `cluster.rs`, and the `TryFrom` impls that turn an id into an attribute,
+   command or event id (`attribute.rs`, `command.rs`, `event.rs` and their
+   copies in `codegen/src/idl/cluster.rs`). They fail only with a status (e.g.
+   `UnsupportedAttribute`, `DataVersionMismatch`) or a TLV error. Update the
+   snapshot. Callers in `rs-matter-dm` (`acl.rs`, `binding.rs`, `groupcast.rs`)
+   and the tests compile through the bridge; count the ones that need a wrap.
+
+**Part 4: the `Handler` trait**
+
+9. **`Handler::read`, `write` and `invoke` return `DmError`.** This changes:
+   - in `dm-core`: the `Handler`, `NonBlockingHandler` and `AsyncHandler`
+     traits, and their impls for `&T`, `&mut T`, `(M, H)`, `EmptyHandler` and
+     `ChainedHandler`;
+   - in `codegen`: the `HandlerAdaptor` template, which converts the legacy
+     `Error` of the per-cluster traits with the bridge. Update the snapshot;
+   - in `rs-matter-im`: the three functions in `invoker.rs` that call the
+     handler. They convert the `DmError` back into the legacy `Error` with
+     `.map_err(Into::into)`, so the rest of the IM does not change;
+   - the hand-written handlers: `examples/src/bin/onoff_light_switch.rs`,
+     `examples/src/bin/ota_requestor.rs`,
+     `rs-matter/tests/common/e2e/im/echo_cluster.rs` and
+     `rs-matter/tests/common/e2e/im/handler.rs`.
+
+   No change in behaviour: an error goes from the legacy `Error` into `DmError`
+   and back with the same code. Measure `bloat-check` on thumbv7em: the bridge
+   from `Error` into `DmError` is not free, and the adaptor uses it in every
+   match arm. If it costs too much, the adaptor can call it through one
+   function that is not inlined.
+
+**Part 5: the IM acts on `DmError`**
+
+10. **The IM reads the `DmError` itself.** The three functions in `invoker.rs`
+    return the `DmError`, and the IM checks `TlvNoSpace` to chunk and
+    `Status(ConstraintError)` for the end of a list. A TLV code gets the status
+    it gets today (`TlvCapacityExceeded` and `TlvUnexpectedNull` give
+    `CONSTRAINT_ERROR`, `TlvNotFound` gives `NOT_FOUND`, the rest `FAILURE`).
+    One change in behaviour: a TLV error while reading a list item is no longer
+    taken for the end of the list. Add a test for it.
+11. **The IM picks the status of a TLV error by where it happened**, as in the
+    table in "Which status", and logs the TLV code there. This changes the
+    status for TLV errors that reach `DmError` directly: the errors of the
+    generated code, e.g. when it decodes the value of a write or the fields of
+    a command. Errors from the handlers in `rs-matter-dm` still arrive through
+    the bridge, so their statuses change only in the `dm` step. Run the
+    `TestCluster` YAML tests after this commit (with `cargo xtask itest`).
+
+**Part 6: to decide**
+
+12. **The event emitter returns `TlvError`.** `EventEmitter::emit_event` and its
+    closure (`handler.rs`), and the generated `emit_for` and `emit`
+    (`codegen/src/idl/event.rs`). Its only failures are TLV failures:
+    `EventWriter` in `rs-matter-im` handles an event that is too large out of
+    band. But it is implemented in `rs-matter-im` (`context.rs`, `report.rs`)
+    and called in 14 files with about 35 calls. It can be done here as the last
+    commit, or in the `im` step, with its implementations.
