@@ -622,9 +622,16 @@ use crate::io;
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ErrorCode {
-    // The codes `TlvErrorCode` maps to come first and in its order, so that
+    // The codes that `TlvErrorCode` maps to come first and in its order, and
+    // each TLV code has the value of its legacy code, so that
     // `From<TlvErrorCode> for Error` compiles to nothing.
-    InvalidData,
+    //
+    // They start at 2 because the TLV codes must not have the values of
+    // `IMStatusCode::Success` (0) and `IMStatusCode::Failure` (1): an error
+    // code can hold both the TLV codes and the IM status codes, e.g. the
+    // error of `rs-matter-dm-core`. See "Code values" in
+    // `docs/error-refactor-issue-192.md`.
+    InvalidData = 2,
     TLVTypeMismatch,
     NotFound,
     Invalid,

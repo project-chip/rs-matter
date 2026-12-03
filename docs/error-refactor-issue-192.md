@@ -1442,8 +1442,22 @@ Each commit builds and passes the checks in "Working on a step" on its own.
    that uses them is the codes of `tlv`, `crypto`, `cert` and `pairing`, which
    are defined as `ErrorCode::X as u8`, so they move too and their bridges stay
    free. No legacy code is cast to a number, stored or sent to a peer, and the
-   enum stays one byte (85 codes, so the last is 86). No change in behaviour or
-   flash size; check that `bloat-check` is the same size.
+   enum stays one byte (85 codes, so the last is 86). No change in behaviour.
+
+   **Done.** One thing differed from the plan: the flash size changed, by a
+   little. `bloat-check` got 300 bytes smaller on thumbv7em and 512 bytes
+   bigger on x86_64 (`.text`; `.rodata` is the same). The cause is how Rust
+   stores `Ok` in a `Result<_, Error>`: it uses a byte value that no error code
+   has. Before, that was 255, the value after the last code. Now the codes
+   start at 2, and Rust uses 1. The same happens for `Result<_, TlvError>`. So
+   every function that builds or checks such a `Result` compares with a
+   different number, and the compiler picks slightly different instructions:
+   110 functions changed on x86_64 and about 600 on thumbv7em, most by a few
+   bytes, in both directions.
+
+   The comparison is with a build from the same day: the x86_64 baseline had
+   moved from the one measured earlier (756,967 to 757,351 bytes) without any
+   change in the code, so earlier and later numbers should not be compared.
 2. **Add `DmError` to `dm-core`, unused.** A new `src/error.rs` with
    `DmErrorCode` as in "`DmError`" above, `From<TlvError> for DmError`, the two
    bridges to and from the legacy `Error`, and the tests: the code is one byte,

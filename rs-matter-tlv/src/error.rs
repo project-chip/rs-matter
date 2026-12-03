@@ -30,9 +30,22 @@ rs_matter_utils::error_type!(
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum TlvErrorCode {
-    // TODO: Drop the explicit values together with the bridge below. Until then
-    // each code has the value of the legacy `ErrorCode` it maps to, so that the
-    // bridge compiles to nothing.
+    // The values of these codes matter, and so does their order:
+    //
+    // - Another error code can hold the TLV codes next to the IM status codes,
+    //   e.g. the error of `rs-matter-dm-core`. So the TLV codes use the values
+    //   0x02 to 0x08, which no IM status code uses.
+    // - Such an error code gets the same values for its copies of the TLV codes
+    //   only if it lists them in the same order, and this enum lists them in
+    //   the order of their values. A new code goes at the end, with the next
+    //   value.
+    //
+    // See "Code values" in `docs/error-refactor-issue-192.md`. The test
+    // `code_values` below checks the values.
+    //
+    // TODO: Until the legacy `ErrorCode` is gone, each code is written as the
+    // value of the legacy code it maps to, so that the bridge below compiles to
+    // nothing. When the bridge goes, write the numbers instead.
     /// The byte stream is not well-formed TLV.
     Malformed = ErrorCode::InvalidData as u8,
     /// The element is well-formed but not of the requested type.
@@ -43,10 +56,10 @@ pub enum TlvErrorCode {
     InvalidValue = ErrorCode::Invalid as u8,
     /// The destination container could not hold the decoded data.
     CapacityExceeded = ErrorCode::ConstraintError as u8,
-    /// The TLV writer ran out of room.
-    NoSpace = ErrorCode::NoSpace as u8,
     /// The value is the reserved null sentinel where null is not permitted.
     UnexpectedNull = ErrorCode::TLVUnexpectedNull as u8,
+    /// The TLV writer ran out of room.
+    NoSpace = ErrorCode::NoSpace as u8,
 }
 
 // TODO: Remove this bridge once all dependent crates have been refactored to
@@ -79,6 +92,19 @@ mod tests {
             Ok(_) => panic!("Expected an error"),
             Err(err) => err.code(),
         }
+    }
+
+    /// The values from "Code values" in `docs/error-refactor-issue-192.md`.
+    /// They must not change: see the comment on `TlvErrorCode`.
+    #[test]
+    fn code_values() {
+        assert_eq!(TlvErrorCode::Malformed as u8, 0x02);
+        assert_eq!(TlvErrorCode::TypeMismatch as u8, 0x03);
+        assert_eq!(TlvErrorCode::NotFound as u8, 0x04);
+        assert_eq!(TlvErrorCode::InvalidValue as u8, 0x05);
+        assert_eq!(TlvErrorCode::CapacityExceeded as u8, 0x06);
+        assert_eq!(TlvErrorCode::UnexpectedNull as u8, 0x07);
+        assert_eq!(TlvErrorCode::NoSpace as u8, 0x08);
     }
 
     #[test]
