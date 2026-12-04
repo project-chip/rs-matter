@@ -187,7 +187,7 @@ impl<'a> Cluster<'a> {
                     &W::TAG,
                     writer.writer(),
                 )?;
-                writer.complete()
+                writer.complete()?
             }
             GlobalElements::AcceptedCmdList => {
                 self.encode_accepted_command_ids(
@@ -195,35 +195,37 @@ impl<'a> Cluster<'a> {
                     &W::TAG,
                     writer.writer(),
                 )?;
-                writer.complete()
+                writer.complete()?
             }
             GlobalElements::EventList => {
                 self.encode_event_ids(Self::fetch_index(attr), &W::TAG, &mut writer.writer())?;
-                writer.complete()
+                writer.complete()?
             }
             GlobalElements::AttributeList => {
                 self.encode_attribute_ids(Self::fetch_index(attr), &W::TAG, &mut writer.writer())?;
-                writer.complete()
+                writer.complete()?
             }
             GlobalElements::FeatureMap => {
                 debug!(
                     "Endpt(0x??)::Cluster(0x{:04x})::Attr::FeatureMap(0xfffc)::Read -> Ok({:08x})",
                     self.id, self.feature_map
                 );
-                writer.set(self.feature_map)
+                writer.set(self.feature_map)?
             }
             GlobalElements::ClusterRevision => {
                 debug!(
                     "Endpt(0x??)::Cluster(0x{:04x})::Attr::ClusterRevision(0xfffd)::Read -> Ok({})",
                     self.id, self.revision
                 );
-                writer.set(self.revision)
+                writer.set(self.revision)?
             }
             other => {
                 error!("Attribute {:?} not supported", other);
-                Err(ErrorCode::AttributeNotFound.into())
+                return Err(ErrorCode::AttributeNotFound.into());
             }
         }
+
+        Ok(())
     }
 
     fn encode_attribute_ids<W: TLVWrite>(

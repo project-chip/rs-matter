@@ -1540,6 +1540,26 @@ These change the helpers that the generated `HandlerAdaptor` calls, before the
    this commit, every reply in the generated `HandlerAdaptor` would go through
    the bridge from the legacy `Error` into `DmError` in commit 5, which is not
    free.
+
+   **Done.** What broke, and how it was fixed:
+   - In `dm-core`: `Cluster::read` (`cluster.rs`), whose six arms end on a
+     reply call. The `match` is now a statement with `?` on each reply call,
+     followed by `Ok(())`. Not `Ok(match ..)`: the arms give `()`, and clippy
+     rejects passing `()` to a function (`unit_arg`).
+   - In `codegen`: three lines of the `HandlerAdaptor` template, where an arm
+     of an attribute read ends on `Reply::set` or `Reply::complete`. They are
+     wrapped in `Ok(..?)`. The value is `()`, so the wrap copies nothing. This
+     is 2,542 places in the generated code, and 89 in the snapshot of the
+     `UnitTesting` cluster, which was regenerated and compared token by token.
+   - In the tests: the hand-written handler in
+     `rs-matter/tests/common/e2e/im/echo_cluster.rs`, fixed like
+     `Cluster::read`.
+   - Nothing else: `rs-matter-dm`, the examples and the `tests` crate did not
+     need a change.
+
+   `bloat-check` got smaller: 292 bytes of `.text` on thumbv7em and 384 on
+   x86_64, compared with a build of the commit before, made the same day. Why
+   was not looked into.
 4. **Lookups and checks return `DmError`.** `AttrDetails::check_dataver` and
    `AttrDetails::cluster` (`attribute.rs`), the reads of the global attributes in
    `cluster.rs`, and the `TryFrom` impls that turn an id into an attribute,

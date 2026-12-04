@@ -887,7 +887,7 @@ fn handler_adaptor_attribute_match(
 
                     attr_read_result?;
 
-                    #krate::dm::Reply::complete(writer)
+                    Ok(#krate::dm::Reply::complete(writer)?)
                 }
             )
         } else {
@@ -907,7 +907,7 @@ fn handler_adaptor_attribute_match(
 
                     attr_read_result?;
 
-                    #krate::dm::Reply::complete(writer)
+                    Ok(#krate::dm::Reply::complete(writer)?)
                 }
             )
         }
@@ -918,7 +918,7 @@ fn handler_adaptor_attribute_match(
 
                 #attr_read_debug
 
-                #krate::dm::Reply::set(writer, attr_read_result?)
+                Ok(#krate::dm::Reply::set(writer, attr_read_result?)?)
             }
         )
     }
@@ -1555,7 +1555,10 @@ mod tests {
                                             )),
                                             &attr_read_result,
                                         );
-                                        rs_matter_crate::dm::Reply::set(writer, attr_read_result?)
+                                        Ok(rs_matter_crate::dm::Reply::set(
+                                            writer,
+                                            attr_read_result?,
+                                        )?)
                                     }
                                     AttributeId::GlobalSceneControl => {
                                         let attr_read_result = self.0.global_scene_control(&ctx);
@@ -1570,7 +1573,10 @@ mod tests {
                                             )),
                                             &attr_read_result,
                                         );
-                                        rs_matter_crate::dm::Reply::set(writer, attr_read_result?)
+                                        Ok(rs_matter_crate::dm::Reply::set(
+                                            writer,
+                                            attr_read_result?,
+                                        )?)
                                     }
                                     AttributeId::OnTime => {
                                         let attr_read_result = self.0.on_time(&ctx);
@@ -1582,7 +1588,10 @@ mod tests {
                                             )),
                                             &attr_read_result,
                                         );
-                                        rs_matter_crate::dm::Reply::set(writer, attr_read_result?)
+                                        Ok(rs_matter_crate::dm::Reply::set(
+                                            writer,
+                                            attr_read_result?,
+                                        )?)
                                     }
                                     AttributeId::OffWaitTime => {
                                         let attr_read_result = self.0.off_wait_time(&ctx);
@@ -1594,7 +1603,10 @@ mod tests {
                                             )),
                                             &attr_read_result,
                                         );
-                                        rs_matter_crate::dm::Reply::set(writer, attr_read_result?)
+                                        Ok(rs_matter_crate::dm::Reply::set(
+                                            writer,
+                                            attr_read_result?,
+                                        )?)
                                     }
                                     AttributeId::StartUpOnOff => {
                                         let attr_read_result = self.0.start_up_on_off(&ctx);
@@ -1606,7 +1618,10 @@ mod tests {
                                             )),
                                             &attr_read_result,
                                         );
-                                        rs_matter_crate::dm::Reply::set(writer, attr_read_result?)
+                                        Ok(rs_matter_crate::dm::Reply::set(
+                                            writer,
+                                            attr_read_result?,
+                                        )?)
                                     }
                                     #[allow(unreachable_code)]
                                     _ => {

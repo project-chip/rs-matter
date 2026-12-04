@@ -178,10 +178,10 @@ impl EchoHandler {
                 CLUSTER.read(attr, writer)
             } else {
                 match attr.attr_id.try_into()? {
-                    Attributes::Att1 => writer.set(0x1234_u16),
-                    Attributes::Att2 => writer.set(0x5678_u16),
-                    Attributes::AttWrite => writer.set(ATTR_WRITE_DEFAULT_VALUE),
-                    Attributes::AttCustom => writer.set(ATTR_CUSTOM_VALUE),
+                    Attributes::Att1 => writer.set(0x1234_u16)?,
+                    Attributes::Att2 => writer.set(0x5678_u16)?,
+                    Attributes::AttWrite => writer.set(ATTR_WRITE_DEFAULT_VALUE)?,
+                    Attributes::AttCustom => writer.set(ATTR_CUSTOM_VALUE)?,
                     Attributes::AttWriteList => {
                         let tc_handle = TestChecker::get().unwrap();
                         let tc = tc_handle.lock().unwrap();
@@ -212,9 +212,11 @@ impl EchoHandler {
                             }
                         }
 
-                        writer.complete()
+                        writer.complete()?
                     }
                 }
+
+                Ok(())
             }
         } else {
             Ok(())
@@ -256,9 +258,11 @@ impl EchoHandler {
                 // Echo = input * self.multiplier
                 writer.writer().u8(tag, a * self.multiplier)?;
 
-                writer.complete()
+                writer.complete()?
             }
         }
+
+        Ok(())
     }
 
     pub fn bump_dataver(&self, ctx: impl MatchContext) {
