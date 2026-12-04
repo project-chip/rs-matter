@@ -328,7 +328,7 @@ impl Spake2P {
         // curves like P-256, `h*X == I` iff `X == I`); an unchecked identity/
         // invalid point would let the peer force the shared secret.
         if !crypto.ec_point(a_pt)?.is_valid_pubkey()? {
-            error!("SPAKE2+: invalid prover public share (pA)");
+            warn!("SPAKE2+: invalid prover public share (pA)");
             Err(ErrorCode::InvalidData)?;
         }
 
@@ -534,7 +534,7 @@ impl Spake2P {
             .is_valid_pubkey()
             .map_err(|_| SCStatusCodes::InvalidParameter)?
         {
-            error!("SPAKE2+: invalid verifier public share (pB)");
+            debug!("SPAKE2+: invalid verifier public share (pB)");
             return Err(SCStatusCodes::InvalidParameter);
         }
 

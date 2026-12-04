@@ -28,20 +28,22 @@ The per-crate process is:
 2. Create a crate-wide error type with the entries that crate needs — renaming
    where the current name is poor, splitting where one variant absorbs several
    distinguishable failures, adding what is missing.
-3. `impl From<NewCrateError> for Error` **in the new crate**.
+3. `impl From<NewCrateError> for Error` **in the new crate**. `error_type!`
+   generates it, given `impl From<NewCrateCode> for ErrorCode`. This bridge is
+   only needed until step 8.
 4. Replace internal uses of `Error`/`ErrorCode` with `NewCrateError`, including
    function signatures.
 5. Fix dependents that break.
 6. Test, PR.
 7. Repeat.
-8. When every crate is done, delete `Error` and `ErrorCode` from `rs-matter-utils`.
+8. When every crate is done, delete `Error` and `ErrorCode` from `rs-matter-utils`,
+   together with the bridges that `error_type!` generates and the
+   `impl From<Code> for ErrorCode` of each crate.
 
-**Open, worked on separately:** how an error is traced back to where it happened
-on targets without `backtrace`, and where it is logged. See "Tracing an error back
-to where it happened" below. It changes `Error2` and how the conversions between
-the crates' errors are written, not which errors the crates have, so the crate
-steps do not wait for it. The conversions added by the steps done before it need
-to follow it once it lands.
+How an error is traced back to where it happened on targets without `backtrace`,
+and where it is logged, is described in "Tracing an error back to where it
+happened" below. Each crate step writes the conversions between the crates'
+errors with `error_from!`, so that they record the place of the conversion.
 
 **TODO**: Once this work is complete, replace this documentation with descriptions of
 the latest design, usages and conventions for future work to follow.
@@ -196,8 +198,8 @@ Each crate defines its error with `error_type!` from `rs-matter-utils`: a newtyp
 over `Error2` with the crate's code. The orphan rule forbids
 `impl From<OtherError> for ItsError` when both are `Error2` types, but allows it
 for the newtype. So a crate implements `From` for the errors of the crates below
-it, and `?` converts them. The `From` uses `Error2::convert`, which, with `alloc`
-and `backtrace`, keeps the converted error as the source:
+it with `error_from!`, and `?` converts them. The `From` uses `Error2::convert`,
+which, with `alloc` and `backtrace`, keeps the converted error as the source:
 
 ```rust
 rs_matter_utils::error_type!(
@@ -205,13 +207,14 @@ rs_matter_utils::error_type!(
     pub CertError, CertErrorCode
 );
 
-impl From<TlvError> for CertError {
-    fn from(err: TlvError) -> Self {
-        let code = err.code().into();
-        err.convert(code).into()
-    }
-}
+// Converts the code with `From<TlvErrorCode> for CertErrorCode`
+rs_matter_utils::error_from!(TlvError => CertError);
 ```
+
+A body after the types replaces the conversion of the code, e.g.
+`error_from!(TlvError => ImError, |err| err.convert(ImErrorCode::InvalidResponse).into())`.
+`error_type!` also generates the bridges from the code and from the newtype to
+the legacy `Error`, so the code only needs `impl From<ItsCode> for ErrorCode`.
 
 The newtype dereferences to the `Error2`, e.g. for its `details` and `backtrace`.
 
@@ -245,7 +248,7 @@ nothing: either the handler error embeds `TlvErrorCode`, or its codes have the s
 numeric values as the `TlvErrorCode` ones. The bridge from `TlvErrorCode` to the
 legacy `ErrorCode` already works like that.
 
-## Tracing an error back to where it happened (an idea, not implemented)
+## Tracing an error back to where it happened
 
 With `alloc` and `backtrace`, a converted error keeps the original as its source,
 so `Debug` shows where each error in the chain happened. Without them, as on most
@@ -265,42 +268,81 @@ What others do:
 
 ### Recording where an error happened
 
-A cargo feature, e.g. `error-location`, makes `Error2` hold a
-`&'static core::panic::Location`. It is set with `#[track_caller]` on
-`Error2::new`, on the `From` of a code, and on the `From` impls between the
-crates. A `#[track_caller]` `From::from` sees the `?` that calls it, so the
-recorded place is the line of that `?`. `convert` keeps the location of the error
-it converts, so the location is the place where the error first happened.
+The `error-location` feature of `rs-matter-utils` (also of `rs-matter`) makes
+`Error2` and the legacy `Error` record a short chain of places: where the error
+was created, followed by each place where it was converted into another error
+type, up to `MAX_ERROR_LOCATIONS` in all. Later conversions are not recorded.
+`MAX_ERROR_LOCATIONS` is 4 by default, and the features `max-error-locations-3`,
+`max-error-locations-2` and `max-error-locations-1` lower it (each also turns on `error-location`; when
+several are on, the largest wins, as with the other `max-*` features).
+`Error2::locations` returns them, and `Debug` and `defmt::Format` print them. For
+example, a function that returns the legacy `Error` and calls `CertRef::pubkey()?`
+on a certificate without a public key gets:
 
-Recording writes no log line. It costs 4 bytes per error value on 32-bit targets,
-16 bytes of `.rodata` for every place that creates or converts an error, and the
-file names. That is why it is a feature, off by default.
+```text
+Error::InvalidData at rs-matter-tlv/src/read.rs:992:28, via rs-matter-cert/src/lib.rs:643:12, via src/main.rs:8:18
+```
+
+The `TlvError` was created in `rs-matter-tlv`, converted into a `CertError` at the
+`?` in `CertRef::pubkey`, and into the legacy `Error` at the `?` of the caller.
+
+The places come from `#[track_caller]` on the functions that create an error
+(`Error2::new`, `Error::new`, the `From` of a code, and the `From` of a foreign
+error such as `std::io::Error`), and on the ones that convert one (`convert`, the
+`From` impls that `error_from!` generates, and the bridges to the legacy `Error`).
+A `#[track_caller]` `From::from` sees the `?` that calls it, and so does
+`.into()`, so the recorded place is the line of that `?` or `.into()`. A
+conversion that goes through a function pointer, e.g. `map_err(Into::into)`,
+records a line in `core` instead; `map_err(|e| e.into())` or `?` record the
+caller's line.
+
+The macros add `#[track_caller]` according to the features of
+`rs-matter-utils`, not of the crate that expands them, like the `defmt` impl of
+`error_type!`.
+
+Recording writes no log line. Without the feature nothing changes: the chain is
+a zero-sized field, and no function gets `#[track_caller]`. With it, each error
+value grows by `4 * MAX_ERROR_LOCATIONS` bytes on 32-bit targets (16 bytes by default), and
+so does every `Result` and future that holds one. Every place that creates or
+converts an error passes a `Location`, which is 16 bytes of `.rodata` on 32-bit
+targets, and the file names are added once each.
+
+This costs a lot of flash, so the feature is for debugging. Measured with
+`bloat-check` on thumbv7em, where the build without the feature has 287,240 bytes
+of `.text`:
+
+| Places recorded (`MAX_ERROR_LOCATIONS`) | `.text` [B] | `.rodata` [B] | `.bss` [B] |
+|---|---|---|---|
+| 1 | +58,064 | +21,360 | +104 |
+| 2 | +92,928 | +21,932 | +128 |
+| 3 | +113,184 | +21,932 | +224 |
+| 4 | +124,600 | +21,932 | +248 |
+
+Each column is the growth of that section over the build without the feature.
+`.rodata` depends on the length of the source paths, as `bloat-check` uses the
+crates by absolute path. Most of the growth comes from the error sites
+themselves, each of which now passes and stores a `Location`, and from the larger
+error value in every `Result`. Moving the handling of the chain out of line saves
+less than 3%. Two places, where the error was created and its first conversion,
+already answer which crate a generic error came from, for about 30 KB less than
+four.
 
 ### Is one location enough?
 
-Maybe not. The location of a generic error is often in generic code: a
-`TlvError` would point at a line in `rs-matter-tlv`'s `read.rs`, which does not
-say whether the certificate code or the IM was reading. Three ways to get more,
-none of which adds log lines:
+No. The place where a generic error is created is often in generic code: a
+`TlvError` points at a line in `rs-matter-tlv`, which does not say whether the
+certificate code or the IM was reading. This is why the chain also records each
+conversion: the next place is the `?` in e.g. `rs-matter-cert` that converted
+the `TlvError` into a `CertError`.
+
+Two other ways to get more were considered, and are not done:
 
 - `#[track_caller]` on the public fallible functions of the low-level crates,
   e.g. the TLV accessors and `WriteBuf`/`ReadBuf`, only with `error-location`. The
-  recorded location is then the line that called them, e.g. in `rs-matter-cert`.
-  Without the feature they stay as they are, since `#[track_caller]` passes a
-  hidden argument at every call.
-- A short chain of locations rather than one: where the error was created, and
-  each conversion after it, e.g. up to four. The handler's line then shows the
-  path of the error through the crates, like a small backtrace. Each slot costs 4
-  bytes in every error value, and so in every `Result` and future that holds one.
-- A `debug!` at each conversion, as a verbose mode that is filtered per module,
-  e.g. `DEFMT_LOG=rs_matter_cert=debug`, for when someone chases one problem.
-
-This is worth settling soon: every crate step adds `From` impls between the
-errors. If they come from a macro in `rs-matter-utils`, e.g.
-`error_from!(TlvError => CertError, ..)`, rather than being written by hand, the
-`#[track_caller]` and the recording can be added in one place, chosen by the
-features of `rs-matter-utils` like the `defmt` impl of `error_type!`. The
-`im-core` and `dm-core` steps add the most of these conversions, so before them.
+  recorded place would then be the line that called them. This needs the
+  attribute on every function between the public one and the place that creates
+  the error, and closures cannot have it.
+- A `debug!` at each conversion, as a verbose mode that is filtered per module.
 
 ### Where to log
 
@@ -335,11 +377,34 @@ code. There, a `debug!` with the original error. With `defmt`, the format string
 costs no flash, and the file and line come from the debug info
 (`defmt-print --show-location`). Below the `debug` level it compiles to nothing.
 
-Today's code differs from this in a few places, to be changed when the crates are
-converted: the IM invoker logs every failed path with `error!`, also for ordinary
-answers such as an unsupported attribute; the transport logs every dropped message
-with `error!`; and the crypto backends log input that a peer can send with
-`error!`.
+The error is printed with `{:?}` at these places, so that the recorded places
+show with `log` too. `Display` leaves them out.
+
+What the code does at these places now:
+
+- The IM invoker logs a failed path with `debug!`, and with `warn!` only when the
+  status is `FAILURE` or the error is `NoMemory`, i.e. when the node could not
+  answer with a more specific status. Statuses from the path expansion, e.g. an
+  unsupported attribute, are logged with `debug!`.
+- The IM logs an invalid request, e.g. an invalid read or subscribe request, an
+  invalid opcode, or a group message with an opcode that cannot be one, with
+  `debug!`.
+- The CASE and PASE responders log a failed handshake with `warn!`, once, where
+  they answer it with a status. The initiators log why a handshake failed with
+  `debug!`, and leave the `warn!` to their caller: `initiate.rs` for CASE, the
+  commissioner for PASE.
+- The commissioner logs a failed commissioning with `warn!`, once, with the step
+  that failed. A cancel is not logged.
+- The transport logs a message that it drops because of an error with `debug!`.
+- The crypto backends log input that cannot be used, e.g. an invalid key or
+  signature, with `debug!`. An allocation failure is still an `error!`.
+  `rs-matter-cert` logs a `der` error with `debug!` where it maps it to
+  `InvalidFormat`.
+
+The other places log the errors with `warn!` or `error!` as before. Their levels
+are to be revisited when their crates are converted. `respond_once` logs every
+error that abandons an exchange with `error!`; once the IM answers its own errors
+with a status, mostly exchange errors reach it, and it can log them by cause.
 
 ## A note for the `dm-core` step: not every error is a status
 

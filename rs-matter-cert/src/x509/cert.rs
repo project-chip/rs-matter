@@ -25,7 +25,7 @@
 //! Identifier (SKID), Authority Key Identifier (AKID), public key, Matter Vendor ID,
 //! Matter Product ID, and validity periods.
 
-use crate::error::{CertError, CertErrorCode};
+use crate::error::{invalid_der, CertError, CertErrorCode};
 use crate::x509::{
     key_usage_der, parse_hex_u16, time_to_unix_secs, AlgorithmIdentifier, AttributeTypeAndValue,
     AuthorityKeyIdentifier, BasicConstraints, KeyUsage, SubjectPublicKeyInfo, Validity,
@@ -801,7 +801,7 @@ impl<'a, E: CertType<'a>> X509Cert<'a, E> {
     /// Validates that the certificate parses correctly and has the required
     /// extensions for the certificate type E.
     pub fn new(data: &'a [u8]) -> Result<Self, CertError> {
-        let cert = Certificate::from_der(data).map_err(|_| CertErrorCode::InvalidFormat)?;
+        let cert = Certificate::from_der(data).map_err(invalid_der)?;
 
         Ok(Self { cert })
     }

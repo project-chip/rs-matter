@@ -915,10 +915,10 @@ impl<
 /// Log an OpenSSL error about an input that cannot be used, and report it as such.
 fn invalid_input(msg: &str, _err: openssl::error::ErrorStack) -> CryptoError {
     #[cfg(feature = "log")]
-    error!("{}: {}", msg, _err);
+    debug!("{}: {}", msg, _err);
 
     #[cfg(feature = "defmt")]
-    error!("{}", msg);
+    debug!("{}", msg);
 
     CryptoErrorCode::InvalidInput.into()
 }

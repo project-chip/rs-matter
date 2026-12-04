@@ -30,7 +30,7 @@ use der::{
 
 use crate::crypto::{CanonPkcPublicKeyRef, CanonPkcSignature, Crypto, PublicKey};
 use crate::der_utils;
-use crate::error::{CertError, CertErrorCode};
+use crate::error::{invalid_der, CertError, CertErrorCode};
 use crate::x509::AlgorithmIdentifier;
 use crate::x509::SubjectPublicKeyInfo;
 use crate::x509::OID_ECDSA_WITH_SHA256;
@@ -226,20 +226,19 @@ impl<'a> CsrRef<'a> {
     /// Validates that the outer structure is a SEQUENCE tag but does not
     /// parse the full CSR.
     pub fn new(der: &'a [u8]) -> Result<Self, CertError> {
-        let csr = CertificationRequest::from_der(der).map_err(|_| CertErrorCode::InvalidFormat)?;
+        let csr = CertificationRequest::from_der(der).map_err(invalid_der)?;
 
         // Also store the raw bytes of certificationRequestInfo for `crypto` crate verification
-        let mut reader = SliceReader::new(der).map_err(|_| CertErrorCode::InvalidFormat)?;
+        let mut reader = SliceReader::new(der).map_err(invalid_der)?;
 
         // Decode the outer SEQUENCE header (CertificationRequest)
-        Header::decode(&mut reader).map_err(|_| CertErrorCode::InvalidFormat)?;
+        Header::decode(&mut reader).map_err(invalid_der)?;
 
         // Now positioned at certificationRequestInfo
         let start = usize::try_from(reader.position()).map_err(|_| CertErrorCode::InvalidFormat)?;
 
         // Decode and skip certificationRequestInfo to find its end
-        let _info = CertificationRequestInfo::decode(&mut reader)
-            .map_err(|_| CertErrorCode::InvalidFormat)?;
+        let _info = CertificationRequestInfo::decode(&mut reader).map_err(invalid_der)?;
 
         let end = usize::try_from(reader.position()).map_err(|_| CertErrorCode::InvalidFormat)?;
 

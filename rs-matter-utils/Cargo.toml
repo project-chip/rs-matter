@@ -21,6 +21,14 @@ alloc = ["defmt?/alloc"]
 send-sync = []
 # Capture a backtrace in each error.
 backtrace = []
+# Record in each error where it was created, and where it was converted after that.
+error-location = []
+# Number of places an error records; each also turns on `error-location`. Fewer places save flash.
+# Default number of places.
+max-error-locations-4 = ["error-location"]
+max-error-locations-3 = ["error-location"]
+max-error-locations-2 = ["error-location"]
+max-error-locations-1 = ["error-location"]
 # Conversion from the errors of BlueR.
 bluer = ["std", "dep:bluer"]
 # Conversion from the errors of zbus, and the zbus proxies for a range of Linux D-Bus services

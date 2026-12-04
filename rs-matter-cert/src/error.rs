@@ -21,7 +21,7 @@ use crate::crypto::{CryptoError, CryptoErrorCode};
 use crate::tlv::{TlvError, TlvErrorCode};
 
 // Only for the bridge to the legacy `Error` below
-use rs_matter_utils::error::{Error, ErrorCode};
+use rs_matter_utils::error::ErrorCode;
 
 rs_matter_utils::error_type!(
     /// The error of `rs-matter-cert`.
@@ -76,12 +76,7 @@ impl From<TlvErrorCode> for CertErrorCode {
     }
 }
 
-impl From<TlvError> for CertError {
-    fn from(err: TlvError) -> Self {
-        let code = err.code().into();
-        err.convert(code).into()
-    }
-}
+rs_matter_utils::error_from!(TlvError => CertError);
 
 impl From<CryptoErrorCode> for CertErrorCode {
     fn from(value: CryptoErrorCode) -> Self {
@@ -93,11 +88,13 @@ impl From<CryptoErrorCode> for CertErrorCode {
     }
 }
 
-impl From<CryptoError> for CertError {
-    fn from(err: CryptoError) -> Self {
-        let code = err.code().into();
-        err.convert(code).into()
-    }
+rs_matter_utils::error_from!(CryptoError => CertError);
+
+/// Map an error of the `der` crate to `InvalidFormat`, which cannot carry it, so
+/// log it.
+pub(crate) fn invalid_der(err: der::Error) -> CertErrorCode {
+    debug!("Invalid DER: {}", display2format!(err));
+    CertErrorCode::InvalidFormat
 }
 
 // TODO: Remove this bridge once all dependent crates have been refactored to
@@ -116,12 +113,6 @@ impl From<CertErrorCode> for ErrorCode {
             CertErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
             CertErrorCode::NoMemory => ErrorCode::NoMemory,
         }
-    }
-}
-
-impl From<CertErrorCode> for Error {
-    fn from(value: CertErrorCode) -> Self {
-        ErrorCode::from(value).into()
     }
 }
 

@@ -230,6 +230,15 @@ os = ["std", "async-io", "rs-matter-utils/os", "rs-matter-node-core/os", "rs-mat
 std = ["alloc", "rs-matter-utils/std", "rs-matter-tlv/std", "rs-matter-crypto/std", "rs-matter-cert/std", "rs-matter-pairing/std", "rs-matter-im-core/std", "rs-matter-dm-core/std", "rs-matter-dm-clusters/std", "rs-matter-node-core/std", "rs-matter-transport/std", "rs-matter-node/std", "rs-matter-sc/std", "rs-matter-bdx/std", "rs-matter-im/std", "rs-matter-dm/std", "rs-matter-respond/std", "rs-matter-onboard/std", "rs-matter-stack/std"]
 # Enable backtrace capturing (useful for debugging).
 backtrace = ["rs-matter-utils/backtrace"]
+# Record in each error where it was created, and where it was converted after that
+# (useful for debugging, also without `std`).
+error-location = ["rs-matter-utils/error-location"]
+# Number of places an error records; each also turns on `error-location`. Fewer places save flash.
+# Default number of places.
+max-error-locations-4 = ["error-location", "rs-matter-utils/max-error-locations-4"]
+max-error-locations-3 = ["error-location", "rs-matter-utils/max-error-locations-3"]
+max-error-locations-2 = ["error-location", "rs-matter-utils/max-error-locations-2"]
+max-error-locations-1 = ["error-location", "rs-matter-utils/max-error-locations-1"]
 # Enable the alloc feature for targets that support it.
 # In general, `rs-matter` does not use heap, so this feature enables only a few convenience features,
 # and puts the large CASE buffers on the heap rather than on the stack.

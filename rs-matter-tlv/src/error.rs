@@ -18,7 +18,7 @@
 //! The error type of `rs-matter-tlv`.
 
 // Only for the bridge to the legacy `Error` below
-use rs_matter_utils::error::{Error, ErrorCode};
+use rs_matter_utils::error::ErrorCode;
 
 rs_matter_utils::error_type!(
     /// The error of `rs-matter-tlv`.
@@ -62,12 +62,6 @@ impl From<TlvErrorCode> for ErrorCode {
             TlvErrorCode::UnexpectedNull => ErrorCode::TLVUnexpectedNull,
             TlvErrorCode::NoSpace => ErrorCode::NoSpace,
         }
-    }
-}
-
-impl From<TlvErrorCode> for Error {
-    fn from(value: TlvErrorCode) -> Self {
-        ErrorCode::from(value).into()
     }
 }
 

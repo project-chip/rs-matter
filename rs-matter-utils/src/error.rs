@@ -17,20 +17,41 @@
 
 //! The error type of `rs-matter`.
 
+use core::panic::Location;
+
 #[doc(hidden)]
 pub mod __private {
     #[cfg(feature = "defmt")]
     pub use defmt;
 }
 
+/// The number of places an error records with the `error-location` feature:
+/// where it was created, and the first conversions after that.
+///
+/// 4 by default. The features `max-error-locations-3`, `max-error-locations-2` and
+/// `max-error-locations-1` lower it, to save flash. When several of these features
+/// are on, the largest wins.
+pub const MAX_ERROR_LOCATIONS: usize = if cfg!(feature = "max-error-locations-4") {
+    4
+} else if cfg!(feature = "max-error-locations-3") {
+    3
+} else if cfg!(feature = "max-error-locations-2") {
+    2
+} else if cfg!(feature = "max-error-locations-1") {
+    1
+} else {
+    4
+};
+
 /// Define the error type of a crate: a newtype over [`Error2`] with the given code.
 ///
 /// The type is local to the crate, so the crate can implement `From` for the
-/// errors of the crates below it, and `?` converts them. It dereferences to the
-/// `Error2` inside, e.g. for its `details` and `backtrace`.
+/// errors of the crates below it with [`error_from!`](crate::error_from), and `?`
+/// converts them. It dereferences to the `Error2` inside, e.g. for its `details`
+/// and `backtrace`.
 ///
-/// The code needs `impl From<Code> for ErrorCode`, for the bridge to the legacy
-/// `Error`.
+/// The code must be local to the crate, and needs `impl From<Code> for ErrorCode`,
+/// for the bridge to the legacy `Error`.
 #[macro_export]
 macro_rules! error_type {
     ($(#[$meta:meta])* $vis:vis $name:ident, $code:ty) => {
@@ -38,9 +59,11 @@ macro_rules! error_type {
         $vis struct $name($crate::error::Error2<$code>);
 
         impl $name {
-            /// Create an error with the given code.
-            pub fn new(code: $code) -> Self {
-                Self($crate::error::Error2::new(code))
+            $crate::__error_track_caller! {
+                /// Create an error with the given code.
+                pub fn new(code: $code) -> Self {
+                    Self($crate::error::Error2::new(code))
+                }
             }
 
             /// The code of the error.
@@ -48,12 +71,14 @@ macro_rules! error_type {
                 self.0.code()
             }
 
-            /// Convert into an error with the given code, see `Error2::convert`.
-            pub fn convert<U: $crate::error::MatterError>(
-                self,
-                code: U,
-            ) -> $crate::error::Error2<U> {
-                self.0.convert(code)
+            $crate::__error_track_caller! {
+                /// Convert into an error with the given code, see `Error2::convert`.
+                pub fn convert<U: $crate::error::MatterError>(
+                    self,
+                    code: U,
+                ) -> $crate::error::Error2<U> {
+                    self.0.convert(code)
+                }
             }
 
             /// The `Error2` inside.
@@ -71,8 +96,10 @@ macro_rules! error_type {
         }
 
         impl From<$code> for $name {
-            fn from(code: $code) -> Self {
-                Self::new(code)
+            $crate::__error_track_caller! {
+                fn from(code: $code) -> Self {
+                    Self::new(code)
+                }
             }
         }
 
@@ -102,12 +129,73 @@ macro_rules! error_type {
 
         $crate::__error_type_defmt!($name);
 
-        // TODO: Remove together with the legacy `Error`
+        // TODO: Remove the two bridges together with the legacy `Error`
         impl From<$name> for $crate::error::Error {
-            fn from(err: $name) -> Self {
-                err.0.into()
+            $crate::__error_track_caller! {
+                fn from(err: $name) -> Self {
+                    err.0.into()
+                }
             }
         }
+
+        impl From<$code> for $crate::error::Error {
+            $crate::__error_track_caller! {
+                fn from(code: $code) -> Self {
+                    $crate::error::Error::new(code.into())
+                }
+            }
+        }
+    };
+}
+
+/// Implement `From<$from> for $to` for two error types defined with
+/// [`error_type!`](crate::error_type), so that `?` converts them.
+///
+/// The code is converted with `From`, so `impl From<FromCode> for ToCode` is
+/// needed. Alternatively, a body given after the types does the conversion. It
+/// gets the error as `$err`, and should end with `$err.convert(code).into()`.
+///
+/// With `alloc` and `backtrace`, the converted error is kept as the source of the
+/// new one. With `error-location`, the place of the conversion, e.g. the `?`, is
+/// recorded.
+#[macro_export]
+macro_rules! error_from {
+    ($(#[$meta:meta])* $from:ty => $to:ty) => {
+        $crate::error_from!($(#[$meta])* $from => $to, |err| {
+            let code = err.code().into();
+            err.convert(code).into()
+        });
+    };
+    ($(#[$meta:meta])* $from:ty => $to:ty, |$err:ident| $body:expr) => {
+        $(#[$meta])*
+        impl From<$from> for $to {
+            $crate::__error_track_caller! {
+                fn from($err: $from) -> Self {
+                    $body
+                }
+            }
+        }
+    };
+}
+
+// Adds `#[track_caller]` to the given function with the `error-location` feature
+// of this crate rather than of the crate that expands the macro
+#[cfg(feature = "error-location")]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __error_track_caller {
+    ($($item:tt)*) => {
+        #[track_caller]
+        $($item)*
+    };
+}
+
+#[cfg(not(feature = "error-location"))]
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __error_track_caller {
+    ($($item:tt)*) => {
+        $($item)*
     };
 }
 
@@ -155,9 +243,96 @@ pub trait MatterError: Copy + core::fmt::Debug + defmt::Format {}
 #[cfg(feature = "defmt")]
 impl<T> MatterError for T where T: Copy + core::fmt::Debug + defmt::Format {}
 
+/// Where an error was created, and where it was converted after that.
+///
+/// Empty, and of size zero, without the `error-location` feature.
+#[derive(Clone, Copy)]
+struct Locations {
+    #[cfg(feature = "error-location")]
+    locations: [Option<&'static Location<'static>>; MAX_ERROR_LOCATIONS],
+}
+
+#[cfg(feature = "error-location")]
+impl Locations {
+    /// Only the place of the caller.
+    #[track_caller]
+    #[inline(always)]
+    fn caller() -> Self {
+        let mut locations = [None; MAX_ERROR_LOCATIONS];
+        locations[0] = Some(Location::caller());
+
+        Self { locations }
+    }
+
+    /// These places, followed by the one of the caller if there is room for it.
+    #[track_caller]
+    #[inline(always)]
+    fn with_caller(mut self) -> Self {
+        if let Some(slot) = self.locations.iter_mut().find(|slot| slot.is_none()) {
+            *slot = Some(Location::caller());
+        }
+
+        self
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &'static Location<'static>> + '_ {
+        self.locations.iter().flatten().copied()
+    }
+}
+
+#[cfg(not(feature = "error-location"))]
+impl Locations {
+    #[inline(always)]
+    const fn caller() -> Self {
+        Self {}
+    }
+
+    #[inline(always)]
+    const fn with_caller(self) -> Self {
+        self
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &'static Location<'static>> + '_ {
+        core::iter::empty()
+    }
+}
+
+#[cfg(feature = "error-location")]
+impl core::fmt::Display for Locations {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for (index, location) in self.iter().enumerate() {
+            let prefix = if index == 0 { " at " } else { ", via " };
+            write!(f, "{prefix}{location}")?;
+        }
+
+        Ok(())
+    }
+}
+
+#[cfg(all(feature = "defmt", feature = "error-location"))]
+impl defmt::Format for Locations {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        for (index, location) in self.iter().enumerate() {
+            let prefix = if index == 0 { " at " } else { ", via " };
+            defmt::write!(
+                f,
+                "{=str}{=str}:{=u32}:{=u32}",
+                prefix,
+                location.file(),
+                location.line(),
+                location.column()
+            );
+        }
+    }
+}
+
 /// Generic error struct holding any Matter error code and backtrace info.
+///
+/// With the `error-location` feature, it also records where it was created, and
+/// where it was converted after that (see [`Error2::locations`]).
 pub struct Error2<T> {
     code: T,
+    locations: Locations,
     #[cfg(all(feature = "std", feature = "backtrace"))]
     backtrace: std::backtrace::Backtrace,
     #[cfg(all(feature = "alloc", feature = "backtrace"))]
@@ -165,9 +340,24 @@ pub struct Error2<T> {
 }
 
 impl<T: MatterError> Error2<T> {
+    #[cfg_attr(feature = "error-location", track_caller)]
     pub fn new(code: T) -> Self {
+        Self::new_at(code, Locations::caller())
+    }
+
+    #[cfg(all(feature = "alloc", feature = "backtrace"))]
+    #[cfg_attr(feature = "error-location", track_caller)]
+    pub fn new_with_details(
+        code: T,
+        detailed_err: Box<dyn core::error::Error + Send + Sync>,
+    ) -> Self {
+        Self::new_with_details_at(code, detailed_err, Locations::caller())
+    }
+
+    fn new_at(code: T, locations: Locations) -> Self {
         Self {
             code,
+            locations,
             #[cfg(all(feature = "std", feature = "backtrace"))]
             backtrace: std::backtrace::Backtrace::capture(),
             #[cfg(all(feature = "alloc", feature = "backtrace"))]
@@ -176,12 +366,14 @@ impl<T: MatterError> Error2<T> {
     }
 
     #[cfg(all(feature = "alloc", feature = "backtrace"))]
-    pub fn new_with_details(
+    fn new_with_details_at(
         code: T,
         detailed_err: Box<dyn core::error::Error + Send + Sync>,
+        locations: Locations,
     ) -> Self {
         Self {
             code,
+            locations,
             #[cfg(feature = "std")]
             backtrace: std::backtrace::Backtrace::capture(),
             inner: Some(detailed_err),
@@ -190,6 +382,14 @@ impl<T: MatterError> Error2<T> {
 
     pub const fn code(&self) -> T {
         self.code
+    }
+
+    /// Where the error was created, followed by the places where it was converted
+    /// after that, up to [`MAX_ERROR_LOCATIONS`] in all.
+    ///
+    /// Empty without the `error-location` feature.
+    pub fn locations(&self) -> impl Iterator<Item = &'static Location<'static>> + '_ {
+        self.locations.iter()
     }
 
     #[cfg(all(feature = "std", feature = "backtrace"))]
@@ -207,18 +407,24 @@ impl<T: MatterError> Error2<T> {
     /// With `alloc` and `backtrace`, the new error captures its own backtrace and
     /// keeps this one as its source, like the bridge to the legacy `Error` does.
     /// Otherwise only the code is kept.
+    ///
+    /// With `error-location`, the new error has the places of this one, followed
+    /// by the place of the conversion.
+    #[cfg_attr(feature = "error-location", track_caller)]
     pub fn convert<U: MatterError>(self, code: U) -> Error2<U>
     where
         T: Send + Sync + 'static,
     {
+        let locations = self.locations.with_caller();
+
         #[cfg(all(feature = "alloc", feature = "backtrace"))]
         {
             if self.keep_as_source() {
-                return Error2::new_with_details(code, Box::new(self));
+                return Error2::new_with_details_at(code, Box::new(self), locations);
             }
         }
 
-        Error2::new(code)
+        Error2::new_at(code, locations)
     }
 
     /// Whether a conversion into another error keeps this one as its source.
@@ -241,6 +447,7 @@ impl<T: MatterError> Error2<T> {
 }
 
 impl<T: MatterError> From<T> for Error2<T> {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(value: T) -> Self {
         Error2::new(value)
     }
@@ -250,6 +457,9 @@ impl<T: MatterError> core::fmt::Debug for Error2<T> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         // TODO: Does this show the error type?
         write!(f, "Error::{:?}", self.code)?;
+
+        #[cfg(feature = "error-location")]
+        write!(f, "{}", self.locations)?;
 
         #[cfg(all(feature = "std", feature = "backtrace"))]
         {
@@ -294,7 +504,10 @@ impl<T: MatterError> core::fmt::Display for Error2<T> {
 #[cfg(feature = "defmt")]
 impl<T: MatterError> defmt::Format for Error2<T> {
     fn format(&self, f: defmt::Formatter<'_>) {
-        defmt::write!(f, "{:?}", self.code())
+        defmt::write!(f, "{:?}", self.code());
+
+        #[cfg(feature = "error-location")]
+        defmt::write!(f, "{}", self.locations);
     }
 }
 
@@ -350,8 +563,9 @@ impl From<BufferErrorCode> for ErrorCode {
 }
 
 impl From<BufferErrorCode> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(value: BufferErrorCode) -> Self {
-        ErrorCode::from(value).into()
+        Error::new(value.into())
     }
 }
 
@@ -361,6 +575,9 @@ impl From<BufferErrorCode> for Error {
 /// keeps the `Error2` - with its code and backtrace - as its source, unless
 /// backtraces are disabled at run time (see `Error2::keep_as_source`).
 ///
+/// With `error-location`, the new error has the places of the `Error2`, followed by
+/// the place of the conversion, like `Error2::convert`.
+///
 /// A crate defining its own error code only needs `impl From<ItsCode> for ErrorCode`,
 /// which the orphan rule does allow it - unlike an impl over `Error2<ItsCode>`,
 /// where neither type is local to it.
@@ -368,15 +585,18 @@ impl<T> From<Error2<T>> for Error
 where
     T: MatterError + Into<ErrorCode> + Send + Sync + 'static,
 {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(value: Error2<T>) -> Self {
+        let locations = value.locations.with_caller();
+
         #[cfg(all(feature = "alloc", feature = "backtrace"))]
         {
             if value.keep_as_source() {
-                return Self::new_with_details(value.code().into(), Box::new(value));
+                return Self::new_with_details_at(value.code().into(), Box::new(value), locations);
             }
         }
 
-        Self::new(value.code().into())
+        Self::new_at(value.code().into(), locations)
     }
 }
 
@@ -509,6 +729,7 @@ pub enum ErrorCode {
 }
 
 impl From<ErrorCode> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(code: ErrorCode) -> Self {
         Self::new(code)
     }
@@ -516,6 +737,7 @@ impl From<ErrorCode> for Error {
 
 pub struct Error {
     code: ErrorCode,
+    locations: Locations,
     #[cfg(all(feature = "std", feature = "backtrace"))]
     backtrace: std::backtrace::Backtrace,
     #[cfg(all(feature = "alloc", feature = "backtrace"))]
@@ -523,9 +745,24 @@ pub struct Error {
 }
 
 impl Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     pub fn new(code: ErrorCode) -> Self {
+        Self::new_at(code, Locations::caller())
+    }
+
+    #[cfg(all(feature = "alloc", feature = "backtrace"))]
+    #[cfg_attr(feature = "error-location", track_caller)]
+    pub fn new_with_details(
+        code: ErrorCode,
+        detailed_err: Box<dyn core::error::Error + Send + Sync>,
+    ) -> Self {
+        Self::new_with_details_at(code, detailed_err, Locations::caller())
+    }
+
+    fn new_at(code: ErrorCode, locations: Locations) -> Self {
         Self {
             code,
+            locations,
             #[cfg(all(feature = "std", feature = "backtrace"))]
             backtrace: std::backtrace::Backtrace::capture(),
             #[cfg(all(feature = "alloc", feature = "backtrace"))]
@@ -534,12 +771,14 @@ impl Error {
     }
 
     #[cfg(all(feature = "alloc", feature = "backtrace"))]
-    pub fn new_with_details(
+    fn new_with_details_at(
         code: ErrorCode,
         detailed_err: Box<dyn core::error::Error + Send + Sync>,
+        locations: Locations,
     ) -> Self {
         Self {
             code,
+            locations,
             #[cfg(feature = "std")]
             backtrace: std::backtrace::Backtrace::capture(),
             inner: Some(detailed_err),
@@ -548,6 +787,14 @@ impl Error {
 
     pub const fn code(&self) -> ErrorCode {
         self.code
+    }
+
+    /// Where the error was created, followed by the places where it was converted
+    /// after that, up to [`MAX_ERROR_LOCATIONS`] in all.
+    ///
+    /// Empty without the `error-location` feature.
+    pub fn locations(&self) -> impl Iterator<Item = &'static Location<'static>> + '_ {
+        self.locations.iter()
     }
 
     /// Whether this error means the peer never answered.
@@ -568,6 +815,7 @@ impl Error {
 
 #[cfg(all(feature = "std", feature = "backtrace"))]
 impl From<std::io::Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(e: std::io::Error) -> Self {
         Self::new_with_details(ErrorCode::StdIoError, Box::new(e))
     }
@@ -575,6 +823,7 @@ impl From<std::io::Error> for Error {
 
 #[cfg(all(feature = "std", not(feature = "backtrace")))]
 impl From<std::io::Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(_e: std::io::Error) -> Self {
         Self::new(ErrorCode::StdIoError)
     }
@@ -582,6 +831,7 @@ impl From<std::io::Error> for Error {
 
 #[cfg(feature = "std")]
 impl<T> From<std::sync::PoisonError<T>> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(_e: std::sync::PoisonError<T>) -> Self {
         Self::new(ErrorCode::RwLock)
     }
@@ -589,6 +839,7 @@ impl<T> From<std::sync::PoisonError<T>> for Error {
 
 #[cfg(all(target_os = "linux", feature = "bluer", not(feature = "backtrace")))]
 impl From<bluer::Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(e: bluer::Error) -> Self {
         // Log the error given that we lose all context from the
         // original error here
@@ -599,6 +850,7 @@ impl From<bluer::Error> for Error {
 
 #[cfg(all(target_os = "linux", feature = "bluer", feature = "backtrace"))]
 impl From<bluer::Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(e: bluer::Error) -> Self {
         Self::new_with_details(ErrorCode::BtpError, Box::new(e))
     }
@@ -606,6 +858,7 @@ impl From<bluer::Error> for Error {
 
 #[cfg(all(feature = "zbus", not(feature = "backtrace")))]
 impl From<zbus::Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(e: zbus::Error) -> Self {
         // Log the error given that we lose all context from the
         // original error here
@@ -616,6 +869,7 @@ impl From<zbus::Error> for Error {
 
 #[cfg(all(feature = "zbus", feature = "backtrace"))]
 impl From<zbus::Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(e: zbus::Error) -> Self {
         Self::new_with_details(ErrorCode::DBusError, Box::new(e))
     }
@@ -623,6 +877,7 @@ impl From<zbus::Error> for Error {
 
 #[cfg(all(feature = "zbus", not(feature = "backtrace")))]
 impl From<zbus::zvariant::Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(e: zbus::zvariant::Error) -> Self {
         // Log the error given that we lose all context from the
         // original error here
@@ -633,6 +888,7 @@ impl From<zbus::zvariant::Error> for Error {
 
 #[cfg(all(feature = "zbus", feature = "backtrace"))]
 impl From<zbus::zvariant::Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(e: zbus::zvariant::Error) -> Self {
         Self::new_with_details(ErrorCode::DBusError, Box::new(e))
     }
@@ -640,6 +896,7 @@ impl From<zbus::zvariant::Error> for Error {
 
 #[cfg(all(feature = "zbus", not(feature = "backtrace")))]
 impl From<zbus::fdo::Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(e: zbus::fdo::Error) -> Self {
         // Log the error given that we lose all context from the
         // original error here
@@ -650,6 +907,7 @@ impl From<zbus::fdo::Error> for Error {
 
 #[cfg(all(feature = "zbus", feature = "backtrace"))]
 impl From<zbus::fdo::Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(e: zbus::fdo::Error) -> Self {
         Self::new_with_details(ErrorCode::DBusError, Box::new(e))
     }
@@ -657,24 +915,28 @@ impl From<zbus::fdo::Error> for Error {
 
 #[cfg(feature = "std")]
 impl From<std::time::SystemTimeError> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(_e: std::time::SystemTimeError) -> Self {
         Error::new(ErrorCode::SysTimeFail)
     }
 }
 
 impl From<TryFromSliceError> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(_e: TryFromSliceError) -> Self {
         Self::new(ErrorCode::Invalid)
     }
 }
 
 impl From<Utf8Error> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(_e: Utf8Error) -> Self {
         Self::new(ErrorCode::Utf8Fail)
     }
 }
 
 impl<T: num_enum::TryFromPrimitive> From<num_enum::TryFromPrimitiveError<T>> for Error {
+    #[cfg_attr(feature = "error-location", track_caller)]
     fn from(_e: num_enum::TryFromPrimitiveError<T>) -> Self {
         Self::new(ErrorCode::Invalid)
     }
@@ -683,6 +945,9 @@ impl<T: num_enum::TryFromPrimitive> From<num_enum::TryFromPrimitiveError<T>> for
 impl core::fmt::Debug for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         write!(f, "Error::{:?}", self.code)?;
+
+        #[cfg(feature = "error-location")]
+        write!(f, "{}", self.locations)?;
 
         #[cfg(all(feature = "std", feature = "backtrace"))]
         {
@@ -727,7 +992,10 @@ impl core::fmt::Display for Error {
 #[cfg(feature = "defmt")]
 impl defmt::Format for Error {
     fn format(&self, f: defmt::Formatter<'_>) {
-        defmt::write!(f, "{:?}", self.code())
+        defmt::write!(f, "{:?}", self.code());
+
+        #[cfg(feature = "error-location")]
+        defmt::write!(f, "{}", self.locations);
     }
 }
 
@@ -936,11 +1204,12 @@ mod tests {
         let _ = err.backtrace().status();
         let _ = format!("{}", err.backtrace());
 
-        // Debug shows the code, then the backtrace if one was captured
+        // Debug shows the code (and the places with `error-location`), then the
+        // backtrace if one was captured
         let debug = format!("{err:?}");
         assert!(debug.starts_with("Error::Failure"));
         if err.backtrace().status() != std::backtrace::BacktraceStatus::Captured {
-            assert_eq!(debug, "Error::Failure");
+            assert!(!debug.contains('\n'), "{debug}");
         }
     }
 
@@ -1096,5 +1365,131 @@ mod tests {
             let err: Base38Error = source.convert(Base38ErrorCode::OutputTooSmall);
             assert_eq!(err.details().is_some(), captured);
         }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum LowCode {
+        Low,
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum HighCode {
+        High,
+    }
+
+    impl From<LowCode> for ErrorCode {
+        fn from(_: LowCode) -> Self {
+            ErrorCode::InvalidData
+        }
+    }
+
+    impl From<HighCode> for ErrorCode {
+        fn from(_: HighCode) -> Self {
+            ErrorCode::Failure
+        }
+    }
+
+    impl From<LowCode> for HighCode {
+        fn from(_: LowCode) -> Self {
+            HighCode::High
+        }
+    }
+
+    crate::error_type!(LowError, LowCode);
+    crate::error_type!(HighError, HighCode);
+    crate::error_from!(LowError => HighError);
+
+    // Each function records the line of its `?` before running it
+
+    fn low(lines: &mut Vec<u32>) -> Result<(), LowError> {
+        lines.push(line!() + 1);
+        Err(LowCode::Low)?;
+        Ok(())
+    }
+
+    fn high(lines: &mut Vec<u32>) -> Result<(), HighError> {
+        lines.push(line!() + 1);
+        low(lines)?;
+        Ok(())
+    }
+
+    fn legacy(lines: &mut Vec<u32>) -> Result<(), Error> {
+        lines.push(line!() + 1);
+        high(lines)?;
+        Ok(())
+    }
+
+    #[test]
+    fn crate_errors_convert() {
+        let mut lines = Vec::new();
+
+        let err = high(&mut lines).unwrap_err();
+        assert_eq!(err.code(), HighCode::High);
+        assert_eq!(legacy(&mut lines).unwrap_err().code(), ErrorCode::Failure);
+
+        let err = LowError::from(err.convert(LowCode::Low));
+        assert_eq!(err.into_inner().code(), LowCode::Low);
+        assert_eq!(
+            HighError::new(HighCode::High).into_inner().code(),
+            HighCode::High
+        );
+    }
+
+    #[cfg(feature = "error-location")]
+    #[test]
+    fn locations_are_recorded() {
+        let mut lines = Vec::new();
+        let err = match legacy(&mut lines) {
+            Err(err) => err,
+            Ok(()) => unreachable!(),
+        };
+
+        // Where the error was created, then each conversion, up to the limit
+        let expected: Vec<_> = lines
+            .into_iter()
+            .rev()
+            .take(super::MAX_ERROR_LOCATIONS)
+            .collect();
+        let found: Vec<_> = err.locations().map(|location| location.line()).collect();
+        assert_eq!(found, expected);
+        assert!(err.locations().all(|location| location.file() == file!()));
+
+        // Debug prints them in the same order
+        let mut places = String::new();
+        for (index, location) in err.locations().enumerate() {
+            let separator = if index == 0 { " at" } else { ", via" };
+            places.push_str(&format!("{separator} {location}"));
+        }
+        let debug = format!("{err:?}");
+        assert!(
+            debug.starts_with(&format!("Error::Failure{places}")),
+            "{debug}"
+        );
+
+        // `.into()` records the line that calls it
+        let line = line!() + 1;
+        let err: Error = ErrorCode::Busy.into();
+        assert_eq!(err.locations().next().unwrap().line(), line);
+
+        // Only the first places are kept
+        let mut err = LowError::new(LowCode::Low).into_inner();
+        for _ in 0..2 * super::MAX_ERROR_LOCATIONS {
+            err = err.convert(LowCode::Low);
+        }
+        assert_eq!(err.locations().count(), super::MAX_ERROR_LOCATIONS);
+    }
+
+    #[cfg(not(feature = "error-location"))]
+    #[test]
+    fn no_locations_without_the_feature() {
+        let err = Error::new(ErrorCode::Busy);
+        assert_eq!(err.locations().count(), 0);
+        assert_eq!(format!("{err:?}").lines().next(), Some("Error::Busy"));
+
+        #[cfg(not(feature = "backtrace"))]
+        assert_eq!(
+            core::mem::size_of::<super::Error2<LowCode>>(),
+            core::mem::size_of::<LowCode>()
+        );
     }
 }

@@ -22,7 +22,7 @@
 //! raw (r || s) format used by Matter for signature verification.
 
 use crate::crypto::{PKC_CANON_SECRET_KEY_LEN, PKC_SIGNATURE_LEN};
-use crate::error::{CertError, CertErrorCode};
+use crate::error::{invalid_der, CertError, CertErrorCode};
 use der::asn1::AnyRef;
 use der::{Decode, Header, SliceReader, Tag, Tagged};
 
@@ -56,27 +56,23 @@ const RAW_SIGNATURE_LEN: usize = PKC_SIGNATURE_LEN;
 /// - The signature components are not the expected size for P-256
 /// - The encoding does not follow the expected SEQUENCE { INTEGER, INTEGER } format
 pub fn ecdsa_der_to_raw(der: &[u8]) -> Result<[u8; RAW_SIGNATURE_LEN], CertError> {
-    let mut reader =
-        SliceReader::new(der).map_err(|_| CertError::from(CertErrorCode::InvalidFormat))?;
+    let mut reader = SliceReader::new(der).map_err(invalid_der)?;
 
     // Read the SEQUENCE header
-    let seq_header =
-        Header::decode(&mut reader).map_err(|_| CertError::from(CertErrorCode::InvalidFormat))?;
+    let seq_header = Header::decode(&mut reader).map_err(invalid_der)?;
 
     if seq_header.tag() != Tag::Sequence {
         return Err(CertErrorCode::InvalidFormat.into());
     }
 
     // Read INTEGER r
-    let r_any =
-        AnyRef::decode(&mut reader).map_err(|_| CertError::from(CertErrorCode::InvalidFormat))?;
+    let r_any = AnyRef::decode(&mut reader).map_err(invalid_der)?;
     if r_any.tag() != Tag::Integer {
         return Err(CertErrorCode::InvalidFormat.into());
     }
 
     // Read INTEGER s
-    let s_any =
-        AnyRef::decode(&mut reader).map_err(|_| CertError::from(CertErrorCode::InvalidFormat))?;
+    let s_any = AnyRef::decode(&mut reader).map_err(invalid_der)?;
     if s_any.tag() != Tag::Integer {
         return Err(CertErrorCode::InvalidFormat.into());
     }

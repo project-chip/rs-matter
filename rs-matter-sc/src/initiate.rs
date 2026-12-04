@@ -288,7 +288,10 @@ async fn establish_case<M: ScHost, C: Crypto>(
                         break;
                     }
                     Err(err) if err.is_peer_unresponsive() => {
-                        warn!("CASE to {} failed: {}; trying the next address", peer, err);
+                        warn!(
+                            "CASE to {} failed: {:?}; trying the next address",
+                            peer, err
+                        );
                         last_err = Some(err);
                     }
                     Err(err) => {
@@ -296,13 +299,13 @@ async fn establish_case<M: ScHost, C: Crypto>(
                         // reachable at this address and every remaining
                         // candidate leads to the same node. Fail now rather
                         // than replaying the rejection against each one.
-                        warn!("CASE to {} failed: {}", peer, err);
+                        warn!("CASE to {} failed: {:?}", peer, err);
                         return Err(err);
                     }
                 }
             }
             Err(err) => {
-                warn!("Unsecured session to {} failed: {}", peer, err);
+                warn!("Unsecured session to {} failed: {:?}", peer, err);
                 last_err = Some(err);
             }
         }

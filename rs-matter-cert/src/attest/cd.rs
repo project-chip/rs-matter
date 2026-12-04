@@ -34,7 +34,7 @@
 use crate::attest::cd_keys::{self, KEY_IDENTIFIER_LEN};
 use crate::crypto::{CanonPkcPublicKeyRef, CanonPkcSignatureRef, Crypto, PublicKey};
 use crate::der_utils::ecdsa_der_to_raw;
-use crate::error::{CertError, CertErrorCode};
+use crate::error::{invalid_der, CertError, CertErrorCode};
 use crate::tlv::{TLVElement, TLVSequence};
 use crate::x509::AlgorithmIdentifier;
 
@@ -346,19 +346,18 @@ impl<'a> CmsSignedData<'a> {
     /// ```
     pub fn parse(cms_message: &'a [u8]) -> Result<Self, CertError> {
         // Parse ContentInfo
-        let content_info = ContentInfo::from_der(cms_message)
-            .map_err(|_| CertError::from(CertErrorCode::InvalidFormat))?;
+        let content_info = ContentInfo::from_der(cms_message).map_err(invalid_der)?;
 
         // Parse SignedData from the raw bytes (includes SEQUENCE tag + length + value)
-        let signed_data = SignedData::from_der(content_info.signed_data_bytes)
-            .map_err(|_| CertError::from(CertErrorCode::InvalidFormat))?;
+        let signed_data =
+            SignedData::from_der(content_info.signed_data_bytes).map_err(invalid_der)?;
 
         // Extract CD content (TLV payload)
         let cd_content = signed_data.encap_content_info.econtent.as_bytes();
 
         // Parse SignerInfo from signerInfos SET to extract key ID and signature
-        let signer_info = SignerInfo::from_der(signed_data.signer_infos.value())
-            .map_err(|_| CertError::from(CertErrorCode::InvalidFormat))?;
+        let signer_info =
+            SignerInfo::from_der(signed_data.signer_infos.value()).map_err(invalid_der)?;
 
         // Convert DER-encoded ECDSA signature to raw (r || s) format
         let signature_raw = ecdsa_der_to_raw(signer_info.signature.as_bytes())?;

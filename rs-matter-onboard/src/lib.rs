@@ -66,6 +66,7 @@
 // the test modules are then excluded from the coverage report
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
+use core::cell::Cell;
 use core::future::{pending, Future};
 use core::num::NonZeroU8;
 
@@ -97,6 +98,7 @@ use rs_matter_sc::ExchangeInitiator as _;
 use rs_matter_tlv as tlv;
 use rs_matter_utils::error;
 use rs_matter_utils::futures::{select, Either};
+use rs_matter_utils::sync::blocking::Mutex;
 use rs_matter_utils::sync::MaybeSend;
 
 #[cfg(feature = "alloc")]
@@ -352,7 +354,8 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
             Exchange::establish_pase(self.matter, &self.crypto, peer_addr, passcode),
             &hooks,
         )
-        .await?;
+        .await
+        .inspect_err(|err| log_failure(CommissionStep::Pase, err))?;
 
         self.commission_over_pase(pase_session_id, opts, device_node_id, validity, hooks)
             .await
@@ -405,13 +408,17 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         // Notify that a session was removed
         self.matter.transport().notify_session_removed();
 
+        let hooks = StepTracker::new(hooks, CommissionStep::ArmFailSafe);
+
         let result = cancellable(
             self.add_to_fabric(pase_session_id, opts, device_node_id, validity, &hooks),
             &hooks,
         )
         .await;
 
-        if result.is_err() {
+        if let Err(err) = &result {
+            hooks.log_failure(err);
+
             // Roll the device back at once, as CHIP does, so it can be
             // commissioned again right away: some steps can only be taken once
             // per armed fail-safe. Best-effort, as the device may be gone.
@@ -465,14 +472,17 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         phase1: &CommissionResult,
         hooks: H,
     ) -> Result<(), Error> {
+        let hooks = StepTracker::new(hooks, CommissionStep::FindOperational);
+
         let result = self.try_complete_via_case(phase1, &hooks).await;
 
-        if result
-            .as_ref()
-            .is_err_and(|err| err.code() == ErrorCode::Cancelled)
-        {
-            hooks.step(CommissionStep::Cleanup);
-            let _ = self.disarm_fail_safe(phase1.pase_session_id).await;
+        if let Err(err) = &result {
+            hooks.log_failure(err);
+
+            if err.code() == ErrorCode::Cancelled {
+                hooks.step(CommissionStep::Cleanup);
+                let _ = self.disarm_fail_safe(phase1.pase_session_id).await;
+            }
         }
 
         // As CHIP does, the PASE session lasts until commissioning is over.
@@ -490,19 +500,22 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         let fab_idx = self.fab_idx;
 
         let mut last_err = None;
+        let attempts = self.case_attempts.max(1);
 
-        for attempt in 0..self.case_attempts.max(1) {
+        for attempt in 0..attempts {
             match self
                 .commissioning_complete(fab_idx, phase1.device_node_id, &hooks)
                 .await
             {
                 Ok(()) => return Ok(()),
                 Err(err) if Self::phase2_worth_retrying(&err) => {
-                    warn!(
-                        "Commissioning phase 2 attempt {} failed: {}; retrying",
-                        attempt + 1,
-                        err
-                    );
+                    if attempt + 1 < attempts {
+                        warn!(
+                            "Commissioning phase 2 attempt {} failed: {:?}; retrying",
+                            attempt + 1,
+                            err
+                        );
+                    }
                     last_err = Some(err);
                 }
                 Err(err) => return Err(err),
@@ -853,5 +866,48 @@ where
     match select(fut, hooks.cancelled()).await {
         Either::First(result) => result,
         Either::Second(()) => Err(ErrorCode::Cancelled.into()),
+    }
+}
+
+/// Log a commissioning that failed at `step`. A cancel is not a failure.
+fn log_failure(step: CommissionStep, err: &Error) {
+    if err.code() != ErrorCode::Cancelled {
+        warn!("Commissioning failed at step {:?}: {:?}", step, err);
+    }
+}
+
+/// [`CommissionHooks`] that also remember the last step, so that a failure can
+/// name it.
+struct StepTracker<H> {
+    hooks: H,
+    step: Mutex<Cell<CommissionStep>>,
+}
+
+impl<H> StepTracker<H> {
+    /// `step` is the first step, until another is reported.
+    const fn new(hooks: H, step: CommissionStep) -> Self {
+        Self {
+            hooks,
+            step: Mutex::new(Cell::new(step)),
+        }
+    }
+
+    /// Log a failure of the commissioning at the last step.
+    fn log_failure(&self, err: &Error) {
+        log_failure(self.step.lock(Cell::get), err);
+    }
+}
+
+impl<H> CommissionHooks for StepTracker<H>
+where
+    H: CommissionHooks,
+{
+    fn step(&self, step: CommissionStep) {
+        self.step.lock(|last| last.set(step));
+        self.hooks.step(step);
+    }
+
+    fn cancelled(&self) -> impl Future<Output = ()> + MaybeSend {
+        self.hooks.cancelled()
     }
 }

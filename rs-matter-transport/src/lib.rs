@@ -2125,7 +2125,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                     );
                 }
                 Err(e) => {
-                    error!("\n>>RCV {}\n      => Error ({:?}), dropping", packet, e);
+                    debug!("\n>>RCV {}\n      => Error ({:?}), dropping", packet, e);
                 }
                 Ok(new_exchange) => {
                     let meta = MessageMeta::from(&packet.header.proto);

@@ -62,15 +62,15 @@ impl ImError {
     }
 }
 
-/// Every TLV error is an `InvalidResponse`: the only TLV errors that reach an
-/// `ImError` come from decoding a response, and no caller can act on why it could
-/// not be decoded. The TLV code is logged here, and with `alloc` and `backtrace`
-/// the `TlvError` is kept as the source.
-///
-/// Do not use this for a TLV error raised while building a request: a `NoSpace`
-/// there means the request did not fit, not that the response was invalid.
-impl From<TlvError> for ImError {
-    fn from(err: TlvError) -> Self {
+rs_matter_utils::error_from!(
+    /// Every TLV error is an `InvalidResponse`: the only TLV errors that reach an
+    /// `ImError` come from decoding a response, and no caller can act on why it could
+    /// not be decoded. The TLV code is logged here, and with `alloc` and `backtrace`
+    /// the `TlvError` is kept as the source.
+    ///
+    /// Do not use this for a TLV error raised while building a request: a `NoSpace`
+    /// there means the request did not fit, not that the response was invalid.
+    TlvError => ImError, |err| {
         match err.code() {
             TlvErrorCode::NoSpace => {
                 // Only the TLV writer raises `NoSpace`, so this is a request-side
@@ -83,7 +83,7 @@ impl From<TlvError> for ImError {
 
         err.convert(ImErrorCode::InvalidResponse).into()
     }
-}
+);
 
 // TODO: Remove this bridge once all dependent crates have been refactored to
 // explicitly handle `ImError`.
@@ -93,12 +93,6 @@ impl From<ImErrorCode> for ErrorCode {
             ImErrorCode::Status(status) => status.to_error_code().unwrap_or(ErrorCode::Failure),
             ImErrorCode::InvalidResponse => ErrorCode::InvalidData,
         }
-    }
-}
-
-impl From<ImErrorCode> for Error {
-    fn from(value: ImErrorCode) -> Self {
-        ErrorCode::from(value).into()
     }
 }
 

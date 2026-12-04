@@ -284,7 +284,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
             let rx = exchange.rx()?;
             let mut rb = ReadBuf::new(rx.payload());
             let status = StatusReport::read(&mut rb)?;
-            error!(
+            debug!(
                 "CASE Sigma1 failed: general={:?}, proto_code={}",
                 status.general_code, status.proto_code
             );
@@ -301,7 +301,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
             // resumption, this response is a spec violation and we
             // reject with `InvalidParameter`.
             let Some(record) = cached_record else {
-                error!("Responder sent Sigma2_Resume but we did not request resumption");
+                debug!("Responder sent Sigma2_Resume but we did not request resumption");
                 complete_with_status(&mut exchange, SCStatusCodes::InvalidParameter, &[]).await?;
                 return Err(ErrorCode::Invalid.into());
             };
@@ -320,7 +320,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         }
 
         if response_opcode != OpCode::CASESigma2 as u8 {
-            error!(
+            debug!(
                 "Unexpected opcode: expected CASESigma2 or CASESigma2Resume, got {}",
                 response_opcode
             );
@@ -346,7 +346,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
                 let mut encrypted2_buf = alloc!([0u8; CASE_LARGE_BUF_SIZE]); // TODO LARGE BUFFER
 
                 if sigma2.encrypted2.0.len() > encrypted2_buf.len() {
-                    error!("Sigma2 encrypted data too large");
+                    debug!("Sigma2 encrypted data too large");
                     return Err(ErrorCode::BufferTooSmall.into());
                 }
 
@@ -379,7 +379,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
                         encrypted2,
                     )
                     .inspect_err(|e| {
-                        error!("Failed to decrypt Sigma2 TBE: {}", e);
+                        debug!("Failed to decrypt Sigma2 TBE: {}", e);
                     })?;
 
                 // Clear the secret key after ECDH
@@ -407,12 +407,12 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
                         &mut tmp_buf[..],
                     )
                     .inspect_err(|e| {
-                        error!("Certificate chain doesn't match: {}", e);
+                        debug!("Certificate chain doesn't match: {}", e);
                     })?;
 
                 // Verify the responder's node ID matches the expected peer
                 if responder_noc.get_node_id()? != initiator.peer_node_id {
-                    error!(
+                    debug!(
                         "Responder node ID doesn't match expected peer: expected {}, got {}",
                         initiator.peer_node_id,
                         responder_noc.get_node_id()?
@@ -433,7 +433,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
                         &mut tmp_buf[..],
                     )
                     .inspect_err(|e| {
-                        error!("Sigma2 signature doesn't match: {}", e);
+                        debug!("Sigma2 signature doesn't match: {}", e);
                     })?;
 
                 // Extract CAT IDs
@@ -510,7 +510,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
             let meta = rx.meta();
 
             if meta.proto_opcode != OpCode::StatusReport as u8 {
-                error!(
+                debug!(
                     "Unexpected opcode: expected StatusReport, got {}",
                     meta.proto_opcode
                 );
@@ -523,7 +523,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
             if status.general_code != GeneralCode::Success
                 || status.proto_code != SCStatusCodes::SessionEstablishmentSuccess as u16
             {
-                error!(
+                debug!(
                     "CASE failed: general={:?}, proto_code={}",
                     status.general_code, status.proto_code
                 );
@@ -654,7 +654,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
             if msg.resumption_id.0.len() != CASE_RESUMPTION_ID_LEN
                 || msg.sigma2_resume_mic.0.len() != AEAD_TAG_LEN
             {
-                error!(
+                debug!(
                     "Sigma2_Resume: bad field length \
                      (resumption_id={}, sigma2_resume_mic={})",
                     msg.resumption_id.0.len(),
@@ -690,7 +690,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         )?;
 
         if verify_resume_mic(crypto, s2rk.reference(), RESUME2_MIC_NONCE, &resume2_mic).is_err() {
-            error!("Sigma2_Resume: Resume2MIC verify failed");
+            debug!("Sigma2_Resume: Resume2MIC verify failed");
             complete_with_status(exchange, SCStatusCodes::InvalidParameter, &[]).await?;
             return Err(ErrorCode::Invalid.into());
         }

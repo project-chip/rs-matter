@@ -82,17 +82,17 @@ where
                 match result {
                     Ok(()) => Ok(None),
                     Err(e) if e.code() != ErrorCode::NoSpace => {
-                        error!("Error reading attribute: {}", e);
+                        let status = path_status("Reading an attribute", &e);
 
                         tw.rewind_to(pos);
 
-                        Ok(attr.status(e.into()))
+                        Ok(attr.status(status))
                     }
                     Err(e) => Err(e),
                 }
             }
             Err(status) => {
-                error!("Error processing attribute read: {:?}", status);
+                debug!("Attribute read answered with {:?}", status);
                 Ok(Some(status.clone()))
             }
         };
@@ -159,17 +159,17 @@ where
                         Ok(attr.status(IMStatusCode::Success))
                     }
                     Err(err) if err.code() != ErrorCode::NoSpace => {
-                        error!("Error writing attribute: {}", err);
+                        let status = path_status("Writing an attribute", &err);
 
                         tw.rewind_to(pos);
 
-                        Ok(attr.status(err.into()))
+                        Ok(attr.status(status))
                     }
                     Err(err) => Err(err),
                 }
             }
             Err(status) => {
-                error!("Error processing attribute write: {:?}", status);
+                debug!("Attribute write answered with {:?}", status);
                 Ok(Some(status.clone()))
             }
         };
@@ -234,17 +234,17 @@ where
                         }
                     }
                     Err(err) if err.code() != ErrorCode::NoSpace => {
-                        error!("Error invoking command: {}", err);
+                        let status = path_status("Invoking a command", &err);
 
                         tw.rewind_to(pos);
 
-                        (Ok(cmd.status(err.into())), false)
+                        (Ok(cmd.status(status)), false)
                     }
                     Err(err) => (Err(err), false),
                 }
             }
             Err(status) => {
-                error!("Error processing command: {:?}", status);
+                debug!("Command answered with {:?}", status);
                 (Ok(Some(status.clone())), false)
             }
         };
@@ -278,4 +278,20 @@ where
             )
             .await
     }
+}
+
+/// Log the error of a path, and return the status that answers it.
+///
+/// Only an error of the node itself is a warning: `NoMemory`, or `FAILURE`, which
+/// says that it could not tell more. Any other status is an ordinary answer.
+fn path_status(op: &str, err: &Error) -> IMStatusCode {
+    let status = IMStatusCode::from(err.code());
+
+    if matches!(status, IMStatusCode::Failure) || matches!(err.code(), ErrorCode::NoMemory) {
+        warn!("{} failed: {:?}", op, err);
+    } else {
+        debug!("{} failed: {:?}", op, err);
+    }
+
+    status
 }
