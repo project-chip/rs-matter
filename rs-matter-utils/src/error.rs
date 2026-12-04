@@ -825,15 +825,21 @@ impl Error {
     /// that has been converted. It works like [`Error2::convert`]: with `alloc`
     /// and `backtrace`, the new error captures its own backtrace and keeps this
     /// one as its source. Otherwise only the code is kept.
+    ///
+    /// With `error-location`, the new error has the places of this one, followed
+    /// by the place of the conversion.
+    #[cfg_attr(feature = "error-location", track_caller)]
     pub fn convert<U: MatterError>(self, code: U) -> Error2<U> {
+        let locations = self.locations.with_caller();
+
         #[cfg(all(feature = "alloc", feature = "backtrace"))]
         {
             if self.keep_as_source() {
-                return Error2::new_with_details(code, Box::new(self));
+                return Error2::new_with_details_at(code, Box::new(self), locations);
             }
         }
 
-        Error2::new(code)
+        Error2::new_at(code, locations)
     }
 
     /// Whether a conversion into another error keeps this one as its source.
@@ -1519,6 +1525,24 @@ mod tests {
             err = err.convert(LowCode::Low);
         }
         assert_eq!(err.locations().count(), super::MAX_ERROR_LOCATIONS);
+    }
+
+    /// Converting a legacy `Error` into an `Error2` keeps where the legacy error
+    /// was created, and adds the place of the conversion.
+    #[cfg(feature = "error-location")]
+    #[test]
+    fn legacy_convert_keeps_locations() {
+        let created = line!() + 1;
+        let err = Error::new(ErrorCode::Busy);
+        let converted = line!() + 1;
+        let err = err.convert(LowCode::Low);
+
+        let expected: Vec<_> = [created, converted]
+            .into_iter()
+            .take(super::MAX_ERROR_LOCATIONS)
+            .collect();
+        let found: Vec<_> = err.locations().map(|location| location.line()).collect();
+        assert_eq!(found, expected);
     }
 
     #[cfg(not(feature = "error-location"))]

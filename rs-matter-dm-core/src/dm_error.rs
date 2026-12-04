@@ -87,15 +87,13 @@ impl From<TlvErrorCode> for DmErrorCode {
     }
 }
 
-/// Each TLV code keeps its value, so this conversion compiles to nothing.
-///
-/// With `alloc` and `backtrace`, the `TlvError` is kept as the source.
-impl From<TlvError> for DmError {
-    fn from(err: TlvError) -> Self {
-        let code = err.code().into();
-        err.convert(code).into()
-    }
-}
+rs_matter_utils::error_from!(
+    /// Each TLV code keeps its value, so this conversion compiles to nothing.
+    ///
+    /// With `alloc` and `backtrace`, the `TlvError` is kept as the source. With
+    /// `error-location`, the place of the conversion is recorded.
+    TlvError => DmError
+);
 
 // TODO: Remove the two bridges below once the cluster handlers in `rs-matter-dm`
 // return `DmError`, and nothing else in `rs-matter-dm-core` returns the legacy
@@ -120,15 +118,19 @@ impl From<DmErrorCode> for ErrorCode {
     }
 }
 
-/// For the cluster handlers that still return the legacy `Error`.
-///
-/// The legacy `NoSpace` becomes `TlvNoSpace`, so that the Interaction Model
-/// still splits the reply into chunks. Every other legacy code becomes the
-/// status it is reported as today (`From<ErrorCode> for IMStatusCode`).
-///
-/// With `alloc` and `backtrace`, the legacy `Error` is kept as the source.
-impl From<Error> for DmError {
-    fn from(err: Error) -> Self {
+// The legacy `Error` is not defined with `error_type!`, but it has a `convert`
+// like the types that are, so `error_from!` works for it too.
+rs_matter_utils::error_from!(
+    /// For the cluster handlers that still return the legacy `Error`.
+    ///
+    /// The legacy `NoSpace` becomes `TlvNoSpace`, so that the Interaction Model
+    /// still splits the reply into chunks. Every other legacy code becomes the
+    /// status it is reported as today (`From<ErrorCode> for IMStatusCode`).
+    ///
+    /// With `alloc` and `backtrace`, the legacy `Error` is kept as the source.
+    /// With `error-location`, its places are kept, followed by the place of the
+    /// conversion.
+    Error => DmError, |err| {
         let code = match err.code() {
             ErrorCode::NoSpace => DmErrorCode::TlvNoSpace,
             code => DmErrorCode::Status(IMStatusCode::from(code)),
@@ -136,7 +138,7 @@ impl From<Error> for DmError {
 
         err.convert(code).into()
     }
-}
+);
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
