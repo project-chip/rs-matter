@@ -55,6 +55,8 @@ pub use cluster::*;
 pub use command::*;
 pub use dataver::*;
 pub use dm_error::{DmError, DmErrorCode};
+// For `DmErrorCode::Status`, and for the exported macros that create one
+pub use crate::im::IMStatusCode;
 pub use endpoint::*;
 pub use event::*;
 pub use groups::*;

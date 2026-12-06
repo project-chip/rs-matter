@@ -23,12 +23,13 @@ use core::num::NonZeroU8;
 use strum::FromRepr;
 
 use crate::attribute_enum;
-use crate::error::{Error, ErrorCode};
 use crate::im::{AttrPath, AttrStatus, IMStatusCode};
-use crate::tlv::{AsNullable, FromTLV, Nullable, TLVBuilder, TLVBuilderParent, TLVElement, TLVTag};
+use crate::tlv::{
+    AsNullable, FromTLV, Nullable, TLVBuilder, TLVBuilderParent, TLVElement, TLVTag, TlvError,
+};
 use crate::utils::maybe::Maybe;
 use crate::utils::sync::blocking::Mutex;
-use crate::Metadata;
+use crate::{DmError, DmErrorCode, Metadata};
 
 use super::{Access, AttrId, Cluster, ClusterId, EndptId, Quality};
 
@@ -154,11 +155,12 @@ macro_rules! attributes {
 macro_rules! attribute_enum {
     ($en:ty) => {
         impl core::convert::TryFrom<$crate::AttrId> for $en {
-            type Error = $crate::error::Error;
+            type Error = $crate::DmError;
 
             fn try_from(id: $crate::AttrId) -> Result<Self, Self::Error> {
-                <$en>::from_repr(id)
-                    .ok_or_else(|| $crate::error::ErrorCode::AttributeNotFound.into())
+                <$en>::from_repr(id).ok_or_else(|| {
+                    $crate::DmErrorCode::Status($crate::IMStatusCode::UnsupportedAttribute).into()
+                })
             }
         }
     };
@@ -182,7 +184,7 @@ impl<T, E> ArrayAttributeRead<T, E> {
         index: Option<Maybe<u16, AsNullable>>,
         parent: P,
         tag: &TLVTag,
-    ) -> Result<Self, Error>
+    ) -> Result<Self, TlvError>
     where
         P: TLVBuilderParent,
         T: TLVBuilder<P>,
@@ -216,7 +218,7 @@ impl<T, E> ArrayAttributeWrite<T, E> {
     pub fn new<'a>(
         index: Option<Maybe<u16, AsNullable>>,
         data: &TLVElement<'a>,
-    ) -> Result<Self, Error>
+    ) -> Result<Self, DmError>
     where
         T: FromTLV<'a>,
         E: FromTLV<'a>,
@@ -233,7 +235,7 @@ impl<T, E> ArrayAttributeWrite<T, E> {
                 //     Ok(Self::Update(index, FromTLV::from_tlv(data)?))
                 // }
 
-                Err(ErrorCode::InvalidAction.into())
+                Err(DmErrorCode::Status(IMStatusCode::InvalidAction).into())
             }
             Some(None) => {
                 // Index is present but null => item addition
@@ -323,10 +325,10 @@ impl AttrDetails {
     /// Access the cluster associated with this attribute read/write operation.
     ///
     /// Utility method used by the codegen cluster handlers.
-    pub fn cluster<M, F, R>(&self, metadata: M, f: F) -> Result<R, Error>
+    pub fn cluster<M, F, R>(&self, metadata: M, f: F) -> Result<R, DmError>
     where
         M: Metadata,
-        F: FnOnce(&Cluster) -> Result<R, Error>,
+        F: FnOnce(&Cluster) -> Result<R, DmError>,
     {
         metadata.access(|node| {
             let cluster = node
@@ -334,7 +336,7 @@ impl AttrDetails {
                 .and_then(|endpoint| endpoint.cluster(self.cluster_id))
                 .ok_or_else(|| {
                     error!("Cluster not found");
-                    Error::new(ErrorCode::ClusterNotFound)
+                    DmError::new(DmErrorCode::Status(IMStatusCode::UnsupportedCluster))
                 })?;
 
             f(cluster)
@@ -374,10 +376,10 @@ impl AttrDetails {
     ///
     /// if the attribute data version is set and is different
     /// from the provided one then return an error.
-    pub fn check_dataver(&self, dataver: u32) -> Result<(), Error> {
+    pub fn check_dataver(&self, dataver: u32) -> Result<(), DmError> {
         if let Some(req_dataver) = self.dataver {
             if req_dataver != dataver {
-                Err(ErrorCode::DataVersionMismatch)?;
+                Err(DmErrorCode::Status(IMStatusCode::DataVersionMismatch))?;
             }
         }
 

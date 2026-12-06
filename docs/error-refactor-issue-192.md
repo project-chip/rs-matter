@@ -1568,6 +1568,41 @@ These change the helpers that the generated `HandlerAdaptor` calls, before the
    `UnsupportedAttribute`, `DataVersionMismatch`) or a TLV error. Update the
    snapshot.
 
+   **Done.** Each failure became the status that its legacy code was reported
+   as: e.g. `AttributeNotFound` became `Status(UnsupportedAttribute)` and
+   `ClusterNotFound` became `Status(UnsupportedCluster)`. No status sent to a
+   peer changed. What else was needed:
+   - `dm-core` re-exports `IMStatusCode` at its root, next to `DmError`. The
+     macros that `dm-core` exports (`attribute_enum!`, `command_enum!`,
+     `event_enum!`) are expanded in other crates, so they need a public path to
+     it. Code that creates a `DmErrorCode::Status` needs it too.
+   - What broke outside `dm-core` was two places: the template of the
+     `HandlerAdaptor`, and the hand-written handler in
+     `rs-matter/tests/common/e2e/im/echo_cluster.rs`. In both, the read of a
+     system attribute now returns `DmError`, while the function still returns
+     the legacy `Error`. Both are wrapped in `Ok(..?)` with a TODO, and commit 5
+     removes the wraps. The snapshot of the `UnitTesting` cluster was
+     regenerated and compared token by token.
+   - Before `ArrayAttributeRead::new` and `ArrayAttributeWrite::new` were added
+     (see below), `bloat-check` got bigger: 932 bytes of `.text` on thumbv7em, and 272 bytes
+     of `.text` and 184 of `.rodata` on x86_64. This is the bridge from
+     `DmError` back into the legacy `Error`, `From<DmError> for Error`, a new
+     function of 190 bytes on thumbv7em. The generated `HandlerAdaptor` calls it
+     where its `?` meets the lookups (`AttributeId::try_from(..)?`,
+     `check_dataver(..)?`), because it still returns the legacy `Error`. The
+     calls also changed what the compiler inlines, which moved several
+     kilobytes between the handler functions. In commit 5 the adaptor returns
+     `DmError`, so these `?` should no longer convert anything. The IM still
+     calls the bridge in commit 5, in its three calls of the handler.
+   - `ArrayAttributeRead::new` and `ArrayAttributeWrite::new` (`attribute.rs`)
+     were missing from this plan, and were added to this commit. The first
+     fails only with TLV errors, so it returns `TlvError`. The second also
+     fails with `InvalidAction` for an index it does not support, so it returns
+     `DmError`. Their callers (the generated `HandlerAdaptor` and
+     `echo_cluster.rs`) needed no change. A check of every use of the legacy
+     `Error` left in `dm-core` found nothing else missing: the rest is commit 5
+     or "Left for later".
+
 **Part 3: the `Handler` trait**
 
 5. **`Handler::read`, `write` and `invoke` return `DmError`.** This changes:
@@ -1582,7 +1617,10 @@ These change the helpers that the generated `HandlerAdaptor` calls, before the
    - the hand-written handlers: `examples/src/bin/onoff_light_switch.rs`,
      `examples/src/bin/ota_requestor.rs`,
      `rs-matter/tests/common/e2e/im/echo_cluster.rs` and
-     `rs-matter/tests/common/e2e/im/handler.rs`.
+     `rs-matter/tests/common/e2e/im/handler.rs`;
+   - the two `Ok(..?)` wraps that commit 4 added around the read of a system
+     attribute, in the `HandlerAdaptor` template and in `echo_cluster.rs`
+     (search for "commit 5 of the `dm-core` step").
 
    No change in behaviour: an error goes from the legacy `Error` into `DmError`
    and back with the same code. Measure `bloat-check` on thumbv7em: the bridge

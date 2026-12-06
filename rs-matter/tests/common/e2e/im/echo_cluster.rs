@@ -175,7 +175,8 @@ impl EchoHandler {
 
         if let Some(mut writer) = reply.with_dataver(self.data_ver.get())? {
             if attr.is_system() {
-                CLUSTER.read(attr, writer)
+                // TODO: `Ok(..?)` until `read` returns `DmError` (commit 5 of the `dm-core` step)
+                Ok(CLUSTER.read(attr, writer)?)
             } else {
                 match attr.attr_id.try_into()? {
                     Attributes::Att1 => writer.set(0x1234_u16)?,

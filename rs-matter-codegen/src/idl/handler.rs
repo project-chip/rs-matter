@@ -288,7 +288,8 @@ pub fn handler_adaptor(
             ) -> Result<(), #krate::error::Error> {
                 if let Some(mut writer) = reply.with_dataver(self.0.dataver())? {
                     if ctx.attr().is_system() {
-                        ctx.attr().cluster(ctx.metadata(), |cluster| cluster.read(ctx.attr(), writer))
+                        // TODO: `Ok(..?)` until `read` returns `DmError` (commit 5 of the `dm-core` step)
+                        Ok(ctx.attr().cluster(ctx.metadata(), |cluster| cluster.read(ctx.attr(), writer))?)
                     } else {
                         #read_stream
                     }
@@ -1540,9 +1541,9 @@ mod tests {
                     ) -> Result<(), rs_matter_crate::error::Error> {
                         if let Some(mut writer) = reply.with_dataver(self.0.dataver())? {
                             if ctx.attr().is_system() {
-                                ctx.attr().cluster(ctx.metadata(), |cluster| {
+                                Ok(ctx.attr().cluster(ctx.metadata(), |cluster| {
                                     cluster.read(ctx.attr(), writer)
-                                })
+                                })?)
                             } else {
                                 match AttributeId::try_from(ctx.attr().attr_id)? {
                                     AttributeId::OnOff => {

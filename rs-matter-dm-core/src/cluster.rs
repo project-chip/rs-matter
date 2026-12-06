@@ -17,7 +17,6 @@
 
 use core::fmt::{self, Debug};
 
-use crate::error::{Error, ErrorCode};
 use crate::tlv::{TLVTag, TLVWrite};
 use crate::*;
 
@@ -179,7 +178,7 @@ impl<'a> Cluster<'a> {
     ///
     /// The provided attribute ID must be a global attribute, or else
     /// an error will be returned.
-    pub fn read<W: Reply>(&self, attr: &AttrDetails, mut writer: W) -> Result<(), Error> {
+    pub fn read<W: Reply>(&self, attr: &AttrDetails, mut writer: W) -> Result<(), DmError> {
         match attr.attr_id.try_into()? {
             GlobalElements::GeneratedCmdList => {
                 self.encode_generated_command_ids(
@@ -221,7 +220,7 @@ impl<'a> Cluster<'a> {
             }
             other => {
                 error!("Attribute {:?} not supported", other);
-                return Err(ErrorCode::AttributeNotFound.into());
+                return Err(DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into());
             }
         }
 
@@ -233,7 +232,7 @@ impl<'a> Cluster<'a> {
         index: Option<Option<usize>>,
         tag: &TLVTag,
         mut tw: W,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         debug!(
             "Endpt(0x??)::Cluster(0x{:04x})::Attr::AttributeIDs(0xfffb)::Read{{{:?}}} -> Ok([",
             self.id, index
@@ -243,7 +242,7 @@ impl<'a> Cluster<'a> {
             let attr = self
                 .attributes()
                 .nth(index)
-                .ok_or(ErrorCode::ConstraintError)?;
+                .ok_or(DmErrorCode::Status(IMStatusCode::ConstraintError))?;
 
             tw.u32(tag, attr.id)?;
             debug!("    Attr: 0x{:02x},", attr.id);
@@ -270,7 +269,7 @@ impl<'a> Cluster<'a> {
         index: Option<Option<usize>>,
         tag: &TLVTag,
         mut tw: W,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         debug!(
             "Endpt(0x??)::Cluster(0x{:04x})::Attr::AcceptedCmdIDs(0xfff9)::Read{{{:?}}} -> Ok([",
             self.id, index
@@ -280,7 +279,7 @@ impl<'a> Cluster<'a> {
             let cmd = self
                 .commands()
                 .nth(index)
-                .ok_or(ErrorCode::ConstraintError)?;
+                .ok_or(DmErrorCode::Status(IMStatusCode::ConstraintError))?;
 
             tw.u32(tag, cmd.id)?;
             debug!("    Cmd: 0x{:02x}, ", cmd.id);
@@ -307,7 +306,7 @@ impl<'a> Cluster<'a> {
         index: Option<Option<usize>>,
         tag: &TLVTag,
         mut tw: W,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Matter C++ SDK unit tests do require the generated command IDs to be in ascending order and not to have repetitions.
         // Therefore, we are generating the array incrementally, using a variation of the selection sort algorithm
 
@@ -347,7 +346,7 @@ impl<'a> Cluster<'a> {
 
         if let Some(Some(index)) = index {
             if index >= count {
-                Err(ErrorCode::ConstraintError)?;
+                Err(DmErrorCode::Status(IMStatusCode::ConstraintError))?;
             }
         }
 
@@ -365,14 +364,17 @@ impl<'a> Cluster<'a> {
         index: Option<Option<usize>>,
         tag: &TLVTag,
         mut tw: W,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         debug!(
             "Endpt(0x??)::Cluster(0x{:04x})::Attr::EventIDs(0xfffa)::Read{{{:?}}} -> Ok([",
             self.id, index
         );
 
         if let Some(Some(index)) = index {
-            let event = self.events().nth(index).ok_or(ErrorCode::ConstraintError)?;
+            let event = self
+                .events()
+                .nth(index)
+                .ok_or(DmErrorCode::Status(IMStatusCode::ConstraintError))?;
 
             tw.u32(tag, event.id)?;
             debug!("    Event: 0x{:02x}, ", event.id);
