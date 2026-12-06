@@ -359,7 +359,7 @@ These are the values from the Matter spec:
 
 ### How `DmErrorCode` gets the same values: the order of its variants
 
-`DmErrorCode` looks like this (the full version is in the `dm-core` section of
+`DmErrorCode` looks like this (the full version is in the `dm-core` record of
 Appendix B):
 
 ```rust
@@ -417,9 +417,11 @@ different error type. The aim is to need few of them:
 - An error that corresponds to an IM status is handled inside `rs-matter-im` and
   written into the reply. A request that cannot be parsed is answered with a Status
   Response carrying `INVALID_ACTION`, and the interaction ends. Data that cannot be
-  decoded inside an otherwise valid request is answered per path:
-  `INVALID_COMMAND` for a command field, `CONSTRAINT_ERROR` for an attribute value
-  outside its constraints.
+  decoded inside an otherwise valid request is answered per path: for a command
+  field, `INVALID_COMMAND` when it is missing or of the wrong type, and
+  `CONSTRAINT_ERROR` when its value is outside its constraints; for an attribute
+  value, `CONSTRAINT_ERROR`. See "Which status, for the IM" in the `dm-core`
+  record.
 - `InteractionModel::handle` returns only the errors of the `Exchange` itself: a
   send or receive that failed, a timeout, a session that is gone.
 
@@ -654,7 +656,7 @@ proposal was `{ NoSpace, Tlv, Status(IMStatusCode) }`, with every other TLV code
 collapsed into `Tlv`. It is not the target: a collapse is a compare at every `?`
 between the TLV calls and the handlers, and these are many. The target keeps
 every TLV code at the value it has in `TlvErrorCode`, so the conversion compiles
-to nothing. See "`DmError`" in the `dm-core` section of Appendix B.
+to nothing. See "The codes" in the `dm-core` record of Appendix B.
 
 ### Handlers that end on a builder call
 
@@ -684,8 +686,8 @@ value of the tail. Trying it showed 214 such places in `rs-matter-dm` and 4 in
   tail then type-checks, but every `?` in a chain leaves `E` open ("type
   annotations needed"), as `CmdDataBuilder::data` showed in step 4 of `im-core`.
   Not workable.
-- Have the builders return `DmError`, which holds every TLV code (see "`DmError`"
-  in Appendix B). But the builders also build the requests of `ImClient`, whose
+- Have the builders return `DmError`, which holds every TLV code (see "The
+  codes" in the `dm-core` record of Appendix B). But the builders also build the requests of `ImClient`, whose
   closures should return `TlvError` (see "Left for step 7b" in the `im-core`
   record). A handler error has no meaning in a request.
 
@@ -1241,38 +1243,84 @@ end on a builder call"). Once they return `TlvError`:
 3. Make the re-export of `Error` in `im-core/src/error.rs` private, like
    `ErrorCode`.
 
-## `rs-matter-dm-core` (in progress)
+## `rs-matter-dm-core`
 
-### What the handlers return
+The crate has one error, `DmError`, for the methods of `Handler` that answer a
+path of a request: `read`, `write` and `invoke`. The IM turns each of their
+errors into a status in its reply, except `TlvNoSpace`, on which it splits the
+reply into chunks (`rs-matter-im/src/invoker.rs`). So `DmError` holds exactly
+those two kinds of outcome: TLV codes and statuses.
 
-A cluster handler implements `Handler` (`dm-core/src/handler.rs`), whose methods
-fail in two different ways.
+### The codes
 
-`read`, `write` and `invoke` fail a path of a request. The IM turns each of their
-errors into a status in the reply, except `NoSpace`, on which it chunks
-(`im/src/invoker.rs`). They return `DmError`, below.
+```rust
+pub enum DmErrorCode {
+    // The TLV codes, first and in the order of `TlvErrorCode`
+    TlvMalformed,
+    TlvTypeMismatch,
+    TlvNotFound,
+    TlvInvalidValue,
+    TlvCapacityExceeded,
+    TlvUnexpectedNull,
+    /// The TLV writer ran out of room: the IM splits the reply into chunks.
+    TlvNoSpace,
+    /// A failure to report to the peer as this status. Never `Success`.
+    Status(IMStatusCode),
+    // Codes of `DmError`'s own, if it ever needs any, go here
+}
+```
 
-Errors from other crates also reach these handlers: errors from storage
-(`KvBlobStore`), the fabrics, the fail-safe, PASE, crypto, cert and the network
-controller. These errors also end up as a status in the reply. There are two
-ways to choose that status:
+The code is one byte, and each `Tlv` variant has the same byte as its
+`TlvErrorCode`, so `From<TlvError> for DmError` compiles to nothing. Both depend
+on the order of the variants; see "Code values". A test checks both. The `Tlv`
+prefix keeps the TLV codes apart from codes that `DmError` may get of its own.
 
-- A `From` impl converts the other crate's error into a `DmError` with a
-  suitable status, and logs the other crate's error, so that its details are not
-  lost. This is possible only for some crates; see "Where this ends up" below.
-- Where the spec asks for a particular status, the handler chooses it itself.
+Every TLV code is kept, rather than collapsed into one `Tlv` code, because a
+collapse is a compare at every `?` where a handler passes on a TLV error, and
+there are many. Collapsing the TLV codes in the bridge from `TlvErrorCode` to
+the legacy `ErrorCode` (which, like this conversion, costs nothing while each
+code keeps its value) made `bloat-check` bigger:
 
-A handler that needs to act on one of these errors does so before converting
-it, while it still has the other crate's error. For example, `noc.rs` turns a
-label conflict error from the fabrics into the `NocLabelConflict` status.
+| Collapse into | thumbv7em `.text` | x86_64 `.text` |
+|---|---|---|
+| Two groups: `NoSpace`, and the rest | +2,060 bytes (+0.7%) | +2,544 bytes (+0.3%) |
+| Three groups: `NoSpace`, `InvalidValue` with `CapacityExceeded`, and the rest | +8,848 bytes (+3.1%) | +11,696 bytes (+1.5%) |
 
-These conversions happen in only a few places and not on the hot path, so unlike
-the conversion from `TlvError`, it is fine if they cost a few bytes.
+Keeping the codes also lets the IM log the exact TLV code where it turns the
+error into a status, and keeps `TlvCapacityExceeded` apart from
+`Status(ConstraintError)`. With the legacy codes these two have the same value,
+and `ConstraintError` is what a handler returns at the end of a list, so a TLV
+error while a list item is read ends the list early. The IM fixes this when it
+acts on `DmError` itself (see "Left for later").
 
-### Where this ends up
+The module is `src/dm_error.rs`: the name `error` is taken at the root of
+`dm-core` by the re-export of the legacy `rs_matter_utils::error`, which the
+macros that `dm-core` exports use. `DmError`, `DmErrorCode` and `IMStatusCode`
+are re-exported at the root. `IMStatusCode` is there for those macros, which
+are expanded in other crates, and for any code that creates a
+`DmErrorCode::Status`.
 
-A read of an attribute goes through three pieces of code, in three crates. For
-the `OnTime` attribute of the On/Off cluster:
+### What returns what
+
+- `DmError`: `read`, `write` and `invoke` of `Handler` and `AsyncHandler`, and
+  the helpers that fail with a status: `AttrDetails::check_dataver` and
+  `AttrDetails::cluster`, `Cluster::read` (the global attributes),
+  `ArrayAttributeWrite::new`, and the `TryFrom` impls that turn an id into an
+  attribute, command or event id (from `attribute_enum!`, `command_enum!` and
+  `event_enum!`, and their copies that `codegen` generates for each cluster).
+- `TlvError`: the helpers that only write or read TLV: `Reply`, `ReadReply` and
+  `InvokeReply`, and `ArrayAttributeRead::new`.
+- The legacy `Error`: what is left for later steps (see "Left for later").
+
+Each failure that had a legacy code became the status that the code was
+reported as, so no status sent to a peer changed: e.g. `AttributeNotFound`
+became `Status(UnsupportedAttribute)`, `ClusterNotFound`
+`Status(UnsupportedCluster)`, `EndpointNotFound` `Status(UnsupportedEndpoint)`.
+
+### How the error of a handler gets to the IM
+
+A read of an attribute goes through code in three crates. For the `OnTime`
+attribute of the On/Off cluster:
 
 1. The IM calls `Handler::read`, a trait of `dm-core`
    (`rs-matter-dm-core/src/handler.rs`).
@@ -1281,11 +1329,10 @@ the `OnTime` attribute of the On/Off cluster:
    `clusters_generated/on_off.rs` under the build's `OUT_DIR`). It finds the
    attribute and calls the method for it, `on_time`, of a trait that `codegen`
    also generates for each cluster, `ClusterHandler`.
-3. `rs-matter-dm` implements `ClusterHandler` for each cluster: here
-   `OnOffHandler::on_time`, in `rs-matter-dm/src/clusters/app/on_off.rs`.
+3. `rs-matter-dm` implements `ClusterHandler`: here `OnOffHandler::on_time`, in
+   `rs-matter-dm/src/clusters/app/on_off.rs`.
 
-The error goes back the other way: `on_time` returns it, and `read` passes it on
-with `?`. At the end of the `dm-core` step it looks like this:
+The error goes back the other way:
 
 ```rust
 // rs-matter-dm-core
@@ -1313,34 +1360,40 @@ impl<T: ClusterHandler> Handler for HandlerAdaptor<T> {
 }
 ```
 
-The order of the steps cannot avoid the bridge here. It makes sure that when a
-crate is converted, the crates it calls into are converted already. But
-`dm-core` does not call into `rs-matter-dm`: it defines `Handler`, and
-`rs-matter-dm` fills it in, as `rs-matter-dm` depends on `dm-core` and not the
-other way round. So the errors that `rs-matter-dm` creates pass through the
-signature of `dm-core`'s trait while `rs-matter-dm` still uses the legacy
-`Error`.
+The order of the steps cannot avoid the bridge on `attr_read_result?`. It makes
+sure that the crates a crate calls into are converted first. But `dm-core` does
+not call into `rs-matter-dm`: it defines `Handler`, and `rs-matter-dm`, which
+depends on `dm-core`, fills it in. So the errors that `rs-matter-dm` creates
+pass through `dm-core`'s signature while `rs-matter-dm` still uses the legacy
+`Error`. In the `dm` step, `ClusterHandler` and the handlers in `rs-matter-dm`
+return `DmError`, and the bridge goes.
 
-In the `dm` step, `ClusterHandler` (the trait that `codegen` generates for each
-cluster) returns `DmError` too, and so do the handlers in `rs-matter-dm`. Then
-`attr_read_result?` converts nothing, and the bridge `From<Error> for DmError`
-goes.
+An error type associated with `Handler`, like the one of `ImClient`, would only
+help during this transition: at the end every handler returns `DmError`, and
+the IM acts on `DmError`. `ImClient` keeps its associated type because its
+implementations fail for reasons that `im-core` cannot express; a handler does
+not.
 
-**`DmError` holds TLV codes and statuses only. That is enough as long as every
-error of a handler ends as one of two things:** a reply split into chunks
-(`TlvNoSpace`), or a status sent to the peer. Today that is true:
-`rs-matter-im/src/invoker.rs` chunks on `NoSpace` and turns every other error of
-a handler into a status. No error of a handler ends the interaction or goes
-anywhere else. The CHIP SDK works the same way: an attribute or a command
-handler ends with a status, and an error that is not a status becomes
-`FAILURE`. If a handler ever needs to report something else, it becomes a code
-of `DmError`'s own, after `Status` (see "Code values").
+### Errors of other crates
 
-So in the `dm` step, every error that a handler in `rs-matter-dm` gets from
-another crate is turned into a `DmError` with a chosen status, at the `?` where
-the handler gets it. Rust allows `impl From<X> for DmError` only in `dm-core`
-or in the crate that defines `X`, so where that `From` can live depends on the
-crate:
+`DmError` is enough as long as every error of a handler ends as a reply split
+into chunks or a status sent to the peer. That is how the IM treats them: no
+error of a handler ends the interaction or goes anywhere else. The CHIP SDK
+works the same way: an attribute or a command handler ends with a status, and
+an error that is not a status becomes `FAILURE`. If a handler ever needs to
+report something else, it becomes a code of `DmError`'s own, after `Status`.
+
+So the errors that a handler gets from other crates (storage, the fabrics,
+PASE, crypto, cert, the network controller) become a `DmError` with a status,
+at the `?` where the handler gets them, either through a `From` impl that picks
+the status and logs the original error, or in the handler where the spec asks
+for a particular status. A handler that acts on such an error does so before
+converting it, e.g. `noc.rs` turns a label conflict from the fabrics into the
+`NocLabelConflict` status. These conversions are few and off the hot path, so
+unlike the one from `TlvError` they may cost a few bytes.
+
+Rust allows `impl From<X> for DmError` only in `dm-core` or in the crate that
+defines `X`:
 
 | Error of | Depends on `dm-core`? | Where `From<..> for DmError` lives |
 |---|---|---|
@@ -1349,421 +1402,127 @@ crate:
 | `cert`, `bdx` | no, and `dm-core` does not depend on them | nowhere: the handler converts with `.map_err(..)` |
 
 For `cert` that fits anyway: a device answers a bad certificate with a status
-that depends on the command (`INVALID_COMMAND` for AddTrustedRootCertificate,
-the `InvalidNOC` NOCResponse for AddNOC; see the `cert` record), so the handler
-picks it.
+that depends on the command (see the `cert` record), so the handler picks it.
 
-### `DmError`
+### Which status, for the IM
 
-```rust
-pub enum DmErrorCode {
-    // The TLV codes. They must come first, and in the same order as in
-    // `TlvErrorCode`. The compiler then gives each one the same value as in
-    // `TlvErrorCode`, so converting a `TlvError` into a `DmError` costs
-    // nothing. See "Code values" in docs/error-refactor-issue-192.md.
-    TlvMalformed,
-    TlvTypeMismatch,
-    TlvNotFound,
-    TlvInvalidValue,
-    TlvCapacityExceeded,
-    TlvUnexpectedNull,
-    /// The TLV writer ran out of room. The IM splits the reply into chunks;
-    /// this is not reported to the peer.
-    TlvNoSpace,
-    /// A failure to report to the peer as this status. Never `Success`.
-    Status(IMStatusCode),
-    // Codes of `DmError`'s own, if it ever needs any, go here
-}
-```
+When the IM acts on `DmError` (the `im` step), it picks the status of a TLV
+error by where it happened, as "Where errors are handled" asks, and by its
+code. The rules come from the Matter specification (1.6.1, Interaction Model
+chapter):
 
-`TlvErrorCode` gets a matching comment: its order is copied by `DmErrorCode`, so
-a new code goes at the end of both.
+- "Invoke Execution": "If a mandatory data field is missing, or incoming data
+  cannot be mapped to the expected data type for a field", the status SHALL be
+  `INVALID_COMMAND`. "If a data field violates expected constraints", it SHOULD
+  be `CONSTRAINT_ERROR`.
+- "Write Path Data Process": a value that is "not within the constraints" SHALL
+  get `CONSTRAINT_ERROR`.
 
-A test checks that `DmErrorCode` is one byte and that each `Tlv` variant has the
-same byte as its `TlvErrorCode`. "Code values" explains why both hold.
+An enum value that the enumeration does not define is a constraint violation,
+not a value of the wrong type: the specification calls an undefined value of an
+enumeration reserved (Introduction chapter), the enumeration constraint `all`
+allows only the defined values (Data Model chapter, "Enumeration Data Type
+Constraints"), and the status table describes `CONSTRAINT_ERROR` as "out of
+range error or set to a reserved value". The same holds for undefined bits of a
+bitmap.
 
-#### Why keep every TLV code
+| Path | TLV code | Status today | Status |
+|---|---|---|---|
+| `invoke` | `TlvMalformed`, `TlvTypeMismatch` | `FAILURE` | `INVALID_COMMAND`: cannot be mapped to the data type |
+| `invoke` | `TlvNotFound` | `NOT_FOUND` | `INVALID_COMMAND`: a mandatory field is missing |
+| `invoke` | `TlvUnexpectedNull` | `CONSTRAINT_ERROR` | `INVALID_COMMAND`: null cannot be mapped to a type that is not nullable |
+| `invoke` | `TlvInvalidValue` | `FAILURE` | `CONSTRAINT_ERROR`: e.g. an undefined enum value or bitmap bit |
+| `invoke` | `TlvCapacityExceeded` | `CONSTRAINT_ERROR` | `CONSTRAINT_ERROR`: a string or list longer than its bound |
+| `write` | any but `TlvNoSpace` | by code, as above | `CONSTRAINT_ERROR` |
+| `read` | any but `TlvNoSpace` | by code, as above | `FAILURE`: a read decodes only stored data, and the TLV writer raises only `NoSpace` |
 
-We could collapse all TLV codes except `NoSpace` into one `Tlv` code, as an
-earlier proposal did. But then the conversion has to check each code, at every
-`?` where a handler passes on a TLV error. Two tests measured what that costs.
+For `write`, `TestCluster.yaml` expects `CONSTRAINT_ERROR` for each invalid
+value it writes: an integer out of range, the null value of a nullable type, an
+enum or bitmap value that is not defined, a string that is too long.
 
-The first test used the real code in `bloat-check`. Today, the bridge from
-`TlvErrorCode` to the legacy `ErrorCode` costs nothing, because each TLV code has
-the same value on both sides. For the test, the bridge was changed to collapse
-the TLV codes, and `bloat-check` was built again, with `opt-level = "z"`:
+`TlvCapacityExceeded` is a constraint violation only when the capacity of the
+container that a field is decoded into is the bound that the specification
+sets for the field. If a handler stores less than the specification allows, a
+longer value is valid, and the handler should check it and answer with the
+status it means, e.g. `RESOURCE_EXHAUSTED`.
 
-| Change to the bridge | x86_64 | thumbv7em (nRF52) |
+The CHIP SDK does not follow one rule for undefined enum values. Its generated
+command dispatcher (`IMClusterCommandHandler.cpp`) answers every failure to
+decode a command with `InvalidCommand`, but an undefined enum value is not a
+decode failure there: it decodes as `kUnknownEnumValue`, and each cluster's
+handler picks the status. 21 of its checks answer `InvalidCommand` (16 of them
+in Color Control, whose specification uses `INVALID_COMMAND` for other cases,
+such as a rate of zero), and 24 answer `ConstraintError`, mostly in the newer
+clusters. A cluster specification can also ask for another status for a field,
+e.g. Operational Credentials answers an invalid `CertificateType` with
+`INVALID_COMMAND`. Such a handler converts the `TlvError` of the field itself.
+
+One step of `TestCluster.yaml`, "Send a command with a vendor_id and invalid
+enum", expects `FAILURE`. In CHIP that comes from encoding the response with
+`kUnknownEnumValue` in it, not from these rules, so `handle_test_enums_request`
+in `unit_testing.rs` has to give it.
+
+### The bridges
+
+- The legacy `ErrorCode` starts at `InvalidData = 2`, so that the TLV codes,
+  which have the values of their legacy codes, do not take the values of
+  `Success` and `Failure` (see "Code values").
+- `From<Error> for DmError`, for the handlers in `rs-matter-dm` until the `dm`
+  step: the legacy `NoSpace` gives `TlvNoSpace`, so that the IM still splits the
+  reply into chunks, and every other legacy code the status it is reported as
+  (`From<ErrorCode> for IMStatusCode`). It uses `Error::convert`, which
+  `rs-matter-utils` got for this: like `Error2::convert`, it keeps the legacy
+  error as the source with `alloc` and `backtrace`, and its places with
+  `error-location`.
+- `From<DmError> for Error`, which `error_type!` makes from
+  `From<DmErrorCode> for ErrorCode`, for the code that still uses the legacy
+  `Error`. The IM uses it in its three calls of the handler
+  (`rs-matter-im/src/invoker.rs`), so that nothing else in the IM changes.
+
+Against `main` (90e078a2), `bloat-check` with this step is 464 bytes bigger in
+`.text` on thumbv7em (and 60 bytes in `.rodata`), and 416 bytes smaller on
+x86_64 (and 384 bigger in `.rodata`). Most of this is the compiler inlining
+differently: several handler functions grew or shrank by 5 to 10 KB each. The
+code that the bridges add is small, and goes with them:
+
+| New code (thumbv7em) | Bytes | Goes in |
 |---|---|---|
-| None (today) | 756,967 bytes | 286,948 bytes |
-| Two groups: `NoSpace`, and the rest | +2,544 (+0.3%) | +2,060 (+0.7%) |
-| Three groups: `NoSpace`, `InvalidValue` with `CapacityExceeded`, and the rest | +11,696 (+1.5%) | +8,848 (+3.1%) |
-
-These numbers are the `.text` size. The test changes every conversion from a
-TLV error into the legacy `Error`, not only the conversions in handlers, so the
-cost for `DmError` alone would be lower.
-
-The second test used small generated code: 200 functions shaped like a command
-handler (three reads, two writes and an end), so 1,200 `?`. Each function
-returns a different shape of `DmErrorCode`:
-
-| Shape of `DmErrorCode` | Extra bytes per `?`, x86_64 | Extra bytes per `?`, thumbv7em |
-|---|---|---|
-| None: the handler returns `TlvError` | 0 | 0 |
-| `{ NoSpace, Tlv, Status(IMStatusCode) }` | 6.2 | 7.7 |
-| `{ Tlv(TlvErrorCode), Status(IMStatusCode) }` (two bytes) | 2.8 | 3.0 |
-| The shape above | 0 | 0 |
-
-Only one result of this test is reliable: the shape above costs exactly the same
-as no conversion, on both targets. The other numbers depend on how the compiler
-lays out the code, not only on the conversion:
-
-- On thumbv7em, the compiler moves repeated instruction sequences into shared
-  functions (the "machine outliner"). The 200 generated functions are almost the
-  same, so this saves far more than it would in real code, and a small change in
-  the code changes the result by kilobytes. The thumbv7em column above is
-  therefore measured with the outliner turned off
-  (`-C llvm-args=-enable-machine-outliner=never`). With it on, the collapsed
-  shape costs 3.1 bytes per `?` and the two-byte shape is slightly smaller than
-  no conversion.
-- Adding a `debug!` to the `From` stops the compiler from inlining it. The
-  compiler then sends all six `?` of a function to one shared call of the `From`,
-  which made the result smaller than no conversion at all.
-
-So the first test, on the real code, is the one to use for the cost.
-
-Keeping every code also means the IM can log the exact TLV code when it turns
-the error into a status (see "Where to log"). The `From` does not need to log.
-
-It also fixes a bug. Today `TlvErrorCode::CapacityExceeded` has the same value
-as the legacy `ConstraintError`, which a handler returns to say "end of the
-list". So a TLV error while reading a list item ends the list early. In
-`DmErrorCode`, `TlvCapacityExceeded` and `Status(ConstraintError)` are different
-values.
-
-### Which status
-
-This is the target for the IM. It is made in the `im` step (14), not in this
-one (see "Left for later").
-
-The IM picks the status of a TLV error by where it happened, as "Where errors
-are handled" asks:
-
-| Path | TLV code | Status |
-|---|---|---|
-| `write` | any but `TlvNoSpace` | `CONSTRAINT_ERROR` |
-| `invoke` | any but `TlvNoSpace` | `INVALID_COMMAND` |
-| `read` | any but `TlvNoSpace` | `FAILURE` |
-
-- `write`: `TestCluster.yaml` expects `CONSTRAINT_ERROR` for each value it
-  writes that is invalid: an integer out of range, the null value of a nullable
-  type, an enum or bitmap value that is not defined, a string that is too long.
-- `invoke`: the dispatcher that CHIP generates (`IMClusterCommandHandler.cpp`)
-  answers any failure to decode a command with `InvalidCommand`.
-- `read`: a read decodes only stored data, and the TLV writer raises only
-  `NoSpace`.
-
-Today a TLV error becomes a status by its code instead: `CapacityExceeded` and
-`UnexpectedNull` give `CONSTRAINT_ERROR`, `NotFound` gives `NOT_FOUND`, the rest
-`FAILURE`. What changes:
-
-- A command field that is missing gives `INVALID_COMMAND` rather than
-  `NOT_FOUND`, as in CHIP.
-- An enum value that is not defined, in a command field, gives
-  `INVALID_COMMAND` rather than `FAILURE`. CHIP decodes such a value as
-  `kUnknownEnumValue` and leaves it to the handler: 21 of its handlers answer
-  `InvalidCommand`, 24 `ConstraintError`. A handler here that wants
-  `CONSTRAINT_ERROR` converts the `TlvError` of the field itself. One step of
-  `TestCluster.yaml`, "Send a command with a vendor_id and invalid enum",
-  expects `FAILURE`, which in CHIP comes from encoding the response with
-  `kUnknownEnumValue` in it. `handle_test_enums_request` in `unit_testing.rs`
-  has to give it.
-
-As the TLV codes reach the IM, the table can later be refined in one place, e.g.
-`TlvInvalidValue` on `invoke` to `CONSTRAINT_ERROR`, at no cost at the `?`.
-
-### Bridges
-
-- The legacy `ErrorCode` starts at `InvalidData = 2`, so that the TLV codes move
-  to their values in "Code values" and the bridge from `TlvErrorCode` stays
-  free.
-- `From<Error> for DmError`, for the handlers in `rs-matter-dm` until its step:
-  the legacy `NoSpace` gives `TlvNoSpace`, the rest a status through
-  `From<ErrorCode> for IMStatusCode`. The legacy `ConstraintError` is still also
-  `CapacityExceeded`, so the end-of-list bug stays in those handlers until then.
-  This is the kind of shim "Why this order" avoids, but it cannot be avoided
-  here: the handler trait is defined below the crates that implement it.
-
-### What this step changes, and what it leaves
-
-This step changes the traits and types that `dm-core` owns, and the `codegen`
-templates that emit code against them. Other crates change only as far as they
-must to compile. It does not change the cluster handlers in `rs-matter-dm`
-(step 16), nor the struct builders (step 7b):
-
-- The `Handler` trait in `dm-core` returns `DmError` from `read`, `write` and
-  `invoke`.
-- The traits that `codegen` generates for each cluster (e.g. `ClusterHandler`
-  for On/Off), which the handlers in `rs-matter-dm` implement, keep returning
-  the legacy `Error`. The generated `HandlerAdaptor`, which turns such a handler
-  into a `Handler`, converts the legacy `Error` into a `DmError` with the bridge
-  above. Changing the generated traits now would mean changing every cluster
-  handler in `rs-matter-dm` (624 mentions of `ErrorCode`) in this step.
-- The IM converts the `DmError` of a handler back into the legacy `Error`, so
-  that nothing else in the IM changes. The IM starts to act on `DmError` in the
-  `im` step (14).
+| The IM turns the `DmError` of a handler back into the legacy `Error` | 192 | the `im` step (14) |
+| `From<Error> for DmError` | 24, plus a call in each attribute and command arm of the generated `read`, `write` and `invoke` | the `dm` step (16) |
 
 ### Left for later
 
-- The struct builders that `codegen` generates return the legacy `Error`, and
-  so do the build closures of `ImClient`. Step 7b, right after this one.
+- The struct builders that `codegen` generates, and the build closures of
+  `ImClient`, return the legacy `Error`: step 7b.
 - The IM acts on `DmError` in the `im` step (14). It splits a reply into chunks
-  on `TlvNoSpace`, takes only `Status(ConstraintError)` as the end of a list
-  (which fixes the bug described in "`DmError`"), and picks the status of a TLV
-  error by where it happened, as in "Which status". After the change to the
-  statuses, run the `TestCluster` YAML tests (with `cargo xtask itest`).
+  on `TlvNoSpace`, takes only `Status(ConstraintError)` as the end of a list,
+  and picks the status of a TLV error as in "Which status, for the IM". After
+  that, run the `TestCluster` YAML tests. The TODO in `invoker.rs` marks the
+  place.
 - `EventEmitter::emit_event` (`handler.rs`) and the generated `emit_for` and
   `emit` (`codegen/src/idl/event.rs`) still use the legacy `Error`. Their only
   failures are TLV failures, as `EventWriter` in `rs-matter-im` handles an event
-  that is too large out of band, so they should use `TlvError`. But the emitter
-  is implemented in `rs-matter-im` (`context.rs`, `report.rs`) and called in 14
-  files with about 35 calls, so it goes with the `im` step (14).
+  that is too large out of band, so they should use `TlvError`. The emitter is
+  implemented in `rs-matter-im` and called in 14 files, so it goes with the
+  `im` step (14).
 - `Handler::run`, `Handler::lifecycle` and `HandlerContext::broadcast_lifecycle`
-  still return the legacy `Error`. Their errors come out only at the stack, so
-  their type is decided at the `stack` step, where `StackError` is built: a type
-  of their own, or an error type associated with `Handler`. An associated type
-  is harder than it looks, because a chain of handlers combines handlers that
-  would each have their own error type.
+  still return the legacy `Error`. Their errors are not answers to a request:
+  the error of `run` stops the stack, and the error of `lifecycle` goes to
+  whoever broadcast the operation. Their type is decided at the `stack` step,
+  where `StackError` is built.
 - `KvBlobStore` and `Persist` (`persist.rs`) still use the legacy `Error`. Their
-  errors come from storage, not from a request, so they are not `DmError`.
-  `KvBlobStore` is implemented outside `dm-core` (in `rs-matter-node`,
-  `rs-matter-im`, `rs-matter-dm` and the tests), so it needs an error type that
-  those implementations can fill in, like the associated `Error` of `ImClient`.
-  This is a design of its own and is left for a separate step.
+  errors come from storage, not from a request. `KvBlobStore` is implemented
+  outside `dm-core` (in `rs-matter-node`, `rs-matter-im`, `rs-matter-dm` and the
+  tests), so it needs an error type that those implementations can fill in,
+  like the associated `Error` of `ImClient`: a separate step.
 - `GroupMembership::is_member` (`groups.rs`) still returns the legacy `Error`.
-  It is implemented by `rs-matter-node`, from its group table, so its error
-  comes from there. Decide its type at the `node` step.
-- The generated per-cluster traits move to `DmError` in the `dm` step. The
-  bridge `From<Error> for DmError` goes then. At that point,
-  `handle_test_enums_request` in `unit_testing.rs` has to return `FAILURE`
-  for an enum value that is not defined, which `TestCluster.yaml` expects (see
-  "Which status"). Until then it gets `FAILURE` through the bridge, as today.
-
-### Plan
-
-Each commit builds and passes the checks in "Working on a step" on its own.
-"No change in behaviour" means that every status sent to a peer stays the same.
-
-Before each of commits 3 to 5, make the change in `dm-core` and count what breaks
-in other crates, per crate and file. If more than a few places break outside
-`dm-core` and the `codegen` templates, stop and decide before fixing them: the
-fix may belong in a step of its own.
-
-The first version of this plan had seven more commits. The struct builders and
-the `ImClient` closures (old commits 3 to 6) moved to step 7b. The IM acting on
-`DmError` and the event emitter (old commits 10 to 12) moved to the `im` step.
-
-**Part 1: groundwork**
-
-1. **Move the TLV codes to `0x02`-`0x08`.** In `rs-matter-utils`, give the first
-   legacy code an explicit value, `InvalidData = 2`. In `rs-matter-tlv`, declare
-   `UnexpectedNull` before `NoSpace`, so that the order of the declaration is the
-   order of the values. Add a test in `rs-matter-tlv` that checks the value of
-   each code against the table in "Code values".
-
-   This moves every legacy code up by 2, not only the ones that TLV codes map
-   to, because the legacy codes have no explicit values: each one is the value
-   of the previous one plus 1. Nothing depends on the numbers. The only code
-   that uses them is the codes of `tlv`, `crypto`, `cert` and `pairing`, which
-   are defined as `ErrorCode::X as u8`, so they move too and their bridges stay
-   free. No legacy code is cast to a number, stored or sent to a peer, and the
-   enum stays one byte (85 codes, so the last is 86). No change in behaviour.
-
-   **Done.** One thing differed from the plan: the flash size changed, by a
-   little. `bloat-check` got 300 bytes smaller on thumbv7em and 512 bytes
-   bigger on x86_64 (`.text`; `.rodata` is the same). The cause is how Rust
-   stores `Ok` in a `Result<_, Error>`: it uses a byte value that no error code
-   has. Before, that was 255, the value after the last code. Now the codes
-   start at 2, and Rust uses 1. The same happens for `Result<_, TlvError>`. So
-   every function that builds or checks such a `Result` compares with a
-   different number, and the compiler picks slightly different instructions:
-   110 functions changed on x86_64 and about 600 on thumbv7em, most by a few
-   bytes, in both directions.
-
-   The comparison is with a build from the same day: the x86_64 baseline had
-   moved from the one measured earlier (756,967 to 757,351 bytes) without any
-   change in the code, so earlier and later numbers should not be compared.
-2. **Add `DmError` to `dm-core`, unused.** A new `src/error.rs` with
-   `DmErrorCode` as in "`DmError`" above, `From<TlvError> for DmError`, the two
-   bridges to and from the legacy `Error`, and the tests: the code is one byte,
-   and each `Tlv` variant has the same byte as its `TlvErrorCode`. Nothing uses
-   it yet, so this commit only shows the type and its tests.
-
-   **Done.** What differed from the plan:
-   - The module is `src/dm_error.rs`, not `src/error.rs`. The name `error` is
-     taken at the root of `dm-core` by the re-export of the legacy
-     `rs_matter_utils::error`, which the macros that `dm-core` exports use. A
-     TODO says to rename the module when the legacy `Error` is gone.
-     `DmError` and `DmErrorCode` are re-exported at the root.
-   - `rs-matter-utils` got a small addition: `Error::convert`, on the legacy
-     `Error`. The bridge from the legacy `Error` into `DmError` uses it to keep
-     the legacy error as the source with `alloc` and `backtrace`, as
-     `Error2::convert` does for the other conversions. It goes with the legacy
-     `Error`.
-   - `bloat-check` is exactly the same size as after commit 1, on both targets.
-
-**Part 2: the helpers in `dm-core`**
-
-These change the helpers that the generated `HandlerAdaptor` calls, before the
-`Handler` trait itself, so that commit 5 stays small.
-
-3. **The reply traits return `TlvError`.** `Reply`, `ReadReply` and
-   `InvokeReply` (`reply.rs`) only write TLV, so they return `TlvError`. Callers
-   that return the legacy `Error` still compile through the bridge, except where
-   a reply call is the last call of a function, which needs `Ok(..?)`. Without
-   this commit, every reply in the generated `HandlerAdaptor` would go through
-   the bridge from the legacy `Error` into `DmError` in commit 5, which is not
-   free.
-
-   **Done.** What broke, and how it was fixed:
-   - In `dm-core`: `Cluster::read` (`cluster.rs`), whose six arms end on a
-     reply call. The `match` is now a statement with `?` on each reply call,
-     followed by `Ok(())`. Not `Ok(match ..)`: the arms give `()`, and clippy
-     rejects passing `()` to a function (`unit_arg`).
-   - In `codegen`: three lines of the `HandlerAdaptor` template, where an arm
-     of an attribute read ends on `Reply::set` or `Reply::complete`. They are
-     wrapped in `Ok(..?)`. The value is `()`, so the wrap copies nothing. This
-     is 2,542 places in the generated code, and 89 in the snapshot of the
-     `UnitTesting` cluster, which was regenerated and compared token by token.
-   - In the tests: the hand-written handler in
-     `rs-matter/tests/common/e2e/im/echo_cluster.rs`, fixed like
-     `Cluster::read`.
-   - Nothing else: `rs-matter-dm`, the examples and the `tests` crate did not
-     need a change.
-
-   `bloat-check` got smaller: 292 bytes of `.text` on thumbv7em and 384 on
-   x86_64, compared with a build of the commit before, made the same day. Why
-   was not looked into.
-4. **Lookups and checks return `DmError`.** `AttrDetails::check_dataver` and
-   `AttrDetails::cluster` (`attribute.rs`), the reads of the global attributes in
-   `cluster.rs`, and the `TryFrom` impls that turn an id into an attribute,
-   command or event id (`attribute.rs`, `command.rs`, `event.rs` and their
-   copies in `codegen/src/idl/cluster.rs`). They fail only with a status (e.g.
-   `UnsupportedAttribute`, `DataVersionMismatch`) or a TLV error. Update the
-   snapshot.
-
-   **Done.** Each failure became the status that its legacy code was reported
-   as: e.g. `AttributeNotFound` became `Status(UnsupportedAttribute)` and
-   `ClusterNotFound` became `Status(UnsupportedCluster)`. No status sent to a
-   peer changed. What else was needed:
-   - `dm-core` re-exports `IMStatusCode` at its root, next to `DmError`. The
-     macros that `dm-core` exports (`attribute_enum!`, `command_enum!`,
-     `event_enum!`) are expanded in other crates, so they need a public path to
-     it. Code that creates a `DmErrorCode::Status` needs it too.
-   - What broke outside `dm-core` was two places: the template of the
-     `HandlerAdaptor`, and the hand-written handler in
-     `rs-matter/tests/common/e2e/im/echo_cluster.rs`. In both, the read of a
-     system attribute now returns `DmError`, while the function still returns
-     the legacy `Error`. Both are wrapped in `Ok(..?)` with a TODO, and commit 5
-     removes the wraps. The snapshot of the `UnitTesting` cluster was
-     regenerated and compared token by token.
-   - Before `ArrayAttributeRead::new` and `ArrayAttributeWrite::new` were added
-     (see below), `bloat-check` got bigger: 932 bytes of `.text` on thumbv7em, and 272 bytes
-     of `.text` and 184 of `.rodata` on x86_64. This is the bridge from
-     `DmError` back into the legacy `Error`, `From<DmError> for Error`, a new
-     function of 190 bytes on thumbv7em. The generated `HandlerAdaptor` calls it
-     where its `?` meets the lookups (`AttributeId::try_from(..)?`,
-     `check_dataver(..)?`), because it still returns the legacy `Error`. The
-     calls also changed what the compiler inlines, which moved several
-     kilobytes between the handler functions. In commit 5 the adaptor returns
-     `DmError`, so these `?` should no longer convert anything. The IM still
-     calls the bridge in commit 5, in its three calls of the handler.
-   - `ArrayAttributeRead::new` and `ArrayAttributeWrite::new` (`attribute.rs`)
-     were missing from this plan, and were added to this commit. The first
-     fails only with TLV errors, so it returns `TlvError`. The second also
-     fails with `InvalidAction` for an index it does not support, so it returns
-     `DmError`. Their callers (the generated `HandlerAdaptor` and
-     `echo_cluster.rs`) needed no change. A check of every use of the legacy
-     `Error` left in `dm-core` found nothing else missing: the rest is commit 5
-     or "Left for later".
-
-**Part 3: the `Handler` trait**
-
-5. **`Handler::read`, `write` and `invoke` return `DmError`.** This changes:
-   - in `dm-core`: the `Handler`, `NonBlockingHandler` and `AsyncHandler`
-     traits, and their impls for `&T`, `&mut T`, `(M, H)`, `EmptyHandler` and
-     `ChainedHandler`;
-   - in `codegen`: the `HandlerAdaptor` template, which converts the legacy
-     `Error` of the per-cluster traits with the bridge. Update the snapshot;
-   - in `rs-matter-im`: the three functions in `invoker.rs` that call the
-     handler. They convert the `DmError` back into the legacy `Error` with
-     `.map_err(Into::into)`, so the rest of the IM does not change;
-   - the hand-written handlers: `examples/src/bin/onoff_light_switch.rs`,
-     `examples/src/bin/ota_requestor.rs`,
-     `rs-matter/tests/common/e2e/im/echo_cluster.rs` and
-     `rs-matter/tests/common/e2e/im/handler.rs`;
-   - the two `Ok(..?)` wraps that commit 4 added around the read of a system
-     attribute, in the `HandlerAdaptor` template and in `echo_cluster.rs`
-     (search for "commit 5 of the `dm-core` step").
-
-   No change in behaviour: an error goes from the legacy `Error` into `DmError`
-   and back with the same code. Measure `bloat-check` on thumbv7em: the bridge
-   from `Error` into `DmError` is not free, and the adaptor uses it in every
-   match arm. If it costs too much, the adaptor can call it through one
-   function that is not inlined.
-
-   **Done.** What changed, and what differed from the plan:
-   - In `dm-core`: the default `write` and `invoke` of `Handler` and
-     `AsyncHandler`, and `EmptyHandler`, created legacy codes. Each became the
-     status its legacy code was reported as: `AttributeNotFound` became
-     `Status(UnsupportedAttribute)`, `CommandNotFound` became
-     `Status(UnsupportedCommand)`, `EndpointNotFound` became
-     `Status(UnsupportedEndpoint)`.
-   - In the `HandlerAdaptor` template: `read`, `write` and `invoke` return
-     `DmError`. The `_` arms (an attribute or a command the cluster does not
-     have) and the write of a system attribute (`InvalidAction`) create the same
-     statuses. `lifecycle` and `run` keep the legacy `Error`. The test of the
-     template and the snapshot of the `UnitTesting` cluster were updated; the
-     token comparison showed only these changes.
-   - In `rs-matter-im` (`invoker.rs`): the three calls of the handler end with
-     `.map_err(Into::into)`, with a TODO to use the `DmError` itself in the `im`
-     step.
-   - In the echo test handler (`echo_cluster.rs`): its own `read`, `write` and
-     `invoke`, which its `Handler` impl forwards to, return `DmError` too, so
-     that the read of a system attribute needs no wrap. One legacy
-     `ConstraintError` there became `Status(ConstraintError)`. Its helper
-     `write_attr_list` keeps the legacy `Error`, which `?` converts with the
-     bridge.
-   - In the two examples (`onoff_light_switch.rs`, `ota_requestor.rs`): their
-     `read` returns `Status(UnsupportedAttribute)` as a `DmError`.
-   - The test `AsyncHandler` (`rs-matter/tests/common/e2e/im/handler.rs`) only
-     forwards, so only its signatures changed.
-   - Checked with `cargo clippy` and `cargo test` on the workspace.
-
-   **Flash, for the whole step against `main`.** `bloat-check`, with commits 1
-   to 5, against `main` (90e078a2), both built the same day from paths of the
-   same length:
-
-   | | `main` | after commit 5 | difference |
-   |---|---|---|---|
-   | thumbv7em `.text` | 286,012 | 286,476 | +464 |
-   | thumbv7em `.rodata` | 38,168 | 38,228 | +60 |
-   | x86_64 `.text` | 754,775 | 754,359 | −416 |
-   | x86_64 `.rodata` | 81,903 | 82,287 | +384 |
-
-   A comparison of the functions in the two thumbv7em builds shows that most of
-   the difference is the compiler inlining differently: several handler
-   functions grew or shrank by 5 to 10 KB each, and these changes cancel out to
-   within a few hundred bytes. The code that this step adds is small:
-
-   | New code (thumbv7em) | Bytes | Recovered when |
-   |---|---|---|
-   | The IM turns the `DmError` of a handler back into the legacy `Error` (`Result::map_err`, with `From<DmError> for Error` inlined into it), in `rs-matter-im/src/invoker.rs` | 192 | the `im` step (14), when the IM uses the `DmError` itself. `From<DmError> for Error` goes when nothing converts a `DmError` into the legacy `Error` any more. |
-   | `From<Error> for DmError`, for the results of the handlers in `rs-matter-dm` | 24, plus a call in each attribute and command arm of the generated `read`, `write` and `invoke` | the `dm` step (16), when the handlers in `rs-matter-dm` return `DmError` |
-   | The future and drop functions for `Result<(), DmError>` | 192, against 156 for those for the legacy `Error` that went | not a cost of the transition: they replace the ones for the legacy `Error` |
-
-   The table does not show the calls of the two bridges. They are spread over
-   the handler functions, and hidden in the inlining changes above.
+  It is implemented by `rs-matter-node`, from its group table: the `node` step.
+- The `ClusterHandler` traits that `codegen` generates for each cluster, and
+  the handlers in `rs-matter-dm` that implement them, move to `DmError` in the
+  `dm` step, and `From<Error> for DmError` goes. Then
+  `handle_test_enums_request` has to return `FAILURE` itself (see "Which
+  status, for the IM"); until then it gets it through the bridge.
+- The module `dm_error` becomes `error` when the legacy `Error` is gone.
 
 ## The struct builders and the `ImClient` closures (step 7b, planned)
 
