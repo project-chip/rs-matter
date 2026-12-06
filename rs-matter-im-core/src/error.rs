@@ -150,6 +150,7 @@ impl IMStatusCode {
             Self::DynamicConstraintError => Some(ErrorCode::DynamicConstraintError),
             Self::ResourceExhausted => Some(ErrorCode::ResourceExhausted),
             Self::NotFound => Some(ErrorCode::NotFound),
+            Self::AlreadyExists => Some(ErrorCode::AlreadyExists),
             Self::InvalidDataType => Some(ErrorCode::InvalidDataType),
             Self::DataVersionMismatch => Some(ErrorCode::DataVersionMismatch),
             Self::Busy => Some(ErrorCode::Busy),
@@ -216,16 +217,33 @@ mod tests {
 
     #[test]
     fn legacy_status_mapping() {
-        // The error-code mapping is its own inverse for the codes that have a dedicated error
+        // The error-code mapping is its own inverse for every status that
+        // `From<ErrorCode>` produces. The bridges of the converted crates
+        // rely on this: an error that goes from the legacy `Error` to a status
+        // and back must keep its status.
         for code in [
-            IMStatusCode::UnsupportedAccess,
+            IMStatusCode::Failure,
+            IMStatusCode::UnsupportedNode,
             IMStatusCode::UnsupportedEndpoint,
             IMStatusCode::UnsupportedCluster,
             IMStatusCode::UnsupportedAttribute,
             IMStatusCode::UnsupportedCommand,
-            IMStatusCode::ConstraintError,
+            IMStatusCode::UnsupportedEvent,
+            IMStatusCode::InvalidAction,
+            IMStatusCode::InvalidCommand,
+            IMStatusCode::InvalidDataType,
+            IMStatusCode::UnsupportedAccess,
             IMStatusCode::Busy,
+            IMStatusCode::DataVersionMismatch,
+            IMStatusCode::ResourceExhausted,
+            IMStatusCode::FailSafeRequired,
             IMStatusCode::NeedsTimedInteraction,
+            IMStatusCode::ConstraintError,
+            IMStatusCode::DynamicConstraintError,
+            IMStatusCode::NotFound,
+            IMStatusCode::AlreadyExists,
+            IMStatusCode::InvalidTransportType,
+            IMStatusCode::InvalidInState,
         ] {
             assert_eq!(IMStatusCode::from(code.to_error_code().unwrap()), code);
         }
