@@ -64,7 +64,8 @@ use rs_matter::dm::{
     Async, DataModel, Dataver, EmptyHandler, Endpoint, Handler, HandlerContext, MatchContext, Node,
     NonBlockingHandler, ReadContext, ReadReply,
 };
-use rs_matter::error::{Error, ErrorCode};
+use rs_matter::dm::{DmError, DmErrorCode, IMStatusCode};
+use rs_matter::error::Error;
 use rs_matter::persist::{DirKvBlobStore, KvBlobStoreAccess};
 use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::transport::exchange::Exchange;
@@ -280,8 +281,8 @@ impl<const N: usize> SwitchTask<'_, N> {
 }
 
 impl<const N: usize> Handler for SwitchTask<'_, N> {
-    fn read(&self, _ctx: impl ReadContext, _reply: impl ReadReply) -> Result<(), Error> {
-        Err(ErrorCode::AttributeNotFound.into())
+    fn read(&self, _ctx: impl ReadContext, _reply: impl ReadReply) -> Result<(), DmError> {
+        Err(DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into())
     }
 
     fn bump_dataver(&self, _ctx: impl MatchContext) {}

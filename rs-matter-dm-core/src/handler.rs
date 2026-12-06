@@ -20,7 +20,7 @@ use core::num::NonZeroU8;
 use core::pin::pin;
 
 use crate::crypto::Crypto;
-use crate::error::{Error, ErrorCode};
+use crate::error::Error;
 use crate::im::EventPriority;
 use crate::persist::KvBlobStoreAccess;
 use crate::tlv::{TLVElement, TLVTag, TLVWrite};
@@ -28,7 +28,10 @@ use crate::utils::epoch::UtcTime;
 use crate::utils::futures::{select, Coalesce};
 use crate::utils::storage::pooled::ByteBuffers;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
-use crate::{EventId, EventNumber, EventTLVWrite, ImStats, Metadata, EVENT_DATA_TAG};
+use crate::{
+    DmError, DmErrorCode, EventId, EventNumber, EventTLVWrite, IMStatusCode, ImStats, Metadata,
+    EVENT_DATA_TAG,
+};
 
 use super::{
     AttrDetails, AttrId, ClusterId, CmdDetails, EndptId, InvokeReply, ReadReply, TransactionId,
@@ -601,16 +604,16 @@ pub enum LifecycleOp {
 /// mark those with `NonBlockingHandler`.
 pub trait Handler: MaybeSendSync {
     /// Read from the requested attribute and encode the result using the provided reply type.
-    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), Error>;
+    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), DmError>;
 
     /// Write into the requested attribute using the provided data.
-    fn write(&self, _ctx: impl WriteContext) -> Result<(), Error> {
-        Err(ErrorCode::AttributeNotFound.into())
+    fn write(&self, _ctx: impl WriteContext) -> Result<(), DmError> {
+        Err(DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into())
     }
 
     /// Invoke the requested command with the provided data and encode the result using the provided reply type.
-    fn invoke(&self, _ctx: impl InvokeContext, _reply: impl InvokeReply) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    fn invoke(&self, _ctx: impl InvokeContext, _reply: impl InvokeReply) -> Result<(), DmError> {
+        Err(DmErrorCode::Status(IMStatusCode::UnsupportedCommand).into())
     }
 
     /// Bump the per-cluster `Dataver` for the cluster handler matching
@@ -643,15 +646,15 @@ impl<T> Handler for &T
 where
     T: Handler,
 {
-    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), Error> {
+    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), DmError> {
         (**self).read(ctx, reply)
     }
 
-    fn write(&self, ctx: impl WriteContext) -> Result<(), Error> {
+    fn write(&self, ctx: impl WriteContext) -> Result<(), DmError> {
         (**self).write(ctx)
     }
 
-    fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), Error> {
+    fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), DmError> {
         (**self).invoke(ctx, reply)
     }
 
@@ -672,15 +675,15 @@ impl<T> Handler for &mut T
 where
     T: Handler,
 {
-    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), Error> {
+    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), DmError> {
         (**self).read(ctx, reply)
     }
 
-    fn write(&self, ctx: impl WriteContext) -> Result<(), Error> {
+    fn write(&self, ctx: impl WriteContext) -> Result<(), DmError> {
         (**self).write(ctx)
     }
 
-    fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), Error> {
+    fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), DmError> {
         (**self).invoke(ctx, reply)
     }
 
@@ -710,15 +713,15 @@ where
     M: MaybeSendSync,
     H: Handler,
 {
-    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), Error> {
+    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), DmError> {
         self.1.read(ctx, reply)
     }
 
-    fn write(&self, ctx: impl WriteContext) -> Result<(), Error> {
+    fn write(&self, ctx: impl WriteContext) -> Result<(), DmError> {
         self.1.write(ctx)
     }
 
-    fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), Error> {
+    fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), DmError> {
         self.1.invoke(ctx, reply)
     }
 
@@ -815,7 +818,7 @@ impl EmptyHandler {
 }
 
 impl Handler for EmptyHandler {
-    fn read(&self, _ctx: impl ReadContext, _reply: impl ReadReply) -> Result<(), Error> {
+    fn read(&self, _ctx: impl ReadContext, _reply: impl ReadReply) -> Result<(), DmError> {
         // The empty handler sits at the end of every `ChainedHandler`
         // chain; reaching it means no matcher in the chain claimed
         // the requested `(endpoint, cluster)`. That can happen either
@@ -824,15 +827,15 @@ impl Handler for EmptyHandler {
         // (under the metadata lock) and dispatch (lock released). In
         // both cases the safest, most informative IM status is
         // `UnsupportedEndpoint`.
-        Err(ErrorCode::EndpointNotFound.into())
+        Err(DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into())
     }
 
-    fn write(&self, _ctx: impl WriteContext) -> Result<(), Error> {
-        Err(ErrorCode::EndpointNotFound.into())
+    fn write(&self, _ctx: impl WriteContext) -> Result<(), DmError> {
+        Err(DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into())
     }
 
-    fn invoke(&self, _ctx: impl InvokeContext, _reply: impl InvokeReply) -> Result<(), Error> {
-        Err(ErrorCode::EndpointNotFound.into())
+    fn invoke(&self, _ctx: impl InvokeContext, _reply: impl InvokeReply) -> Result<(), DmError> {
+        Err(DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into())
     }
 
     fn bump_dataver(&self, _ctx: impl MatchContext) {
@@ -912,7 +915,7 @@ where
     H: Handler,
     T: Handler,
 {
-    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), Error> {
+    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), DmError> {
         if self.matcher.matches(&ctx) {
             self.handler.read(ctx, reply)
         } else {
@@ -920,7 +923,7 @@ where
         }
     }
 
-    fn write(&self, ctx: impl WriteContext) -> Result<(), Error> {
+    fn write(&self, ctx: impl WriteContext) -> Result<(), DmError> {
         if self.matcher.matches(&ctx) {
             self.handler.write(ctx)
         } else {
@@ -928,7 +931,7 @@ where
         }
     }
 
-    fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), Error> {
+    fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), DmError> {
         if self.matcher.matches(&ctx) {
             self.handler.invoke(ctx, reply)
         } else {
@@ -1010,9 +1013,12 @@ mod asynch {
 
     use either::Either;
 
-    use crate::error::{Error, ErrorCode};
+    use crate::error::Error;
     use crate::utils::futures::{select, Coalesce};
-    use crate::{HandlerContext, InvokeReply, MatchContext, Matcher, ReadReply};
+    use crate::{
+        DmError, DmErrorCode, HandlerContext, IMStatusCode, InvokeReply, MatchContext, Matcher,
+        ReadReply,
+    };
 
     use crate::utils::sync::{MaybeSend, MaybeSendSync};
 
@@ -1036,7 +1042,7 @@ mod asynch {
             &self,
             ctx: impl ReadContext,
             reply: impl ReadReply,
-        ) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+        ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 
         /// Write into the requested attribute using the provided data.
         ///
@@ -1044,8 +1050,10 @@ mod asynch {
         fn write(
             &self,
             _ctx: impl WriteContext,
-        ) -> impl Future<Output = Result<(), Error>> + MaybeSend {
-            core::future::ready(Err(ErrorCode::AttributeNotFound.into()))
+        ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
+            core::future::ready(Err(
+                DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into()
+            ))
         }
 
         /// Invoke the requested command with the provided data and encode the result using the provided reply type.
@@ -1055,8 +1063,10 @@ mod asynch {
             &self,
             _ctx: impl InvokeContext,
             _reply: impl InvokeReply,
-        ) -> impl Future<Output = Result<(), Error>> + MaybeSend {
-            core::future::ready(Err(ErrorCode::CommandNotFound.into()))
+        ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
+            core::future::ready(Err(
+                DmErrorCode::Status(IMStatusCode::UnsupportedCommand).into()
+            ))
         }
 
         /// Bump the per-cluster `Dataver` for the cluster handler matching
@@ -1098,11 +1108,11 @@ mod asynch {
             &self,
             ctx: impl ReadContext,
             reply: impl ReadReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             (**self).read(ctx, reply)
         }
 
-        fn write(&self, ctx: impl WriteContext) -> impl Future<Output = Result<(), Error>> {
+        fn write(&self, ctx: impl WriteContext) -> impl Future<Output = Result<(), DmError>> {
             (**self).write(ctx)
         }
 
@@ -1110,7 +1120,7 @@ mod asynch {
             &self,
             ctx: impl InvokeContext,
             reply: impl InvokeReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             (**self).invoke(ctx, reply)
         }
 
@@ -1135,11 +1145,11 @@ mod asynch {
             &self,
             ctx: impl ReadContext,
             reply: impl ReadReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             (**self).read(ctx, reply)
         }
 
-        fn write(&self, ctx: impl WriteContext) -> impl Future<Output = Result<(), Error>> {
+        fn write(&self, ctx: impl WriteContext) -> impl Future<Output = Result<(), DmError>> {
             (**self).write(ctx)
         }
 
@@ -1147,7 +1157,7 @@ mod asynch {
             &self,
             ctx: impl InvokeContext,
             reply: impl InvokeReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             (**self).invoke(ctx, reply)
         }
 
@@ -1173,11 +1183,11 @@ mod asynch {
             &self,
             ctx: impl ReadContext,
             reply: impl ReadReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             self.1.read(ctx, reply)
         }
 
-        fn write(&self, ctx: impl WriteContext) -> impl Future<Output = Result<(), Error>> {
+        fn write(&self, ctx: impl WriteContext) -> impl Future<Output = Result<(), DmError>> {
             self.1.write(ctx)
         }
 
@@ -1185,7 +1195,7 @@ mod asynch {
             &self,
             ctx: impl InvokeContext,
             reply: impl InvokeReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             self.1.invoke(ctx, reply)
         }
 
@@ -1210,11 +1220,11 @@ mod asynch {
             &self,
             ctx: impl ReadContext,
             reply: impl ReadReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             ready(Handler::read(&self.0, ctx, reply))
         }
 
-        fn write(&self, ctx: impl WriteContext) -> impl Future<Output = Result<(), Error>> {
+        fn write(&self, ctx: impl WriteContext) -> impl Future<Output = Result<(), DmError>> {
             ready(Handler::write(&self.0, ctx))
         }
 
@@ -1222,7 +1232,7 @@ mod asynch {
             &self,
             ctx: impl InvokeContext,
             reply: impl InvokeReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             ready(Handler::invoke(&self.0, ctx, reply))
         }
 
@@ -1244,23 +1254,29 @@ mod asynch {
             &self,
             _ctx: impl ReadContext,
             _reply: impl ReadReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             // See the blocking-`Handler` impl for the rationale on
             // returning `EndpointNotFound` rather than
             // `AttributeNotFound` here.
-            core::future::ready(Err(ErrorCode::EndpointNotFound.into()))
+            core::future::ready(Err(
+                DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into()
+            ))
         }
 
-        fn write(&self, _ctx: impl WriteContext) -> impl Future<Output = Result<(), Error>> {
-            core::future::ready(Err(ErrorCode::EndpointNotFound.into()))
+        fn write(&self, _ctx: impl WriteContext) -> impl Future<Output = Result<(), DmError>> {
+            core::future::ready(Err(
+                DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into()
+            ))
         }
 
         fn invoke(
             &self,
             _ctx: impl InvokeContext,
             _reply: impl InvokeReply,
-        ) -> impl Future<Output = Result<(), Error>> {
-            core::future::ready(Err(ErrorCode::EndpointNotFound.into()))
+        ) -> impl Future<Output = Result<(), DmError>> {
+            core::future::ready(Err(
+                DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into()
+            ))
         }
 
         fn bump_dataver(&self, _ctx: impl MatchContext) {
@@ -1278,7 +1294,7 @@ mod asynch {
             &self,
             ctx: impl ReadContext,
             reply: impl ReadReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             if self.matcher.matches(&ctx) {
                 Either::Left(self.handler.read(ctx, reply))
             } else {
@@ -1286,7 +1302,7 @@ mod asynch {
             }
         }
 
-        fn write(&self, ctx: impl WriteContext) -> impl Future<Output = Result<(), Error>> {
+        fn write(&self, ctx: impl WriteContext) -> impl Future<Output = Result<(), DmError>> {
             if self.matcher.matches(&ctx) {
                 Either::Left(self.handler.write(ctx))
             } else {
@@ -1298,7 +1314,7 @@ mod asynch {
             &self,
             ctx: impl InvokeContext,
             reply: impl InvokeReply,
-        ) -> impl Future<Output = Result<(), Error>> {
+        ) -> impl Future<Output = Result<(), DmError>> {
             if self.matcher.matches(&ctx) {
                 Either::Left(self.handler.invoke(ctx, reply))
             } else {
@@ -1342,15 +1358,15 @@ mod asynch {
     where
         T: Handler,
     {
-        fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), Error> {
+        fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), DmError> {
             self.0.read(ctx, reply)
         }
 
-        fn write(&self, ctx: impl WriteContext) -> Result<(), Error> {
+        fn write(&self, ctx: impl WriteContext) -> Result<(), DmError> {
             self.0.write(ctx)
         }
 
-        fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), Error> {
+        fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), DmError> {
             self.0.invoke(ctx, reply)
         }
 
@@ -1375,8 +1391,7 @@ mod asynch {
 mod tests {
     use core::cell::Cell;
 
-    use crate::error::{Error, ErrorCode};
-    use crate::{Async, Cluster, Endpoint, Node};
+    use crate::{Async, Cluster, DmError, DmErrorCode, Endpoint, IMStatusCode, Node};
 
     use super::{
         DataModel, EmptyHandler, Handler, MatchContext, NonBlockingHandler, ReadContext, ReadReply,
@@ -1386,8 +1401,8 @@ mod tests {
     struct Counting(Cell<u32>);
 
     impl Handler for Counting {
-        fn read(&self, _ctx: impl ReadContext, _reply: impl ReadReply) -> Result<(), Error> {
-            Err(ErrorCode::AttributeNotFound.into())
+        fn read(&self, _ctx: impl ReadContext, _reply: impl ReadReply) -> Result<(), DmError> {
+            Err(DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into())
         }
 
         fn bump_dataver(&self, _ctx: impl MatchContext) {

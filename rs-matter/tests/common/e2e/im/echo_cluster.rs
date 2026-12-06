@@ -26,9 +26,9 @@ use rs_matter::utils::storage::Vec;
 use strum::{EnumDiscriminants, FromRepr};
 
 use rs_matter::dm::{
-    Access, ArrayAttributeWrite, Attribute, Cluster, Command, Dataver, Event, Handler,
-    InvokeContext, InvokeReply, MatchContext, NonBlockingHandler, Quality, ReadContext, ReadReply,
-    Reply, WriteContext,
+    Access, ArrayAttributeWrite, Attribute, Cluster, Command, Dataver, DmError, DmErrorCode, Event,
+    Handler, IMStatusCode, InvokeContext, InvokeReply, MatchContext, NonBlockingHandler, Quality,
+    ReadContext, ReadReply, Reply, WriteContext,
 };
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::tlv::{TLVArray, TLVElement, TLVTag, TLVWrite};
@@ -170,13 +170,12 @@ impl EchoHandler {
         }
     }
 
-    pub fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), Error> {
+    pub fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), DmError> {
         let attr = ctx.attr();
 
         if let Some(mut writer) = reply.with_dataver(self.data_ver.get())? {
             if attr.is_system() {
-                // TODO: `Ok(..?)` until `read` returns `DmError` (commit 5 of the `dm-core` step)
-                Ok(CLUSTER.read(attr, writer)?)
+                CLUSTER.read(attr, writer)
             } else {
                 match attr.attr_id.try_into()? {
                     Attributes::Att1 => writer.set(0x1234_u16)?,
@@ -200,7 +199,7 @@ impl EchoHandler {
                                 let data = tc
                                     .write_list
                                     .get(*index as usize)
-                                    .ok_or(ErrorCode::ConstraintError)?;
+                                    .ok_or(DmErrorCode::Status(IMStatusCode::ConstraintError))?;
                                 tw.u16(&TLVTag::Anonymous, *data)?;
                             } else {
                                 for data in &tc.write_list {
@@ -224,7 +223,7 @@ impl EchoHandler {
         }
     }
 
-    pub fn write(&self, ctx: impl WriteContext) -> Result<(), Error> {
+    pub fn write(&self, ctx: impl WriteContext) -> Result<(), DmError> {
         let attr = ctx.attr();
         let data = ctx.data();
 
@@ -243,7 +242,7 @@ impl EchoHandler {
         Ok(())
     }
 
-    pub fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), Error> {
+    pub fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), DmError> {
         let cmd = ctx.cmd();
         let data = ctx.data();
 
@@ -317,15 +316,15 @@ impl EchoHandler {
 }
 
 impl Handler for EchoHandler {
-    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), Error> {
+    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), DmError> {
         EchoHandler::read(self, ctx, reply)
     }
 
-    fn write(&self, ctx: impl WriteContext) -> Result<(), Error> {
+    fn write(&self, ctx: impl WriteContext) -> Result<(), DmError> {
         EchoHandler::write(self, ctx)
     }
 
-    fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), Error> {
+    fn invoke(&self, ctx: impl InvokeContext, reply: impl InvokeReply) -> Result<(), DmError> {
         EchoHandler::invoke(self, ctx, reply)
     }
 

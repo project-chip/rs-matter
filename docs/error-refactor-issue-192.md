@@ -1259,7 +1259,7 @@ ways to choose that status:
 
 - A `From` impl converts the other crate's error into a `DmError` with a
   suitable status, and logs the other crate's error, so that its details are not
-  lost.
+  lost. This is possible only for some crates; see "Where this ends up" below.
 - Where the spec asks for a particular status, the handler chooses it itself.
 
 A handler that needs to act on one of these errors does so before converting
@@ -1268,6 +1268,90 @@ label conflict error from the fabrics into the `NocLabelConflict` status.
 
 These conversions happen in only a few places and not on the hot path, so unlike
 the conversion from `TlvError`, it is fine if they cost a few bytes.
+
+### Where this ends up
+
+A read of an attribute goes through three pieces of code, in three crates. For
+the `OnTime` attribute of the On/Off cluster:
+
+1. The IM calls `Handler::read`, a trait of `dm-core`
+   (`rs-matter-dm-core/src/handler.rs`).
+2. `codegen` generates, for each cluster, an implementation of `Handler`: the
+   `read` of `HandlerAdaptor<T>` in `rs-matter-dm-clusters` (for On/Off, in
+   `clusters_generated/on_off.rs` under the build's `OUT_DIR`). It finds the
+   attribute and calls the method for it, `on_time`, of a trait that `codegen`
+   also generates for each cluster, `ClusterHandler`.
+3. `rs-matter-dm` implements `ClusterHandler` for each cluster: here
+   `OnOffHandler::on_time`, in `rs-matter-dm/src/clusters/app/on_off.rs`.
+
+The error goes back the other way: `on_time` returns it, and `read` passes it on
+with `?`. At the end of the `dm-core` step it looks like this:
+
+```rust
+// rs-matter-dm-core
+pub trait Handler {
+    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), DmError>;
+}
+
+// generated into rs-matter-dm-clusters
+pub trait ClusterHandler {
+    fn on_time(&self, ctx: impl ReadContext) -> Result<u16, Error>; // legacy until the `dm` step
+}
+
+impl<T: ClusterHandler> Handler for HandlerAdaptor<T> {
+    fn read(&self, ctx: impl ReadContext, reply: impl ReadReply) -> Result<(), DmError> {
+        match AttributeId::try_from(ctx.attr().attr_id)? { // DmError: no conversion
+            AttributeId::OnTime => {
+                let attr_read_result = self.0.on_time(&ctx);
+                // `attr_read_result?`: the legacy `Error` into `DmError`, the bridge
+                // the outer `?`: `TlvError` into `DmError`, free
+                Ok(Reply::set(writer, attr_read_result?)?)
+            }
+            // ...
+        }
+    }
+}
+```
+
+The order of the steps cannot avoid the bridge here. It makes sure that when a
+crate is converted, the crates it calls into are converted already. But
+`dm-core` does not call into `rs-matter-dm`: it defines `Handler`, and
+`rs-matter-dm` fills it in, as `rs-matter-dm` depends on `dm-core` and not the
+other way round. So the errors that `rs-matter-dm` creates pass through the
+signature of `dm-core`'s trait while `rs-matter-dm` still uses the legacy
+`Error`.
+
+In the `dm` step, `ClusterHandler` (the trait that `codegen` generates for each
+cluster) returns `DmError` too, and so do the handlers in `rs-matter-dm`. Then
+`attr_read_result?` converts nothing, and the bridge `From<Error> for DmError`
+goes.
+
+**`DmError` holds TLV codes and statuses only. That is enough as long as every
+error of a handler ends as one of two things:** a reply split into chunks
+(`TlvNoSpace`), or a status sent to the peer. Today that is true:
+`rs-matter-im/src/invoker.rs` chunks on `NoSpace` and turns every other error of
+a handler into a status. No error of a handler ends the interaction or goes
+anywhere else. The CHIP SDK works the same way: an attribute or a command
+handler ends with a status, and an error that is not a status becomes
+`FAILURE`. If a handler ever needs to report something else, it becomes a code
+of `DmError`'s own, after `Status` (see "Code values").
+
+So in the `dm` step, every error that a handler in `rs-matter-dm` gets from
+another crate is turned into a `DmError` with a chosen status, at the `?` where
+the handler gets it. Rust allows `impl From<X> for DmError` only in `dm-core`
+or in the crate that defines `X`, so where that `From` can live depends on the
+crate:
+
+| Error of | Depends on `dm-core`? | Where `From<..> for DmError` lives |
+|---|---|---|
+| `node-core`, `sc`, `transport`, `im`, `node` | yes | in that crate, written at its step |
+| `crypto` | no, but `dm-core` depends on `crypto` | in `dm-core` |
+| `cert`, `bdx` | no, and `dm-core` does not depend on them | nowhere: the handler converts with `.map_err(..)` |
+
+For `cert` that fits anyway: a device answers a bad certificate with a status
+that depends on the command (`INVALID_COMMAND` for AddTrustedRootCertificate,
+the `InvalidNOC` NOCResponse for AddNOC; see the `cert` record), so the handler
+picks it.
 
 ### `DmError`
 
@@ -1627,6 +1711,59 @@ These change the helpers that the generated `HandlerAdaptor` calls, before the
    from `Error` into `DmError` is not free, and the adaptor uses it in every
    match arm. If it costs too much, the adaptor can call it through one
    function that is not inlined.
+
+   **Done.** What changed, and what differed from the plan:
+   - In `dm-core`: the default `write` and `invoke` of `Handler` and
+     `AsyncHandler`, and `EmptyHandler`, created legacy codes. Each became the
+     status its legacy code was reported as: `AttributeNotFound` became
+     `Status(UnsupportedAttribute)`, `CommandNotFound` became
+     `Status(UnsupportedCommand)`, `EndpointNotFound` became
+     `Status(UnsupportedEndpoint)`.
+   - In the `HandlerAdaptor` template: `read`, `write` and `invoke` return
+     `DmError`. The `_` arms (an attribute or a command the cluster does not
+     have) and the write of a system attribute (`InvalidAction`) create the same
+     statuses. `lifecycle` and `run` keep the legacy `Error`. The test of the
+     template and the snapshot of the `UnitTesting` cluster were updated; the
+     token comparison showed only these changes.
+   - In `rs-matter-im` (`invoker.rs`): the three calls of the handler end with
+     `.map_err(Into::into)`, with a TODO to use the `DmError` itself in the `im`
+     step.
+   - In the echo test handler (`echo_cluster.rs`): its own `read`, `write` and
+     `invoke`, which its `Handler` impl forwards to, return `DmError` too, so
+     that the read of a system attribute needs no wrap. One legacy
+     `ConstraintError` there became `Status(ConstraintError)`. Its helper
+     `write_attr_list` keeps the legacy `Error`, which `?` converts with the
+     bridge.
+   - In the two examples (`onoff_light_switch.rs`, `ota_requestor.rs`): their
+     `read` returns `Status(UnsupportedAttribute)` as a `DmError`.
+   - The test `AsyncHandler` (`rs-matter/tests/common/e2e/im/handler.rs`) only
+     forwards, so only its signatures changed.
+   - Checked with `cargo clippy` and `cargo test` on the workspace.
+
+   **Flash, for the whole step against `main`.** `bloat-check`, with commits 1
+   to 5, against `main` (90e078a2), both built the same day from paths of the
+   same length:
+
+   | | `main` | after commit 5 | difference |
+   |---|---|---|---|
+   | thumbv7em `.text` | 286,012 | 286,476 | +464 |
+   | thumbv7em `.rodata` | 38,168 | 38,228 | +60 |
+   | x86_64 `.text` | 754,775 | 754,359 | −416 |
+   | x86_64 `.rodata` | 81,903 | 82,287 | +384 |
+
+   A comparison of the functions in the two thumbv7em builds shows that most of
+   the difference is the compiler inlining differently: several handler
+   functions grew or shrank by 5 to 10 KB each, and these changes cancel out to
+   within a few hundred bytes. The code that this step adds is small:
+
+   | New code (thumbv7em) | Bytes | Recovered when |
+   |---|---|---|
+   | The IM turns the `DmError` of a handler back into the legacy `Error` (`Result::map_err`, with `From<DmError> for Error` inlined into it), in `rs-matter-im/src/invoker.rs` | 192 | the `im` step (14), when the IM uses the `DmError` itself. `From<DmError> for Error` goes when nothing converts a `DmError` into the legacy `Error` any more. |
+   | `From<Error> for DmError`, for the results of the handlers in `rs-matter-dm` | 24, plus a call in each attribute and command arm of the generated `read`, `write` and `invoke` | the `dm` step (16), when the handlers in `rs-matter-dm` return `DmError` |
+   | The future and drop functions for `Result<(), DmError>` | 192, against 156 for those for the legacy `Error` that went | not a cost of the transition: they replace the ones for the legacy `Error` |
+
+   The table does not show the calls of the two bridges. They are spread over
+   the handler functions, and hidden in the inlining changes above.
 
 ## The struct builders and the `ImClient` closures (step 7b, planned)
 
