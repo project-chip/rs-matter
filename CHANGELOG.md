@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Fix: `WebRtcProvHandler` frees a session the camera ends with `OutboundWork::End`, rather than waiting for an `EndSession` (#699)
 * New: feature `error-location`. Each error records where it was created and where it was converted after that, up to 4 places (`max-error-locations-3`, `-2` and `-1` lower it), and `Debug` and `defmt` print them (#702)
   * New: `error_from!`, for the conversions between the errors of the crates. `error_type!` also generates the bridge from the code to the legacy `Error`
 * The IM logs a failed attribute or command path, and an invalid request, with `debug!` rather than `error!`, unless the node itself failed (`FAILURE` or `NoMemory`). The transport logs a dropped message, and the crypto backends and `rs-matter-cert` input they cannot use, with `debug!`. The CASE and PASE responders log a failed handshake with `warn!` rather than `error!`, and the commissioner logs a failed commissioning, with its step, with `warn!` (#702)

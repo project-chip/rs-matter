@@ -227,6 +227,9 @@ pub enum OutboundWork {
     /// `WebRTCTransportRequestor::End` — notify the peer that we are
     /// tearing down the session (e.g. camera power-down, media source
     /// lost).
+    ///
+    /// The handler removes the session before it notifies the peer, and
+    /// does not call [`WebRtcHooks::on_end_session`] for it.
     End {
         /// Target session.
         session_id: u16,
@@ -721,10 +724,6 @@ impl<
     ///
     /// Returns `Ok(())` without doing anything if the session has been
     /// removed meanwhile (e.g. peer sent `EndSession` in the race window).
-    ///
-    /// For [`OutboundWork::End`], the session is removed from the table
-    /// before the peer is contacted, so that it is freed without waiting
-    /// for the peer to send an `EndSession`.
     async fn push_outbound(
         &self,
         ctx: &impl HandlerContext,
@@ -742,8 +741,6 @@ impl<
         };
 
         if let OutboundWork::End { .. } = work {
-            // Remove the session without waiting for an `EndSession`, which
-            // might never come.
             self.remove_session(session_id);
             ctx.notify_attr_changed(
                 self.endpoint_id,
