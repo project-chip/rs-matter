@@ -1,4 +1,4 @@
-# Contributing to Matter (formerly Project CHIP)
+# Contributing to rs-matter
 
 Want to contribute? Great! First, read this page (including the small print at
 the end). By submitting a pull request, you represent that you have the right to
@@ -11,14 +11,14 @@ project guidelines for contributing code.
 # Contributing as an Open Source Contributor
 
 As an open source contributor you can report bugs and request features in the
-[Issue Tracker](https://github.com/project-chip/connectedhomeip/issues), as well
+[Issue Tracker](https://github.com/project-chip/rs-matter/issues), as well
 as contribute bug fixes and features that do not impact Matter specification as
 a pull request. For example: ports of Matter to add APIs to alternative
 programming languages (e.g. Java, JS), hardware ports, or an optimized
 implementation of existing functionality. For features that impact the
 specification, please join Matter work group within the Connectivity Standards
 Alliance. The requirements to become an open source contributor of the
-[Matter Repository](https://github.com/project-chip/connectedhomeip) are:
+[rs-matter Repository](https://github.com/project-chip/rs-matter) are:
 
 -   Agree to the [Code of Conduct](./CODE_OF_CONDUCT.md)
 -   Agree to the [License](./LICENSE)
@@ -39,232 +39,129 @@ The requirements to become a member of the
 -   Have signed the Alliance Matter Working Group CLA
 -   Have approval from your company's official approver
 
-# Bugs
+# Signing the CLA
 
-If you find a bug in the source code, you can help us by
-[submitting a GitHub Issue](https://github.com/project-chip/connectedhomeip/issues/new).
-The best bug reports provide a detailed description of the issue and
-step-by-step instructions for predictably reproducing the issue. Even better,
-you can
-[submit a Pull Request](https://github.com/project-chip/connectedhomeip/blob/master/CONTRIBUTING.md#submitting-a-pull-request)
-with a fix.
+To sign the CLA, open <https://cla-assistant.io/project-chip/rs-matter>, sign
+in with your GitHub account, and accept the agreement. You only need to do this
+once.
 
-# New Features
+If you open a pull request before signing, a bot (CLA assistant) adds a comment
+to it with the same link, and the `license/cla` check of the pull request stays
+pending until you sign. We can only merge a pull request after everyone who
+authored commits in it has signed.
 
-You can request a new feature by
-[submitting a GitHub Issue](https://github.com/project-chip/connectedhomeip/issues/new).
-If you would like to implement a new feature, please consider the scope of the
-new feature:
+# Questions, bugs and feature requests
 
--   _Large feature_: first
-    [submit a GitHub Issue](https://github.com/project-chip/connectedhomeip/issues/new)
-    and communicate your proposal so that the community can review and provide
-    feedback. Getting early feedback will help ensure your implementation work
-    is accepted by the community. This will also allow us to better coordinate
-    our efforts and minimize duplicated effort.
--   _Small feature_: can be implemented and directly
-    [submitted as a Pull Request](https://github.com/project-chip/connectedhomeip/blob/master/CONTRIBUTING.md#submitting-a-pull-request).
+-   For questions, please use
+    [GitHub Discussions](https://github.com/project-chip/rs-matter/discussions).
+-   To report a bug, open an
+    [issue](https://github.com/project-chip/rs-matter/issues/new). Please
+    include the `rs-matter` version or commit, the crates and features you use,
+    the platform (host OS or MCU), the steps to reproduce the problem, and the
+    logs. If the problem shows up only with a particular controller (for
+    example `chip-tool`, Google Home or Apple Home), please say which one.
+-   Please do not report security vulnerabilities in public issues. Follow
+    [SECURITY.md](./SECURITY.md) instead.
+-   For a larger feature or change, please open an issue or a discussion before
+    you start, so that we can agree on the approach first. Small changes can go
+    directly to a pull request.
 
-# Contributing Code
+# Setting up
 
-Matter follows the "Fork-and-Pull" model for accepting contributions.
+`rs-matter` builds with the stable Rust toolchain. Fork the repository on
+GitHub, then clone your fork and create a branch for your change:
 
-### Initial Setup
-
-Setup your GitHub fork and continuous-integration services:
-
-1. Fork the [Matter repository](https://github.com/project-chip/connectedhomeip)
-   by clicking "Fork" on the web UI.
-
-2. All contributions must pass all checks and reviews to be accepted.
-
-Setup your local development environment:
-
-```bash
-# Clone your fork
-git clone git@github.com:<username>/connectedhomeip.git
-
-# Configure upstream alias
-git remote add upstream git@github.com:project-chip/connectedhomeip.git
+```sh
+git clone git@github.com:<username>/rs-matter.git
+cd rs-matter
+git remote add upstream https://github.com/project-chip/rs-matter.git
+git checkout -b <branch-name>
 ```
 
-### Submitting a Pull Request
+To bring your branch up to date with `main` later:
 
-#### Branch
-
-For each new feature, create a working branch:
-
-```bash
-# Create a working branch for your new feature
-git branch --track <branch-name> origin/master
-
-# Checkout the branch
-git checkout <branch-name>
+```sh
+git fetch upstream
+git rebase upstream/main
 ```
 
-#### Create Commits
+The [README](./README.md#build) explains how to build the library and the
+examples, including the choice of the mDNS backend. If you use Nix,
+`nix develop` gives you a shell with a pinned Rust toolchain (see
+[Nix support](./README.md#nix-support)).
 
-```bash
-# Add each modified file you'd like to include in the commit
-git add <file1> <file2>
+# Making changes
 
-# Create a commit
-git commit
+-   Please keep each pull request to one topic. Smaller pull requests are easier
+    to review and are merged sooner.
+-   `rs-matter` runs on microcontrollers. The library crates must build for
+    `no_std` targets, without `alloc`. Please avoid heap allocations, and avoid
+    large buffers on the stack and inside futures.
+-   Flash and RAM size matter too. On every pull request, a bot posts how the
+    size of a few reference firmwares changed. Please look at it, and explain a
+    large increase in the pull request.
+-   When you implement behavior from the Matter specification, follow the
+    specification. Where the specification is unclear, the
+    [C++ SDK](https://github.com/project-chip/connectedhomeip) shows how other
+    implementations behave.
+-   [Matter Clusters - Implementation, Usage and Support](./docs/Matter_clusters-Implementation_usage_and_support.md)
+    describes how clusters are implemented.
+-   Please add tests for bug fixes and new features where possible, as unit
+    tests next to the code or in the `tests` directory of the crate. Device
+    behavior can also be covered by the C++ SDK tests that `cargo xtask itest`
+    runs (see [tests/README.md](./tests/README.md)).
+-   Please document public items with doc comments.
+-   For changes that users of the crates will notice, add a short entry at the
+    top of the `[Unreleased]` section of [CHANGELOG.md](./CHANGELOG.md), with
+    the pull request number. Start it with `Fix:`, `New:` or `Breaking:` where
+    that applies.
+-   New Rust source files need the Apache 2.0 license header.
+    `cargo xtask copyright write` adds it, and updates the years in the existing
+    headers. It uses the git history, so run it after committing your changes.
+
+# Checks to run before opening a pull request
+
+CI runs the following on every pull request. Running them locally first saves
+a round trip:
+
+```sh
+cargo fmt -- --check
+cargo clippy --no-deps --all-targets -- -Dwarnings
+cargo test -- --test-threads 1
+cargo xtask copyright
 ```
 
-This will open up a text editor where you can craft your commit message.
+`xtask` is not part of the workspace. If you changed it, also run
+`cargo fmt -- --check` and `cargo clippy --no-deps -- -Dwarnings` inside the
+`xtask` directory.
 
-#### Upstream Sync and Clean Up
+CI also runs the integration tests from the C++ SDK on every pull request.
+Running them locally is optional:
 
-Prior to submitting your pull request, you might want to do a few things to
-clean up your branch and make it as simple as possible for the original
-repository's maintainer to test, accept, and merge your work.
-
-If any commits have been made to the upstream master branch, you should rebase
-your development branch so that merging it will be a simple fast-forward that
-won't require any conflict resolution work.
-
-```bash
-# Fetch upstream master and merge with your repository's master branch
-git checkout master
-git pull upstream master
-
-# If there were any new commits, rebase your development branch
-git checkout <branch-name>
-git rebase master
+```sh
+cargo xtask itest
 ```
 
-Now, it may be desirable to squash some of your smaller commits down into a
-small number of larger more cohesive commits. You can do this with an
-interactive rebase:
+They do not run on Windows, because the C++ SDK does not build there. CI runs
+them on Linux. The first run downloads and builds parts of the C++ SDK, which
+takes a while. If you do not run them locally, please check the results
+of the "ChipTool Integration Tests" checks on your pull request, especially if
+you changed the transport, the secure channel, the Interaction Model, the data
+model or commissioning.
 
-```bash
-# Rebase all commits on your development branch
-git checkout <branch-name>
-git rebase -i master
-```
+CI also builds many feature combinations and embedded targets, builds on
+Windows, runs the fuzz targets (see [fuzz/README.md](./fuzz/README.md)), and
+measures code coverage. If a check fails and the reason is not clear, please
+ask in the pull request.
 
-This will open up a text editor where you can specify which commits to squash.
+# Review and merging
 
-#### Push and Test
-
-```bash
-# Checkout your branch
-git checkout <branch-name>
-
-# Push to your GitHub fork:
-git push origin <branch-name>
-```
-
-This will trigger the continuous-integration checks. You can view the results in
-the respective services. Note that the integration checks will report failures
-on occasion.
-
-### Review Requirements
-
-#### Documentation Best Practices
-
-Matter uses Doxygen to markup (or markdown) all C, C++, Objective C, Objective
-C++, Perl, Python, and Java code. Read our
-[Doxygen Best Practices, Conventions, and Style](https://github.com/project-chip/connectedhomeip/blob/master/docs/style/DOXYGEN.adoc)
-
-#### Submit Pull Request
-
-Once you've validated the CI results, go to the page for your fork on GitHub,
-select your development branch, and click the pull request button. If you need
-to make any adjustments to your pull request, just push the updates to GitHub.
-Your pull request will automatically track the changes on your development
-branch and update.
-
-#### Merge Requirements
-
--   Github Workflows pass
--   Builds pass
--   Tests pass
--   Linting passes
--   Code style passes
-
-When can I merge? After these have been satisfied, a reviewer will merge the PR
-into master
-
-#### Documentation
-
-Documentation undergoes the same review process as code See the
-[Documentation Style Guide](https://github.com/project-chip/connectedhomeip/blob/master/docs/STYLE_GUIDE.md)
-for more information on how to author and format documentation for contribution.
-
-## Merge Processes
-
-Merges require at least 3 approvals from unique require-reviewers lists, and all
-CI tests passing.
-
-### Shorter Reviews
-
-Development Lead & Vice Leads can merge a change with fewer then the required
-approvals have been submitted.
-
-A separate "fast track" label will be created that will only require a single
-checkbox to be set, this label shall only be set by the Development Lead, and/or
-Vice Lead (unless they’re both unavailable, in which case a replacement can be
-temporarily appointed)
-
-"Day" here means "business day" (i.e. PRs on friday do not get fast-tracked
-faster).
-
-### Fast track types
-
-### Trivial changes
-
-Small changes or changes that do not affect the main functionality of the code
-can be fast tracked immediately. Examples:
-
--   Adding/removing documentation (.md files)
--   Adding tests (may include small reorganization/method adding/changes to
-    enable testability):
-    -   certification tests
-    -   stability tests
-    -   integration tests
-    -   functional tests
-    -   Test scripts
-    -   Additional tests following a pattern (e.g. YAML tests)
--   Adding/updating/fixing tooling to aid in development
--   Re-running code generation
--   Code readability refactors:
-    -   renaming enum/classes/structure members
-    -   moving constant header location
-    -   Obviously trivial build rule changes (e.g. adding missing files to build
-        rules)
-    -   Changing comments
-    -   Adding/removing includes (include what you need and only what you need
-        rules)
--   Pulling new third-party repo files
--   Platform vendors/maintainers adding platform features/logic/bug fixes to
-    their own platforms
--   Most changes to existing docker files (pulling new versions, reorganizing)
--   Most changes to new dockerfile version in workflows
-
-#### Fast track changes
-
-Larger functionality changes are allowed to be fast tracked with these
-requirements/restrictions:
-
--   Require at least 1 day to have passed since the creation of the PR
--   Require at least 1 checkmark from someone familiar with the code or problem
-    space
-    -   This requirement shall be dropped after a PR is 3 days old with stale or
-        no feedback.
--   Code is sufficiently covered by automated tests (or impossible to
-    automatically test with a very solid reason for this - e.g. changes to BLE
-    parameters cannot be automatically tested, but should have been manually
-    verified)
-
-Fast tracking these changes will involve resolving any obviously 'resolved'
-comments (judgment call here: were they replied to or addressed) and merging the
-change.
-
-Any "request for changes" marker will always be respected unless obviously
-resolved (i.e. author marked "requesting changes because of X and X was done in
-the PR")
-
--   This requirement shall be dropped after a PR is 3 days old with stale or no
-    feedback.
+-   Open the pull request against `main`. In the description, explain what the
+    change does and why, how you tested it, and which issue it fixes, if any.
+-   Pull requests are squash-merged, so the title of the pull request becomes
+    the commit title on `main`. Please make it describe the change.
+-   To address review comments, push more commits to the same branch. You do not
+    need to squash them.
+-   A pull request can be merged when it has an approving review from a
+    maintainer, all review conversations are resolved, CI passes and the CLA is
+    signed. A maintainer then merges it.
