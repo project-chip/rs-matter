@@ -227,6 +227,9 @@ pub enum OutboundWork {
     /// `WebRTCTransportRequestor::End` — notify the peer that we are
     /// tearing down the session (e.g. camera power-down, media source
     /// lost).
+    ///
+    /// The handler removes the session before it notifies the peer, and
+    /// does not call [`WebRtcHooks::on_end_session`] for it.
     End {
         /// Target session.
         session_id: u16,
@@ -736,6 +739,15 @@ impl<
             // Session dropped concurrently — not an error, just a race.
             return Ok(());
         };
+
+        if let OutboundWork::End { .. } = work {
+            self.remove_session(session_id);
+            ctx.notify_attr_changed(
+                self.endpoint_id,
+                Self::CLUSTER.id,
+                AttributeId::CurrentSessions as _,
+            );
+        }
 
         // Pre-fetch any async-supplied request payload (SDPs for
         // Offer/Answer; the ICE-candidate snapshot is similarly

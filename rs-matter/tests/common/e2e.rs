@@ -51,9 +51,23 @@ pub const TEST_PEER_ID: u64 = 445566;
 const TEST_PEER_ADDR: Address =
     Address::Udp(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)));
 
+const TEST_PEER_TCP_ADDR: Address =
+    Address::Tcp(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0)));
+
 /// Create a new runner with default category IDs.
 pub fn new_default_runner() -> E2eRunner<impl Crypto> {
     new_runner(NocCatIds::default())
+}
+
+/// Create a new runner with default category IDs, whose session runs over TCP
+/// and so carries large messages.
+// The `common` module is shared by several test binaries; this helper is
+// used only by `data_model_tests`.
+#[allow(unused)]
+pub fn new_default_tcp_runner() -> E2eRunner<impl Crypto> {
+    let mut runner = new_default_runner();
+    runner.peer_addr = TEST_PEER_TCP_ADDR;
+    runner
 }
 
 /// Create a new runner with the given category IDs.
@@ -100,6 +114,8 @@ pub struct E2eRunner<C> {
     buffers: MatterBuffers,
     pub state: InteractionModelState<3, E2E_EVENTS_BUF_SIZE>,
     cat_ids: NocCatIds,
+    /// The address of the session between the two instances.
+    peer_addr: Address,
     /// While set, every packet the remote (tested) instance sends is lost.
     lose_remote_tx: AtomicBool,
     /// How many packets of the remote (tested) instance were lost that way.
@@ -107,8 +123,6 @@ pub struct E2eRunner<C> {
 }
 
 impl<C: Crypto> E2eRunner<C> {
-    const ADDR: Address = TEST_PEER_ADDR;
-
     /// The ID of the local Matter instance
     pub const PEER_ID: u64 = TEST_PEER_ID;
 
@@ -134,6 +148,7 @@ impl<C: Crypto> E2eRunner<C> {
             buffers: MatterBuffers::new(),
             state: InteractionModelState::new(),
             cat_ids,
+            peer_addr: TEST_PEER_ADDR,
             lose_remote_tx: AtomicBool::new(false),
             lost_remote_tx: AtomicUsize::new(0),
         }
@@ -151,6 +166,7 @@ impl<C: Crypto> E2eRunner<C> {
             Self::REMOTE_PEER_ID,
             Self::PEER_ID,
             &self.cat_ids,
+            self.peer_addr,
         )?;
 
         Self::init_matter(
@@ -159,6 +175,7 @@ impl<C: Crypto> E2eRunner<C> {
             Self::PEER_ID,
             Self::REMOTE_PEER_ID,
             &self.cat_ids,
+            self.peer_addr,
         )
     }
 
@@ -309,7 +326,7 @@ impl<C: Crypto> E2eRunner<C> {
             matter_client.run(
                 &self.crypto,
                 NetworkSendImpl(send_local),
-                NetworkReceiveImpl(recv_local),
+                NetworkReceiveImpl(recv_local, self.peer_addr),
                 NoNetwork,
             ),
             self.matter.run(
@@ -319,7 +336,7 @@ impl<C: Crypto> E2eRunner<C> {
                     lose: &self.lose_remote_tx,
                     lost: &self.lost_remote_tx,
                 },
-                NetworkReceiveImpl(recv_remote),
+                NetworkReceiveImpl(recv_remote, self.peer_addr),
                 NoNetwork,
             ),
             responder.run::<4>(),
@@ -359,13 +376,13 @@ impl<C: Crypto> E2eRunner<C> {
             matter_client.run(
                 &self.crypto,
                 NetworkSendImpl(send_local),
-                NetworkReceiveImpl(recv_local),
+                NetworkReceiveImpl(recv_local, self.peer_addr),
                 NoNetwork,
             ),
             self.matter.run(
                 &self.crypto,
                 NetworkSendImpl(send_remote),
-                NetworkReceiveImpl(recv_remote),
+                NetworkReceiveImpl(recv_remote, self.peer_addr),
                 NoNetwork,
             ),
             responder.run::<4>(),
@@ -393,6 +410,7 @@ impl<C: Crypto> E2eRunner<C> {
         local_nodeid: u64,
         remote_nodeid: u64,
         cat_ids: &NocCatIds,
+        peer_addr: Address,
     ) -> Result<(), Error> {
         matter.reset_transport()?;
 
@@ -403,7 +421,7 @@ impl<C: Crypto> E2eRunner<C> {
             remote_nodeid,
             1,
             1,
-            Self::ADDR,
+            peer_addr,
             SessionMode::Case {
                 fab_idx: NonZeroU8::new(1).unwrap(),
                 cat_ids: *cat_ids,
@@ -422,7 +440,7 @@ impl<C: Crypto> E2eRunner<C> {
 
 type NetworkPipe<'a, const N: usize> = Channel<'a, MatterRawMutex, Vec<u8, N>>;
 
-struct NetworkReceiveImpl<'a, const N: usize>(Receiver<'a, MatterRawMutex, Vec<u8, N>>);
+struct NetworkReceiveImpl<'a, const N: usize>(Receiver<'a, MatterRawMutex, Vec<u8, N>>, Address);
 
 impl<const N: usize> NetworkSend for NetworkSendImpl<'_, N> {
     async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
@@ -473,6 +491,6 @@ impl<const N: usize> NetworkReceive for NetworkReceiveImpl<'_, N> {
 
         self.0.receive_done();
 
-        Ok((len, TEST_PEER_ADDR))
+        Ok((len, self.1))
     }
 }
