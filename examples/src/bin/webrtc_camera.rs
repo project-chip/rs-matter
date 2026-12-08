@@ -399,8 +399,8 @@ struct Str0mInner {
     sessions: AllocMap<u16, SessionCtrl>,
 }
 
-/// Lives in a `StaticCell`; both the hooks (embedded in `WebRtcProvHandler`)
-/// and the driver future hold a `&'static` borrow.
+/// Lives in a `StaticCell`, because the hooks embedded in the static
+/// `WebRtcProvHandler` borrow it.
 struct Str0mShared {
     inner: RefCell<Str0mInner>,
     new_session_tx: Sender<NewSession>,
@@ -430,13 +430,13 @@ impl Str0mShared {
 
     /// Main async driver future. Joined into the top-level `select` and
     /// runs a `LocalExecutor` that owns one task per active session.
-    async fn drive(&'static self) -> Result<(), Error> {
-        let ex: LocalExecutor<'static> = LocalExecutor::new();
+    async fn drive(&self) -> Result<(), Error> {
+        let ex = LocalExecutor::new();
         let accept = async {
             while let Ok(new) = self.new_session_rx.recv().await {
                 let sid = new.id;
                 info!("webrtc_camera: spawning session driver for {sid}");
-                ex.spawn(session_loop(new)).detach();
+                ex.spawn(session_loop(self, new)).detach();
             }
         };
         ex.run(accept).await;
@@ -492,7 +492,7 @@ impl<K: Eq, V> AllocMap<K, V> {
 /// the `Async<UdpSocket>`, and the control receivers. Runs until
 /// `IceConnectionState::Disconnected` is observed, a shutdown is signalled
 /// via `EndSession`, or a fatal I/O / str0m error occurs.
-async fn session_loop(session: NewSession) {
+async fn session_loop(shared: &Str0mShared, session: NewSession) {
     let NewSession {
         id,
         mut rtc,
@@ -714,15 +714,22 @@ async fn session_loop(session: NewSession) {
         }
     }
 
+    // The handler frees its session on `End` without calling `on_end_session`,
+    // so drop our entry here. If it is gone already, the session was ended by
+    // the controller or by fabric removal, and needs no `End`.
+    let ended_here = shared.inner.borrow_mut().sessions.remove(&id).is_some();
+
     // Notify the controller that we are tearing down.
-    if let Err(e) = outbound_tx
-        .send(OutboundWork::End {
-            session_id: id,
-            reason: end_reason,
-        })
-        .await
-    {
-        warn!("webrtc_camera[{id}]: outbound End enqueue failed: {e}");
+    if ended_here {
+        if let Err(e) = outbound_tx
+            .send(OutboundWork::End {
+                session_id: id,
+                reason: end_reason,
+            })
+            .await
+        {
+            warn!("webrtc_camera[{id}]: outbound End enqueue failed: {e}");
+        }
     }
     info!("webrtc_camera[{id}]: session driver exited ({end_reason:?})");
 }
