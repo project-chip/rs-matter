@@ -374,7 +374,7 @@ mod tests {
 
     use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, ToTLV, TLV};
     use crate::utils::storage::WriteBuf;
-    use crate::ImStatusCode;
+    use crate::ImStatusErrorCode;
 
     use super::{
         EventData, EventDataTimestamp, EventPath, EventPriority, EventResp, EventStatus,
@@ -498,7 +498,7 @@ mod tests {
         // Status variant
         let status = EventResp::Status(EventStatus::from_gp(
             &GenericPath::new(Some(0), Some(0x28), Some(1)),
-            ImStatusCode::UnsupportedEvent,
+            ImStatusErrorCode::UnsupportedEvent.into(),
             NonZeroU8::new(1),
         ));
         wb.reset();

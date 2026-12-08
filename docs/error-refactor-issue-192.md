@@ -1632,6 +1632,15 @@ commit moves it to `ImStatusErrorCode`. The last commit removes the consts.
    `.rodata` unchanged; x86_64 `.text` unchanged, `.rodata` -224 bytes.
 2. **`im-core`.** `ImError::for_status` and the client's checks of a peer's
    status use `error()`. The tests use `ImStatusErrorCode`.
+
+   **Done.** Different from the plan: where `Success` is a valid answer, the
+   code uses `result()`, not `error()`. These are the checks of a write's
+   statuses and of a command without a response (`client.rs`),
+   `InvokeResp::statuses` and `WriteResp::statuses`. Each one turns the
+   failure into an `ImError` with a new `From<ImStatusErrorCode> for ImError`,
+   made with `error_from!` so that it records where the error happened.
+   `ImError::for_status` stays as it was, for a status in place of data, where
+   `Success` is an `InvalidResponse`.
 3. **`dm-core`.** The `should_report` filters in `attribute.rs` and
    `command.rs`, and the tests.
 4. **`rs-matter-im`.** The access checks (`access.rs`), the path expansion

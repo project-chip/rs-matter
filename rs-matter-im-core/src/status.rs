@@ -95,6 +95,7 @@ mod tests {
 
     use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, ToTLV};
     use crate::utils::storage::WriteBuf;
+    use crate::ImStatusErrorCode;
 
     use super::{ImStatusCode, Status, StatusResp, IM_REVISION};
 
@@ -103,7 +104,7 @@ mod tests {
         let mut buf = [0; 16];
         let mut wb = WriteBuf::new(&mut buf);
 
-        StatusResp::write(&mut wb, ImStatusCode::Busy).unwrap();
+        StatusResp::write(&mut wb, ImStatusErrorCode::Busy.into()).unwrap();
         assert_eq!(
             wb.as_slice(),
             &[0x15, 0x24, 0, 0x9C, 0x24, 0xFF, IM_REVISION, 0x18]
@@ -111,7 +112,7 @@ mod tests {
         assert_eq!(
             StatusResp::from_tlv(&TLVElement::new(wb.as_slice())).unwrap(),
             StatusResp {
-                status: ImStatusCode::Busy,
+                status: ImStatusErrorCode::Busy.into(),
                 ..Default::default()
             }
         );
@@ -128,7 +129,7 @@ mod tests {
 
         // `Status` with and without a cluster status
         for status in [
-            Status::new(ImStatusCode::Failure, NonZeroU8::new(0x10)),
+            Status::new(ImStatusErrorCode::Failure.into(), NonZeroU8::new(0x10)),
             Status::new(ImStatusCode::Success, None),
         ] {
             wb.reset();

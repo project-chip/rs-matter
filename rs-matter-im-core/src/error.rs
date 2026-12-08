@@ -85,6 +85,16 @@ rs_matter_utils::error_from!(
     }
 );
 
+rs_matter_utils::error_from!(
+    /// A failure status the peer answered with becomes `Status`.
+    ///
+    /// With `error-location`, the place of the conversion is recorded. Pass
+    /// a closure to `map_err`, e.g. `map_err(|status| status.into())`, not
+    /// `map_err(ImError::from)`: through a function path, the place recorded
+    /// is inside `map_err`.
+    ImStatusErrorCode => ImError, |status| ImErrorCode::Status(status).into()
+);
+
 // TODO: Remove this bridge once all dependent crates have been refactored to
 // explicitly handle `ImError`.
 impl From<ImErrorCode> for ErrorCode {
@@ -221,7 +231,7 @@ mod tests {
     #[test]
     fn statuses_in_place_of_data() {
         assert_eq!(
-            ImError::for_status(ImStatusCode::UnsupportedAttribute).code(),
+            ImError::for_status(ImStatusErrorCode::UnsupportedAttribute.into()).code(),
             ImErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)
         );
         // `Success` carries no data
@@ -238,39 +248,39 @@ mod tests {
         // rely on this: an error that goes from the legacy `Error` to a status
         // and back must keep its status.
         for code in [
-            ImStatusCode::Failure,
-            ImStatusCode::UnsupportedNode,
-            ImStatusCode::UnsupportedEndpoint,
-            ImStatusCode::UnsupportedCluster,
-            ImStatusCode::UnsupportedAttribute,
-            ImStatusCode::UnsupportedCommand,
-            ImStatusCode::UnsupportedEvent,
-            ImStatusCode::InvalidAction,
-            ImStatusCode::InvalidCommand,
-            ImStatusCode::InvalidDataType,
-            ImStatusCode::UnsupportedAccess,
-            ImStatusCode::Busy,
-            ImStatusCode::DataVersionMismatch,
-            ImStatusCode::ResourceExhausted,
-            ImStatusCode::FailSafeRequired,
-            ImStatusCode::NeedsTimedInteraction,
-            ImStatusCode::ConstraintError,
-            ImStatusCode::DynamicConstraintError,
-            ImStatusCode::NotFound,
-            ImStatusCode::AlreadyExists,
-            ImStatusCode::InvalidTransportType,
-            ImStatusCode::InvalidInState,
+            ImStatusErrorCode::Failure,
+            ImStatusErrorCode::UnsupportedNode,
+            ImStatusErrorCode::UnsupportedEndpoint,
+            ImStatusErrorCode::UnsupportedCluster,
+            ImStatusErrorCode::UnsupportedAttribute,
+            ImStatusErrorCode::UnsupportedCommand,
+            ImStatusErrorCode::UnsupportedEvent,
+            ImStatusErrorCode::InvalidAction,
+            ImStatusErrorCode::InvalidCommand,
+            ImStatusErrorCode::InvalidDataType,
+            ImStatusErrorCode::UnsupportedAccess,
+            ImStatusErrorCode::Busy,
+            ImStatusErrorCode::DataVersionMismatch,
+            ImStatusErrorCode::ResourceExhausted,
+            ImStatusErrorCode::FailSafeRequired,
+            ImStatusErrorCode::NeedsTimedInteraction,
+            ImStatusErrorCode::ConstraintError,
+            ImStatusErrorCode::DynamicConstraintError,
+            ImStatusErrorCode::NotFound,
+            ImStatusErrorCode::AlreadyExists,
+            ImStatusErrorCode::InvalidTransportType,
+            ImStatusErrorCode::InvalidInState,
         ] {
-            assert_eq!(ImStatusCode::from(code.to_error_code().unwrap()), code);
+            assert_eq!(ImStatusErrorCode::from(code.to_error_code()), code);
         }
         assert_eq!(ImStatusCode::Success.to_error_code(), None);
         assert_eq!(
-            ImStatusCode::Timeout.to_error_code(),
-            Some(ErrorCode::Failure)
+            ImStatusErrorCode::Timeout.to_error_code(),
+            ErrorCode::Failure
         );
         assert_eq!(
-            ImStatusCode::from(ErrorCode::NoSpace),
-            ImStatusCode::Failure
+            ImStatusErrorCode::from(ErrorCode::NoSpace),
+            ImStatusErrorCode::Failure
         );
     }
 

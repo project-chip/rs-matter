@@ -398,13 +398,13 @@ mod tests {
         let mut buf = [0; 8];
         let mut wb = WriteBuf::new(&mut buf);
 
-        ImStatusCode::UnsupportedCluster
+        ImStatusCode::Error(ImStatusErrorCode::UnsupportedCluster)
             .to_tlv(&TLVTag::Context(0), &mut wb)
             .unwrap();
         assert_eq!(wb.as_slice(), &[0x24, 0, 0xC3]);
         assert_eq!(
             ImStatusCode::from_tlv(&TLVElement::new(wb.as_slice())).unwrap(),
-            ImStatusCode::UnsupportedCluster
+            ImStatusCode::Error(ImStatusErrorCode::UnsupportedCluster)
         );
 
         // Unknown numeric values are rejected

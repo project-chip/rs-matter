@@ -28,8 +28,8 @@ use crate::tlv::{FromTLV, TLVBuilderParent, TLVElement};
 use crate::utils::sync::MaybeSend;
 
 use super::{
-    AttrResp, CmdResp, ImStatusCode, ImError, ImErrorCode, InvReqBuilder, InvokeResp,
-    ReadReqBuilder, ReportDataResp, SubscribeReqBuilder, WriteReqBuilder, WriteResp,
+    AttrResp, CmdResp, ImError, ImErrorCode, InvReqBuilder, InvokeResp, ReadReqBuilder,
+    ReportDataResp, SubscribeReqBuilder, WriteReqBuilder, WriteResp,
 };
 
 /// The client side of a single Interaction Model transaction with a peer: one
@@ -195,7 +195,10 @@ where
 {
     let mut chunk = tx.read_with(build).await?;
 
-    let value = V::from_tlv(&attr_data(chunk.response()?)??).map_err(ImError::from)?;
+    // A closure, not `ImError::from`, so that the error records this place
+    // rather than one inside `map_err`
+    let value =
+        V::from_tlv(&attr_data(chunk.response()?)??).map_err(|err| -> ImError { err.into() })?;
 
     while let Some(next) = chunk.complete().await? {
         chunk = next;
@@ -238,11 +241,16 @@ where
     let handle = tx.write_with(timed_timeout_ms, build).await?;
 
     for status in handle.response()?.write_responses.iter() {
-        let status = status.map_err(ImError::from)?.status.status;
+        // Closures, not `ImError::from`, so that the errors record this place
+        // rather than one inside `map_err`
+        let status = status
+            .map_err(|err| -> ImError { err.into() })?
+            .status
+            .status;
 
-        if status != ImStatusCode::Success {
-            return Err(ImError::for_status(status).into());
-        }
+        status
+            .result()
+            .map_err(|status| -> ImError { status.into() })?;
     }
 
     Ok(())
@@ -264,7 +272,7 @@ where
     let chunk = tx.invoke_with(timed_timeout_ms, build).await?;
 
     let status = match chunk.response() {
-        Ok(Some(resp)) => invoke_status(&resp).map_err(Into::into),
+        Ok(Some(resp)) => invoke_status(&resp).map_err(|err| err.into()),
         // A `StatusResponse(Success)` in place of an `InvokeResponse` means the command succeeded
         Ok(None) => Ok(()),
         Err(err) => Err(err),
@@ -314,11 +322,13 @@ fn invoke_status(resp: &InvokeResp<'_>) -> Result<(), ImError> {
         .ok_or(ImErrorCode::InvalidResponse)??;
 
     match cmd_resp {
-        CmdResp::Status(status) if status.status.status != ImStatusCode::Success => {
-            Err(ImError::for_status(status.status.status))
-        }
+        CmdResp::Status(status) => status
+            .status
+            .status
+            .result()
+            .map_err(|status| status.into()),
         // Data for a command that has none still means the peer ran it
-        _ => Ok(()),
+        CmdResp::Cmd(_) => Ok(()),
     }
 }
 

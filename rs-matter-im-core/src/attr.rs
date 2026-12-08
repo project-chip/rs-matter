@@ -403,8 +403,8 @@ mod tests {
 
     use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, TlvErrorCode, ToTLV};
     use crate::utils::storage::WriteBuf;
-    use crate::{ImStatusCode, IM_REVISION};
     use crate::{ImErrorCode, ImStatusErrorCode};
+    use crate::{ImStatusCode, IM_REVISION};
 
     use super::{
         AttrData, AttrPath, AttrResp, AttrStatus, GenericPath, ReportDataResp, ReportDataRespTag,
@@ -449,7 +449,7 @@ mod tests {
 
         let status = AttrResp::from(AttrStatus::new(
             attr_path(1, 6, 0),
-            ImStatusCode::UnsupportedAttribute,
+            ImStatusErrorCode::UnsupportedAttribute.into(),
             NonZeroU8::new(2),
         ));
         status.to_tlv(&TLVTag::Anonymous, &mut wb).unwrap();
@@ -521,7 +521,7 @@ mod tests {
         .unwrap();
         AttrResp::from(AttrStatus::new(
             attr_path(2, 6, 0),
-            ImStatusCode::UnsupportedAccess,
+            ImStatusErrorCode::UnsupportedAccess.into(),
             None,
         ))
         .to_tlv(&TLVTag::Anonymous, &mut *wb)

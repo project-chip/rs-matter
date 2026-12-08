@@ -405,10 +405,7 @@ impl<'a> InvokeResp<'a> {
                         return None;
                     }
                     let endpoint = s.path.endpoint?;
-                    let result = match s.status.status {
-                        ImStatusCode::Success => Ok(()),
-                        status => Err(ImError::for_status(status)),
-                    };
+                    let result = s.status.status.result().map_err(|status| status.into());
                     Some((endpoint, result))
                 }
                 CmdResp::Cmd(_) => None,
@@ -479,7 +476,7 @@ mod tests {
 
         let status = CmdResp::status_new(
             cmd_path(1, 6, 2),
-            ImStatusCode::InvalidCommand,
+            ImStatusErrorCode::InvalidCommand.into(),
             NonZeroU8::new(0x10),
             Some(7),
         );
@@ -503,7 +500,7 @@ mod tests {
             decoded,
             CmdStatus::new(
                 cmd_path(1, 6, 2),
-                ImStatusCode::InvalidCommand,
+                ImStatusErrorCode::InvalidCommand.into(),
                 NonZeroU8::new(0x10),
                 Some(7)
             )
@@ -565,9 +562,19 @@ mod tests {
                 Some(1),
             )),
             CmdResp::status_new(cmd_path(1, 6, 2), ImStatusCode::Success, None, Some(2)),
-            CmdResp::status_new(cmd_path(2, 6, 2), ImStatusCode::Busy, None, Some(3)),
+            CmdResp::status_new(
+                cmd_path(2, 6, 2),
+                ImStatusErrorCode::Busy.into(),
+                None,
+                Some(3),
+            ),
             // Other command: filtered out of both iterators
-            CmdResp::status_new(cmd_path(1, 6, 9), ImStatusCode::Failure, None, None),
+            CmdResp::status_new(
+                cmd_path(1, 6, 9),
+                ImStatusErrorCode::Failure.into(),
+                None,
+                None,
+            ),
             // No endpoint: filtered out
             CmdResp::from(CmdData::new(
                 CmdPath::new(None, Some(6), Some(1)),
@@ -577,7 +584,7 @@ mod tests {
             // A status for the data-bearing command: an error in `responses`
             CmdResp::status_new(
                 cmd_path(3, 6, 1),
-                ImStatusCode::UnsupportedEndpoint,
+                ImStatusErrorCode::UnsupportedEndpoint.into(),
                 None,
                 None,
             ),

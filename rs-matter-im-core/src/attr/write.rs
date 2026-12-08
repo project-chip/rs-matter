@@ -19,7 +19,7 @@ use core::fmt;
 
 use crate::tlv::{FromTLV, TLVArray, TLVElement, TlvError, ToTLV};
 use crate::ImError;
-use crate::{AttrData, AttrStatus, ImStatusCode};
+use crate::{AttrData, AttrStatus};
 use crate::{AttrId, ClusterId, EndptId};
 
 /// A request to write attributes to a Matter device.
@@ -131,7 +131,7 @@ impl<'a> WriteResp<'a> {
     ///
     /// - **`Ok(())`** — the per-attribute write succeeded
     ///   (`ImStatusCode::Success`).
-    /// - **`Err(_)`** — non-`Success` status; the `ImStatusCode`
+    /// - **`Err(_)`** — non-`Success` status; the `ImStatusErrorCode`
     ///   becomes an [`ImErrorCode::Status`](crate::ImErrorCode::Status), covering access-check and
     ///   `Unsupported{Endpoint,Cluster,Attribute}` failures uniformly.
     /// - Entries with non-matching cluster/attr are skipped.
@@ -163,10 +163,7 @@ fn filter_attr_status(
         return None;
     }
     let endpoint = s.path.endpoint?;
-    let result = match s.status.status {
-        ImStatusCode::Success => Ok(()),
-        status => Err(ImError::for_status(status)),
-    };
+    let result = s.status.status.result().map_err(|status| status.into());
     Some((endpoint, result))
 }
 
