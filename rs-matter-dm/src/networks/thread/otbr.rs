@@ -64,7 +64,8 @@ pub struct OtbrCtl<'a> {
 }
 
 impl<'a> OtbrCtl<'a> {
-    const CONNECT_TIMEOUT_SECS: u64 = 30;
+    // Below `connect_max_time_seconds`, so that `ConnectNetwork` does not cancel the attempt
+    const CONNECT_TIMEOUT_SECS: u64 = 20;
 
     /// Create a new `OtbrCtl` instance.
     ///

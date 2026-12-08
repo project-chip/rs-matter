@@ -1411,14 +1411,19 @@ where
             return Err(ErrorCode::ConstraintError.into());
         }
 
-        let timeout_ms = u32::from(self.net_ctl.connect_max_time_seconds()) * 1000;
+        // 0 when connecting takes no time (e.g. while commissioning over BLE): no deadline then
+        let timeout_ms = match self.net_ctl.connect_max_time_seconds() {
+            0 => None,
+            secs => Some(u32::from(secs) * 1000),
+        };
 
-        let (status, err_code) = match self.net_ctl.net_type() {
+        let buf = response.writer().available_space();
+
+        let (creds, mut status, mut err_code) = match self.net_ctl.net_type() {
             NetworkType::Thread => {
-                let dataset_buf = response.writer().available_space();
                 let mut dataset_len = 0;
 
-                let (mut status, mut err_code, _) = NetworkCommissioningStatusEnum::map(
+                let (status, err_code, _) = NetworkCommissioningStatusEnum::map(
                     GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
                         self.networks.access(|networks| {
                             let index = networks.creds(request.network_id()?.0, &mut |creds| {
@@ -1427,12 +1432,12 @@ where
                                     return Err(ErrorCode::InvalidAction.into());
                                 };
 
-                                if dataset_tlv.len() > dataset_buf.len() {
+                                if dataset_tlv.len() > buf.len() {
                                     error!("Dataset too large");
                                     return Err(ErrorCode::ConstraintError.into());
                                 }
 
-                                dataset_buf[..dataset_tlv.len()].copy_from_slice(dataset_tlv);
+                                buf[..dataset_tlv.len()].copy_from_slice(dataset_tlv);
                                 dataset_len = dataset_tlv.len();
 
                                 Ok(())
@@ -1453,31 +1458,18 @@ where
                     }),
                 )?;
 
-                if matches!(status, NetworkCommissioningStatusEnum::Success) {
-                    self.apply_enabled()?;
+                let creds = WirelessCreds::Thread {
+                    dataset_tlv: &buf[..dataset_len],
+                };
 
-                    (status, err_code, _) = NetworkCommissioningStatusEnum::map_ctl(
-                        connect_with_retries(
-                            &self.net_ctl,
-                            &WirelessCreds::Thread {
-                                dataset_tlv: &dataset_buf[..dataset_len],
-                            },
-                            CONNECT_NETWORK_DELAYS_MS,
-                            Some(timeout_ms),
-                        )
-                        .await,
-                    )?;
-                }
-
-                (status, err_code)
+                (creds, status, err_code)
             }
             NetworkType::Wifi => {
-                let buf = response.writer().available_space();
                 let (ssid_buf, pass_buf) = buf.split_at_mut(buf.len() / 2);
                 let mut ssid_len = 0;
                 let mut pass_len = 0;
 
-                let (mut status, mut err_code, _) = NetworkCommissioningStatusEnum::map(
+                let (status, err_code, _) = NetworkCommissioningStatusEnum::map(
                     GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
                         self.networks.access(|networks| {
                             let index = networks.creds(request.network_id()?.0, &mut |creds| {
@@ -1514,29 +1506,26 @@ where
                     }),
                 )?;
 
-                if matches!(status, NetworkCommissioningStatusEnum::Success) {
-                    self.apply_enabled()?;
+                let creds = WirelessCreds::Wifi {
+                    ssid: &ssid_buf[..ssid_len],
+                    pass: &pass_buf[..pass_len],
+                };
 
-                    (status, err_code, _) = NetworkCommissioningStatusEnum::map_ctl(
-                        connect_with_retries(
-                            &self.net_ctl,
-                            &WirelessCreds::Wifi {
-                                ssid: &ssid_buf[..ssid_len],
-                                pass: &pass_buf[..pass_len],
-                            },
-                            CONNECT_NETWORK_DELAYS_MS,
-                            Some(timeout_ms),
-                        )
-                        .await,
-                    )?;
-                }
-
-                (status, err_code)
+                (creds, status, err_code)
             }
             NetworkType::Ethernet => {
                 return Err(ErrorCode::InvalidAction.into());
             }
         };
+
+        if matches!(status, NetworkCommissioningStatusEnum::Success) {
+            self.apply_enabled()?;
+
+            (status, err_code, _) = NetworkCommissioningStatusEnum::map_ctl(
+                connect_with_retries(&self.net_ctl, &creds, CONNECT_NETWORK_DELAYS_MS, timeout_ms)
+                    .await,
+            )?;
+        }
 
         self.apply_breadcrumb(&ctx, status, request.breadcrumb()?)?;
 

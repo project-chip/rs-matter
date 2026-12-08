@@ -61,7 +61,7 @@ const MGR_ROUND_DELAY_MAX_MS: u32 = 300_000;
 /// Run by the Network Commissioning handler owning the networks store.
 pub(crate) struct WirelessMgr<'a, N, T, F> {
     networks: &'a NetworksCell<N>,
-    net_ctl: T,
+    net_ctl: &'a T,
     buf: &'a mut [u8; MAX_CREDS_SIZE],
     on_connection: F,
 }
@@ -82,7 +82,7 @@ where
     ///   (`true`) to a stored network, or lose its connection.
     pub const fn new(
         networks: &'a NetworksCell<N>,
-        net_ctl: T,
+        net_ctl: &'a T,
         buf: &'a mut [u8; MAX_CREDS_SIZE],
         on_connection: F,
     ) -> Self {
@@ -115,7 +115,7 @@ where
             let mut changed = pin!(Self::wait_while_not_changed(self.networks));
             let mut connect = pin!(Self::run_connect(
                 self.networks,
-                &self.net_ctl,
+                self.net_ctl,
                 self.buf,
                 &mut self.on_connection
             ));

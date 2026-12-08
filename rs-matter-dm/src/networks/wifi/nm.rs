@@ -326,7 +326,8 @@ impl NetCtl for NetMgrCtl<'_> {
     }
 
     async fn connect(&self, creds: &WirelessCreds<'_>) -> Result<(), NetCtlError> {
-        const CONNECT_TIMEOUT_SECS: u64 = 30;
+        // Below `connect_max_time_seconds`, so that `ConnectNetwork` does not cancel the attempt
+        const CONNECT_TIMEOUT_SECS: u64 = 20;
 
         let mut net_conn = self.net_conn.lock().await;
 
