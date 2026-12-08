@@ -98,6 +98,7 @@ pub const FABRIC_INDEX_TAG: u8 = 0xFE;
 /// An enumeration of all possible error codes that can be returned by the Interaction Model.
 #[derive(FromPrimitive, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
 pub enum IMStatusCode {
     Success = 0,
     Failure = 1,

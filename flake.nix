@@ -42,7 +42,7 @@
           pkgs.rust-bin.${channel}.${version}.default.override {
             extensions = [ "rust-src" "rustfmt" "clippy" "rust-analyzer" ];
             # `bloat-check` builds for this target (see `.github/workflows/size-check.yml`).
-            targets = [ "thumbv7em-none-eabi" ];
+            targets = [ "thumbv7em-none-eabi" "riscv32imac-unknown-none-elf"];
           };
 
         rustToolchain = mkRustToolchain rustChannel rustVersion;
