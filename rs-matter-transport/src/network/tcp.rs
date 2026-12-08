@@ -591,12 +591,15 @@ mod tests {
     impl TcpNetworkSockets for MockListener {
         type Socket = MockStream;
 
+        // TODO MSRV update (1.95): use `try_update` and drop `#[allow(deprecated)]`.
+        // `fetch_update` is deprecated in favour of `try_update`, which needs Rust 1.95.
+        #[allow(deprecated)]
         async fn accept(&self) -> Result<(SocketAddr, Self::Socket), Error> {
             self.accept_calls.fetch_add(1, Ordering::SeqCst);
             loop {
                 if self
                     .errors_remaining
-                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1))
+                    .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1))
                     .is_ok()
                 {
                     return Err(ErrorCode::ResourceExhausted.into());
@@ -612,11 +615,13 @@ mod tests {
             }
         }
 
+        // TODO MSRV update (1.95): use `try_update` and drop `#[allow(deprecated)]`.
+        #[allow(deprecated)]
         async fn connect(&self, _addr: SocketAddr) -> Result<Self::Socket, Error> {
             self.connect_calls.fetch_add(1, Ordering::SeqCst);
             if self
                 .connect_errors_remaining
-                .try_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1))
+                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1))
                 .is_ok()
             {
                 return Err(ErrorCode::ResourceExhausted.into());

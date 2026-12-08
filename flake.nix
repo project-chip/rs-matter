@@ -38,11 +38,26 @@
           if d == "" then "unknown"
           else "${builtins.substring 0 4 d}-${builtins.substring 4 2 d}-${builtins.substring 6 2 d}";
 
-        rustToolchain = pkgs.rust-bin.${rustChannel}.${rustVersion}.default.override {
-          extensions = [ "rust-src" "rustfmt" "clippy" "rust-analyzer" ];
-          # `bloat-check` builds for this target (see `.github/workflows/size-check.yml`).
-          targets = [ "thumbv7em-none-eabi" ];
-        };
+        mkRustToolchain = channel: version:
+          pkgs.rust-bin.${channel}.${version}.default.override {
+            extensions = [ "rust-src" "rustfmt" "clippy" "rust-analyzer" ];
+            # `bloat-check` builds for this target (see `.github/workflows/size-check.yml`).
+            targets = [ "thumbv7em-none-eabi" ];
+          };
+
+        rustToolchain = mkRustToolchain rustChannel rustVersion;
+
+        # MSRV toolchain, for `nix develop .#msrv`. The version is read from
+        # `rust-version` in the workspace `Cargo.toml`, so bumping the MSRV
+        # there also bumps this shell. Cargo accepts "1.92", while
+        # rust-overlay needs the full "1.92.0", so a missing patch is added.
+        msrvVersion =
+          let
+            v = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).workspace.package.rust-version;
+          in
+          if builtins.length (nixpkgs.lib.splitString "." v) == 2 then "${v}.0" else v;
+
+        msrvToolchain = mkRustToolchain "stable" msrvVersion;
 
         # Single source of the Chip integration-test dependencies, mirroring
         # `REQUIRED_TOOLING` / `REQUIRED_PACKAGES` in
@@ -100,6 +115,51 @@
           python311Packages.pip
           python311Packages.virtualenv
         ];
+
+        # Development shell around a given Rust toolchain. `rustLabel` is
+        # shown in the banner, so you can see which toolchain is active.
+        mkDevShell = toolchain: rustLabel: pkgs.mkShell {
+          packages = [
+            toolchain
+
+            pkgs.cargo-expand
+            pkgs.git
+            pkgs.pkg-config
+            pkgs.dbus
+            pkgs.avahi.dev
+            pkgs.libclang
+            pkgs.glibc.dev
+          ];
+
+          env = {
+            LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
+            BINDGEN_EXTRA_CLANG_ARGS = builtins.concatStringsSep " " [
+              "-resource-dir=${pkgs.libclang.lib}/lib/clang/${nixpkgs.lib.versions.major pkgs.libclang.version}"
+              "-isystem ${pkgs.libclang.lib}/lib/clang/${nixpkgs.lib.versions.major pkgs.libclang.version}/include"
+              "-isystem ${pkgs.glibc.dev}/include"
+              "-I ${pkgs.avahi.dev}/include"
+            ];
+          };
+
+          # Only when someone is looking: the banner would otherwise land in
+          # `nix develop -c ...` output, direnv reloads, CI logs and editor
+          # LSP startup.
+          shellHook = ''
+            if [ -t 1 ]; then
+              echo ""
+              cat banner.txt
+              echo ""
+              echo "═══════════════════════════════════════════════════════════"
+              echo "📌 nixpkgs: ${nixpkgs.shortRev or "unknown"} (${nixpkgsDate})"
+              echo "🦀 Rust: ${rustLabel}"
+              echo "───────────────────────────────────────────────────────────"
+              echo "💡 For 'cargo xtask itest', use the FHS env: nix run .#fhs"
+              echo "💡 To update nixpkgs or rust, consult the project README.md"
+              echo "═══════════════════════════════════════════════════════════"
+              echo ""
+            fi
+          '';
+        };
       in
       {
         # `cargo xtask itest` drives `connectedhomeip`, whose pigweed
@@ -131,48 +191,10 @@
 
         devShells = {
           # Normal development.
-          default = pkgs.mkShell {
-            packages = [
-              rustToolchain
+          default = mkDevShell rustToolchain "${rustChannel} ${rustVersion}";
 
-              pkgs.cargo-expand
-              pkgs.git
-              pkgs.pkg-config
-              pkgs.dbus
-              pkgs.avahi.dev
-              pkgs.libclang
-              pkgs.glibc.dev
-            ];
-
-            env = {
-              LIBCLANG_PATH = "${pkgs.libclang.lib}/lib";
-              BINDGEN_EXTRA_CLANG_ARGS = builtins.concatStringsSep " " [
-                "-resource-dir=${pkgs.libclang.lib}/lib/clang/${nixpkgs.lib.versions.major pkgs.libclang.version}"
-                "-isystem ${pkgs.libclang.lib}/lib/clang/${nixpkgs.lib.versions.major pkgs.libclang.version}/include"
-                "-isystem ${pkgs.glibc.dev}/include"
-                "-I ${pkgs.avahi.dev}/include"
-              ];
-            };
-
-            # Only when someone is looking: the banner would otherwise land in
-            # `nix develop -c ...` output, direnv reloads, CI logs and editor
-            # LSP startup.
-            shellHook = ''
-              if [ -t 1 ]; then
-                echo ""
-                cat banner.txt
-                echo ""
-                echo "═══════════════════════════════════════════════════════════"
-                echo "📌 nixpkgs: ${nixpkgs.shortRev or "unknown"} (${nixpkgsDate})"
-                echo "🦀 Rust: ${rustChannel} ${rustVersion}"
-                echo "───────────────────────────────────────────────────────────"
-                echo "💡 For 'cargo xtask itest', use the FHS env: nix run .#fhs"
-                echo "💡 To update nixpkgs or rust, consult the project README.md"
-                echo "═══════════════════════════════════════════════════════════"
-                echo ""
-              fi
-            '';
-          };
+          # Development against the MSRV: `nix develop .#msrv`.
+          msrv = mkDevShell msrvToolchain "stable ${msrvVersion} (MSRV)";
 
         } // nixpkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
           # So `nix develop .#fhs` works for muscle memory, though `nix run
