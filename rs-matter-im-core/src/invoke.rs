@@ -452,8 +452,8 @@ mod tests {
 
     use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, ToTLV};
     use crate::utils::storage::WriteBuf;
-    use crate::ImErrorCode;
     use crate::IM_REVISION;
+    use crate::{ImErrorCode, ImStatusErrorCode};
 
     use super::{
         CmdData, CmdPath, CmdResp, CmdStatus, GenericPath, IMStatusCode, InvRespTag, InvokeResp,
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!(endpoint, 3);
         assert_eq!(
             data.unwrap_err().code(),
-            ImErrorCode::Status(IMStatusCode::UnsupportedEndpoint)
+            ImErrorCode::Status(ImStatusErrorCode::UnsupportedEndpoint)
         );
         assert!(responses.next().is_none());
 
@@ -624,7 +624,7 @@ mod tests {
         assert_eq!(endpoint, 2);
         assert_eq!(
             result.unwrap_err().code(),
-            ImErrorCode::Status(IMStatusCode::Busy)
+            ImErrorCode::Status(ImStatusErrorCode::Busy)
         );
         assert!(statuses.next().is_none());
 

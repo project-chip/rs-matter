@@ -52,7 +52,7 @@ pub use command::*;
 pub use dataver::*;
 pub use error::{DmError, DmErrorCode};
 // For `DmErrorCode::Status`, and for the exported macros that create one
-pub use crate::im::IMStatusCode;
+pub use crate::im::{IMStatusCode, ImStatusErrorCode};
 pub use endpoint::*;
 pub use event::*;
 pub use groups::*;

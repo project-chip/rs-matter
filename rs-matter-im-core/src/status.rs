@@ -119,7 +119,7 @@ mod tests {
         // A peer that omits the revision still decodes
         wb.reset();
         wb.start_struct(&TLVTag::Anonymous).unwrap();
-        wb.u16(&TLVTag::Context(0), IMStatusCode::Success as u16)
+        wb.u16(&TLVTag::Context(0), IMStatusCode::Success.to_u8() as u16)
             .unwrap();
         wb.end_container().unwrap();
         let resp = StatusResp::from_tlv(&TLVElement::new(wb.as_slice())).unwrap();

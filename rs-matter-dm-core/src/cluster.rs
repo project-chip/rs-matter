@@ -220,7 +220,7 @@ impl<'a> Cluster<'a> {
             }
             other => {
                 error!("Attribute {:?} not supported", other);
-                return Err(DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into());
+                return Err(DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute).into());
             }
         }
 
@@ -242,7 +242,7 @@ impl<'a> Cluster<'a> {
             let attr = self
                 .attributes()
                 .nth(index)
-                .ok_or(DmErrorCode::Status(IMStatusCode::ConstraintError))?;
+                .ok_or(DmErrorCode::Status(ImStatusErrorCode::ConstraintError))?;
 
             tw.u32(tag, attr.id)?;
             debug!("    Attr: 0x{:02x},", attr.id);
@@ -279,7 +279,7 @@ impl<'a> Cluster<'a> {
             let cmd = self
                 .commands()
                 .nth(index)
-                .ok_or(DmErrorCode::Status(IMStatusCode::ConstraintError))?;
+                .ok_or(DmErrorCode::Status(ImStatusErrorCode::ConstraintError))?;
 
             tw.u32(tag, cmd.id)?;
             debug!("    Cmd: 0x{:02x}, ", cmd.id);
@@ -346,7 +346,7 @@ impl<'a> Cluster<'a> {
 
         if let Some(Some(index)) = index {
             if index >= count {
-                Err(DmErrorCode::Status(IMStatusCode::ConstraintError))?;
+                Err(DmErrorCode::Status(ImStatusErrorCode::ConstraintError))?;
             }
         }
 
@@ -374,7 +374,7 @@ impl<'a> Cluster<'a> {
             let event = self
                 .events()
                 .nth(index)
-                .ok_or(DmErrorCode::Status(IMStatusCode::ConstraintError))?;
+                .ok_or(DmErrorCode::Status(ImStatusErrorCode::ConstraintError))?;
 
             tw.u32(tag, event.id)?;
             debug!("    Event: 0x{:02x}, ", event.id);

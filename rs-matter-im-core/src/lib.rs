@@ -95,12 +95,14 @@ pub const IM_REVISION_TAG: u8 = 0xFF;
 /// A Matter global element tag.
 pub const FABRIC_INDEX_TAG: u8 = 0xFE;
 
-/// An enumeration of all possible error codes that can be returned by the Interaction Model.
+/// Every status of the Interaction Model except `Success`: the statuses that
+/// say a request failed.
+///
+/// The value of each variant is its value on the wire.
 #[derive(FromPrimitive, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
-pub enum IMStatusCode {
-    Success = 0,
+pub enum ImStatusErrorCode {
     Failure = 1,
     InvalidSubscription = 0x7D,
     UnsupportedAccess = 0x7E,
@@ -137,19 +139,131 @@ pub enum IMStatusCode {
     InvalidTransportType = 0xd1,
 }
 
+/// A status of the Interaction Model, as sent in a reply: `Success`, or the
+/// failure in `Error`.
+///
+/// Unlike [`ImStatusErrorCode`], this enum has no `#[repr(u8)]`, as it would
+/// make the enum two bytes. So the compiler picks the byte of `Success` in
+/// memory, and it is not the wire value `0`. Use [`IMStatusCode::to_u8`] or
+/// the TLV impls for the wire value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum IMStatusCode {
+    /// The request succeeded.
+    Success,
+    /// The request failed with this status.
+    Error(ImStatusErrorCode),
+}
+
+// TODO: Remove these consts once every crate names its failures as
+// `ImStatusErrorCode` (step 7b, commit 7 in `docs/error-refactor-issue-192.md`).
+// Until then, they keep a use like `IMStatusCode::Busy` compiling.
+#[allow(non_upper_case_globals)]
+impl IMStatusCode {
+    pub const Failure: Self = Self::Error(ImStatusErrorCode::Failure);
+    pub const InvalidSubscription: Self = Self::Error(ImStatusErrorCode::InvalidSubscription);
+    pub const UnsupportedAccess: Self = Self::Error(ImStatusErrorCode::UnsupportedAccess);
+    pub const UnsupportedEndpoint: Self = Self::Error(ImStatusErrorCode::UnsupportedEndpoint);
+    pub const InvalidAction: Self = Self::Error(ImStatusErrorCode::InvalidAction);
+    pub const UnsupportedCommand: Self = Self::Error(ImStatusErrorCode::UnsupportedCommand);
+    pub const InvalidCommand: Self = Self::Error(ImStatusErrorCode::InvalidCommand);
+    pub const UnsupportedAttribute: Self = Self::Error(ImStatusErrorCode::UnsupportedAttribute);
+    pub const ConstraintError: Self = Self::Error(ImStatusErrorCode::ConstraintError);
+    pub const UnsupportedWrite: Self = Self::Error(ImStatusErrorCode::UnsupportedWrite);
+    pub const ResourceExhausted: Self = Self::Error(ImStatusErrorCode::ResourceExhausted);
+    pub const NotFound: Self = Self::Error(ImStatusErrorCode::NotFound);
+    pub const UnreportableAttribute: Self = Self::Error(ImStatusErrorCode::UnreportableAttribute);
+    pub const InvalidDataType: Self = Self::Error(ImStatusErrorCode::InvalidDataType);
+    pub const UnsupportedRead: Self = Self::Error(ImStatusErrorCode::UnsupportedRead);
+    pub const DataVersionMismatch: Self = Self::Error(ImStatusErrorCode::DataVersionMismatch);
+    pub const Timeout: Self = Self::Error(ImStatusErrorCode::Timeout);
+    pub const UnsupportedNode: Self = Self::Error(ImStatusErrorCode::UnsupportedNode);
+    pub const Busy: Self = Self::Error(ImStatusErrorCode::Busy);
+    pub const AccessRestricted: Self = Self::Error(ImStatusErrorCode::AccessRestricted);
+    pub const UnsupportedCluster: Self = Self::Error(ImStatusErrorCode::UnsupportedCluster);
+    pub const NoUpstreamSubscription: Self = Self::Error(ImStatusErrorCode::NoUpstreamSubscription);
+    pub const NeedsTimedInteraction: Self = Self::Error(ImStatusErrorCode::NeedsTimedInteraction);
+    pub const UnsupportedEvent: Self = Self::Error(ImStatusErrorCode::UnsupportedEvent);
+    pub const PathsExhausted: Self = Self::Error(ImStatusErrorCode::PathsExhausted);
+    pub const TimedRequestMisMatch: Self = Self::Error(ImStatusErrorCode::TimedRequestMisMatch);
+    pub const FailSafeRequired: Self = Self::Error(ImStatusErrorCode::FailSafeRequired);
+    pub const InvalidInState: Self = Self::Error(ImStatusErrorCode::InvalidInState);
+    pub const NoCommandResponse: Self = Self::Error(ImStatusErrorCode::NoCommandResponse);
+    pub const TermsAndConditionsChanged: Self =
+        Self::Error(ImStatusErrorCode::TermsAndConditionsChanged);
+    pub const MaintenanceRequired: Self = Self::Error(ImStatusErrorCode::MaintenanceRequired);
+    pub const DynamicConstraintError: Self = Self::Error(ImStatusErrorCode::DynamicConstraintError);
+    pub const AlreadyExists: Self = Self::Error(ImStatusErrorCode::AlreadyExists);
+    pub const InvalidTransportType: Self = Self::Error(ImStatusErrorCode::InvalidTransportType);
+}
+
+impl IMStatusCode {
+    /// The value of this status on the wire.
+    #[inline]
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Success => 0,
+            Self::Error(e) => e as u8,
+        }
+    }
+
+    /// The failure, or `None` for `Success`.
+    #[inline]
+    pub const fn error(self) -> Option<ImStatusErrorCode> {
+        match self {
+            Self::Success => None,
+            Self::Error(e) => Some(e),
+        }
+    }
+
+    /// `Ok(())` for `Success`, and `Err` with the failure otherwise.
+    ///
+    /// For code that wants `?` or the other methods of `Result`.
+    #[inline]
+    pub const fn result(self) -> Result<(), ImStatusErrorCode> {
+        match self {
+            Self::Success => Ok(()),
+            Self::Error(e) => Err(e),
+        }
+    }
+}
+
+impl From<ImStatusErrorCode> for IMStatusCode {
+    fn from(e: ImStatusErrorCode) -> Self {
+        Self::Error(e)
+    }
+}
+
+/// `Success` for `Ok(())`, and the failure for `Err`.
+impl From<Result<(), ImStatusErrorCode>> for IMStatusCode {
+    fn from(result: Result<(), ImStatusErrorCode>) -> Self {
+        match result {
+            Ok(()) => Self::Success,
+            Err(e) => Self::Error(e),
+        }
+    }
+}
+
+/// Reads `0` as `Success`, and any other value as the `ImStatusErrorCode` with
+/// that value.
 impl FromTLV<'_> for IMStatusCode {
     fn from_tlv(t: &TLVElement) -> Result<Self, TlvError> {
-        FromPrimitive::from_u16(t.u16()?).ok_or_else(|| TlvErrorCode::InvalidValue.into())
+        match t.u16()? {
+            0 => Ok(Self::Success),
+            v => FromPrimitive::from_u16(v)
+                .map(Self::Error)
+                .ok_or_else(|| TlvErrorCode::InvalidValue.into()),
+        }
     }
 }
 
 impl ToTLV for IMStatusCode {
     fn to_tlv<W: TLVWrite>(&self, tag: &TLVTag, mut tw: W) -> Result<(), TlvError> {
-        tw.u16(tag, *self as _)
+        tw.u16(tag, self.to_u8() as _)
     }
 
     fn tlv_iter(&self, tag: TLVTag) -> impl Iterator<Item = Result<TLV<'_>, TlvError>> {
-        TLV::u16(tag, *self as _).into_tlv_iter()
+        TLV::u16(tag, self.to_u8() as _).into_tlv_iter()
     }
 }
 
@@ -246,7 +360,21 @@ mod tests {
     use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
     use crate::utils::storage::WriteBuf;
 
-    use super::{GenericPath, IMStatusCode, OpCode};
+    use super::{GenericPath, IMStatusCode, ImStatusErrorCode, OpCode};
+
+    #[test]
+    fn status_result_round_trip() {
+        assert_eq!(IMStatusCode::Success.result(), Ok(()));
+        assert_eq!(
+            IMStatusCode::Error(ImStatusErrorCode::Busy).result(),
+            Err(ImStatusErrorCode::Busy)
+        );
+        assert_eq!(IMStatusCode::from(Ok(())), IMStatusCode::Success);
+        assert_eq!(
+            IMStatusCode::from(Err(ImStatusErrorCode::Busy)),
+            IMStatusCode::Error(ImStatusErrorCode::Busy)
+        );
+    }
 
     #[test]
     fn generic_path_wildcard_helpers() {

@@ -208,7 +208,7 @@ pub fn handler_adaptor(
                 _ => {
                     #krate::dm::log_attr_not_supported(ctx.attr());
 
-                    Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedAttribute).into())
+                    Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into())
                 }
             }
         )
@@ -216,7 +216,7 @@ pub fn handler_adaptor(
         quote!(
             #krate::dm::log_attr_not_supported(ctx.attr());
 
-            Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedAttribute).into())
+            Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into())
         )
     };
 
@@ -227,7 +227,7 @@ pub fn handler_adaptor(
                 _ => {
                     #krate::dm::log_attr_not_supported(ctx.attr());
 
-                    return Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedAttribute).into());
+                    return Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into());
                 }
             }
         )
@@ -235,7 +235,7 @@ pub fn handler_adaptor(
         quote!(
             #krate::dm::log_attr_not_supported(ctx.attr());
 
-            return Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedAttribute).into());
+            return Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into());
         )
     };
 
@@ -246,7 +246,7 @@ pub fn handler_adaptor(
                 _ => {
                     #krate::dm::log_cmd_not_supported(ctx.cmd());
 
-                    return Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedCommand).into());
+                    return Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedCommand).into());
                 }
             }
         )
@@ -254,7 +254,7 @@ pub fn handler_adaptor(
         quote!(
             #krate::dm::log_cmd_not_supported(ctx.cmd());
 
-            return Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedCommand).into());
+            return Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedCommand).into());
         )
     };
 
@@ -305,7 +305,7 @@ pub fn handler_adaptor(
                 ctx.attr().check_dataver(self.0.dataver())?;
 
                 if ctx.attr().is_system() {
-                    return Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::InvalidAction).into())
+                    return Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::InvalidAction).into())
                 }
 
                 #write_stream
@@ -1627,7 +1627,7 @@ mod tests {
                                     _ => {
                                         rs_matter_crate::dm::log_attr_not_supported(ctx.attr());
                                         Err(rs_matter_crate::dm::DmErrorCode::Status(
-                                            rs_matter_crate::im::IMStatusCode::UnsupportedAttribute,
+                                            rs_matter_crate::im::ImStatusErrorCode::UnsupportedAttribute,
                                         )
                                         .into())
                                     }
@@ -1645,7 +1645,7 @@ mod tests {
                         ctx.attr().check_dataver(self.0.dataver())?;
                         if ctx.attr().is_system() {
                             return Err(rs_matter_crate::dm::DmErrorCode::Status(
-                                rs_matter_crate::im::IMStatusCode::InvalidAction,
+                                rs_matter_crate::im::ImStatusErrorCode::InvalidAction,
                             )
                             .into());
                         }
@@ -1700,7 +1700,7 @@ mod tests {
                             _ => {
                                 rs_matter_crate::dm::log_attr_not_supported(ctx.attr());
                                 return Err(rs_matter_crate::dm::DmErrorCode::Status(
-                                    rs_matter_crate::im::IMStatusCode::UnsupportedAttribute,
+                                    rs_matter_crate::im::ImStatusErrorCode::UnsupportedAttribute,
                                 )
                                 .into());
                             }
@@ -1798,7 +1798,7 @@ mod tests {
                             _ => {
                                 rs_matter_crate::dm::log_cmd_not_supported(ctx.cmd());
                                 return Err(rs_matter_crate::dm::DmErrorCode::Status(
-                                    rs_matter_crate::im::IMStatusCode::UnsupportedCommand,
+                                    rs_matter_crate::im::ImStatusErrorCode::UnsupportedCommand,
                                 )
                                 .into());
                             }

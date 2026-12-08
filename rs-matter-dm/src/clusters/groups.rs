@@ -247,14 +247,14 @@ impl ClusterHandler for GroupsHandler<'_> {
         // Validate constraints
         if (group_id == 0) || (group_name.len() > 16) {
             return response
-                .status(IMStatusCode::ConstraintError as u8)?
+                .status(IMStatusCode::ConstraintError.to_u8())?
                 .group_id(group_id)?
                 .end();
         }
 
         let status = self.add_group(&ctx, fab_idx, group_id, group_name)?;
 
-        response.status(status as u8)?.group_id(group_id)?.end()
+        response.status(status.to_u8())?.group_id(group_id)?.end()
     }
 
     fn handle_view_group<P: TLVBuilderParent>(
@@ -269,7 +269,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         // Validate constraints
         if group_id == 0 {
             return response
-                .status(IMStatusCode::ConstraintError as u8)?
+                .status(IMStatusCode::ConstraintError.to_u8())?
                 .group_id(group_id)?
                 .group_name("")?
                 .end();
@@ -283,7 +283,7 @@ impl ClusterHandler for GroupsHandler<'_> {
             if let Some(entry) = fabric.groups().get(group_id) {
                 if entry.endpoints.contains(&endpoint_id) {
                     return response
-                        .status(IMStatusCode::Success as u8)?
+                        .status(IMStatusCode::Success.to_u8())?
                         .group_id(group_id)?
                         .group_name(entry.group_name.as_str())?
                         .end();
@@ -291,7 +291,7 @@ impl ClusterHandler for GroupsHandler<'_> {
             }
 
             response
-                .status(IMStatusCode::NotFound as u8)?
+                .status(IMStatusCode::NotFound.to_u8())?
                 .group_id(group_id)?
                 .group_name("")?
                 .end()
@@ -388,7 +388,7 @@ impl ClusterHandler for GroupsHandler<'_> {
             self.notify_aux(&ctx, fab_idx);
         }
 
-        response.status(status as u8)?.group_id(group_id)?.end()
+        response.status(status.to_u8())?.group_id(group_id)?.end()
     }
 
     fn handle_remove_all_groups(&self, ctx: impl InvokeContext) -> Result<(), Error> {

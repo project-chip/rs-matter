@@ -180,7 +180,7 @@ pub fn attribute_id(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStr
             type Error = #krate::dm::DmError;
 
             fn try_from(id: #krate::dm::AttrId) -> Result<Self, Self::Error> {
-                AttributeId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedAttribute).into())
+                AttributeId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into())
             }
         }
 
@@ -267,7 +267,7 @@ pub fn command_id(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStrea
                 type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::CmdId) -> Result<Self, Self::Error> {
-                    CommandId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedCommand).into())
+                    CommandId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedCommand).into())
                 }
             }
         )
@@ -277,7 +277,7 @@ pub fn command_id(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStrea
                 type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::CmdId) -> Result<Self, Self::Error> {
-                    Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedCommand).into())
+                    Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedCommand).into())
                 }
             }
         )
@@ -379,7 +379,7 @@ pub fn command_response_id(entities: &EntityContext, context: &IdlGenerateContex
                 type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::CmdId) -> Result<Self, Self::Error> {
-                    CommandResponseId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedCommand).into())
+                    CommandResponseId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedCommand).into())
                 }
             }
         )
@@ -389,7 +389,7 @@ pub fn command_response_id(entities: &EntityContext, context: &IdlGenerateContex
                 type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::CmdId) -> Result<Self, Self::Error> {
-                    Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedCommand).into())
+                    Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedCommand).into())
                 }
             }
         )
@@ -483,7 +483,7 @@ pub fn event_id(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStream 
                 type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::EventId) -> Result<Self, Self::Error> {
-                    EventId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedEvent).into())
+                    EventId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedEvent).into())
                 }
             }
         )
@@ -493,7 +493,7 @@ pub fn event_id(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStream 
                 type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::EventId) -> Result<Self, Self::Error> {
-                    Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedEvent).into())
+                    Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedEvent).into())
                 }
             }
         )

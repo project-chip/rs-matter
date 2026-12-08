@@ -27,8 +27,8 @@ use strum::{EnumDiscriminants, FromRepr};
 
 use rs_matter::dm::{
     Access, ArrayAttributeWrite, Attribute, Cluster, Command, Dataver, DmError, DmErrorCode, Event,
-    Handler, IMStatusCode, InvokeContext, InvokeReply, MatchContext, NonBlockingHandler, Quality,
-    ReadContext, ReadReply, Reply, WriteContext,
+    Handler, IMStatusCode, ImStatusErrorCode, InvokeContext, InvokeReply, MatchContext,
+    NonBlockingHandler, Quality, ReadContext, ReadReply, Reply, WriteContext,
 };
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::tlv::{TLVArray, TLVElement, TLVTag, TLVWrite};
@@ -196,10 +196,9 @@ impl EchoHandler {
                             }
 
                             if let Some(Some(index)) = list_index.as_ref() {
-                                let data = tc
-                                    .write_list
-                                    .get(*index as usize)
-                                    .ok_or(DmErrorCode::Status(IMStatusCode::ConstraintError))?;
+                                let data = tc.write_list.get(*index as usize).ok_or(
+                                    DmErrorCode::Status(ImStatusErrorCode::ConstraintError),
+                                )?;
                                 tw.u16(&TLVTag::Anonymous, *data)?;
                             } else {
                                 for data in &tc.write_list {

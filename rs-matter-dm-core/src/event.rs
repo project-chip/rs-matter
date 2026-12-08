@@ -70,7 +70,7 @@ macro_rules! event_enum {
 
             fn try_from(id: $crate::EventId) -> Result<Self, Self::Error> {
                 <$en>::from_repr(id).ok_or_else(|| {
-                    $crate::DmErrorCode::Status($crate::IMStatusCode::UnsupportedEvent).into()
+                    $crate::DmErrorCode::Status($crate::ImStatusErrorCode::UnsupportedEvent).into()
                 })
             }
         }

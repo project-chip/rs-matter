@@ -29,8 +29,8 @@ use crate::utils::futures::{select, Coalesce};
 use crate::utils::storage::pooled::ByteBuffers;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 use crate::{
-    DmError, DmErrorCode, EventId, EventNumber, EventTLVWrite, IMStatusCode, ImStats, Metadata,
-    EVENT_DATA_TAG,
+    DmError, DmErrorCode, EventId, EventNumber, EventTLVWrite, ImStats, ImStatusErrorCode,
+    Metadata, EVENT_DATA_TAG,
 };
 
 use super::{
@@ -608,12 +608,12 @@ pub trait Handler: MaybeSendSync {
 
     /// Write into the requested attribute using the provided data.
     fn write(&self, _ctx: impl WriteContext) -> Result<(), DmError> {
-        Err(DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into())
+        Err(DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute).into())
     }
 
     /// Invoke the requested command with the provided data and encode the result using the provided reply type.
     fn invoke(&self, _ctx: impl InvokeContext, _reply: impl InvokeReply) -> Result<(), DmError> {
-        Err(DmErrorCode::Status(IMStatusCode::UnsupportedCommand).into())
+        Err(DmErrorCode::Status(ImStatusErrorCode::UnsupportedCommand).into())
     }
 
     /// Bump the per-cluster `Dataver` for the cluster handler matching
@@ -827,15 +827,15 @@ impl Handler for EmptyHandler {
         // (under the metadata lock) and dispatch (lock released). In
         // both cases the safest, most informative IM status is
         // `UnsupportedEndpoint`.
-        Err(DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into())
+        Err(DmErrorCode::Status(ImStatusErrorCode::UnsupportedEndpoint).into())
     }
 
     fn write(&self, _ctx: impl WriteContext) -> Result<(), DmError> {
-        Err(DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into())
+        Err(DmErrorCode::Status(ImStatusErrorCode::UnsupportedEndpoint).into())
     }
 
     fn invoke(&self, _ctx: impl InvokeContext, _reply: impl InvokeReply) -> Result<(), DmError> {
-        Err(DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into())
+        Err(DmErrorCode::Status(ImStatusErrorCode::UnsupportedEndpoint).into())
     }
 
     fn bump_dataver(&self, _ctx: impl MatchContext) {
@@ -1016,8 +1016,8 @@ mod asynch {
     use crate::utils::error::Error;
     use crate::utils::futures::{select, Coalesce};
     use crate::{
-        DmError, DmErrorCode, HandlerContext, IMStatusCode, InvokeReply, MatchContext, Matcher,
-        ReadReply,
+        DmError, DmErrorCode, HandlerContext, ImStatusErrorCode, InvokeReply, MatchContext,
+        Matcher, ReadReply,
     };
 
     use crate::utils::sync::{MaybeSend, MaybeSendSync};
@@ -1051,9 +1051,10 @@ mod asynch {
             &self,
             _ctx: impl WriteContext,
         ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
-            core::future::ready(Err(
-                DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into()
-            ))
+            core::future::ready(Err(DmErrorCode::Status(
+                ImStatusErrorCode::UnsupportedAttribute,
+            )
+            .into()))
         }
 
         /// Invoke the requested command with the provided data and encode the result using the provided reply type.
@@ -1064,9 +1065,10 @@ mod asynch {
             _ctx: impl InvokeContext,
             _reply: impl InvokeReply,
         ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
-            core::future::ready(Err(
-                DmErrorCode::Status(IMStatusCode::UnsupportedCommand).into()
-            ))
+            core::future::ready(Err(DmErrorCode::Status(
+                ImStatusErrorCode::UnsupportedCommand,
+            )
+            .into()))
         }
 
         /// Bump the per-cluster `Dataver` for the cluster handler matching
@@ -1258,15 +1260,17 @@ mod asynch {
             // See the blocking-`Handler` impl for the rationale on
             // returning `EndpointNotFound` rather than
             // `AttributeNotFound` here.
-            core::future::ready(Err(
-                DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into()
-            ))
+            core::future::ready(Err(DmErrorCode::Status(
+                ImStatusErrorCode::UnsupportedEndpoint,
+            )
+            .into()))
         }
 
         fn write(&self, _ctx: impl WriteContext) -> impl Future<Output = Result<(), DmError>> {
-            core::future::ready(Err(
-                DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into()
-            ))
+            core::future::ready(Err(DmErrorCode::Status(
+                ImStatusErrorCode::UnsupportedEndpoint,
+            )
+            .into()))
         }
 
         fn invoke(
@@ -1274,9 +1278,10 @@ mod asynch {
             _ctx: impl InvokeContext,
             _reply: impl InvokeReply,
         ) -> impl Future<Output = Result<(), DmError>> {
-            core::future::ready(Err(
-                DmErrorCode::Status(IMStatusCode::UnsupportedEndpoint).into()
-            ))
+            core::future::ready(Err(DmErrorCode::Status(
+                ImStatusErrorCode::UnsupportedEndpoint,
+            )
+            .into()))
         }
 
         fn bump_dataver(&self, _ctx: impl MatchContext) {
@@ -1391,7 +1396,7 @@ mod asynch {
 mod tests {
     use core::cell::Cell;
 
-    use crate::{Async, Cluster, DmError, DmErrorCode, Endpoint, IMStatusCode, Node};
+    use crate::{Async, Cluster, DmError, DmErrorCode, Endpoint, ImStatusErrorCode, Node};
 
     use super::{
         DataModel, EmptyHandler, Handler, MatchContext, NonBlockingHandler, ReadContext, ReadReply,
@@ -1402,7 +1407,7 @@ mod tests {
 
     impl Handler for Counting {
         fn read(&self, _ctx: impl ReadContext, _reply: impl ReadReply) -> Result<(), DmError> {
-            Err(DmErrorCode::Status(IMStatusCode::UnsupportedAttribute).into())
+            Err(DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute).into())
         }
 
         fn bump_dataver(&self, _ctx: impl MatchContext) {
