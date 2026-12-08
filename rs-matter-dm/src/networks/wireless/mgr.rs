@@ -35,17 +35,28 @@ pub const MAX_CREDS_SIZE: usize = 256;
 
 /// The pauses in ms between the attempts of `ConnectNetwork` to connect, within
 /// `NetCtl::connect_max_time_seconds` (see `connect_with_retries`)
-pub const CONNECT_NETWORK_DELAYS_MS: &[u32] = &[2_000, 5_000, 10_000];
+///
+/// Short, as the commissioner waits for the outcome, and that time bounds the attempts anyway
+pub const CONNECT_NETWORK_DELAYS_MS: &[u32] = &[500, 1_000, 2_000, 2_000, 2_000];
 
 /// The pauses in ms between the attempts of the wireless manager to connect to a network,
 /// before it moves on to the next network
 const MGR_CONNECT_DELAYS_MS: &[u32] = &[2_000, 5_000];
 
+/// The pause in ms of the wireless manager after it failed to connect to each of the networks,
+/// before it tries them again. It doubles after each such round, up to
+/// `MGR_ROUND_DELAY_MAX_MS`, and starts over once connected
+const MGR_ROUND_DELAY_MIN_MS: u32 = 1_000;
+
+/// The longest pause in ms of the wireless manager between two rounds over the networks
+const MGR_ROUND_DELAY_MAX_MS: u32 = 300_000;
+
 /// A wireless manager that - post commissioning - tries to maintain the wireless connectivity.
 ///
 /// It does so by by connecting to the networks in a round-robin fashion
 /// and retrying multiple times the current network in case of a failure,
-/// prior to moving to the next network.
+/// prior to moving to the next network. After a round in which it could connect
+/// to none of them, it waits for longer and longer before the next round.
 ///
 /// Run by the Network Commissioning handler owning the networks store.
 pub(crate) struct WirelessMgr<'a, N, T, F> {
@@ -87,7 +98,8 @@ where
     ///
     /// This function will try to connect to the networks in a round-robin fashion
     /// and will retry multiple times the current network in case of a failure, prior to
-    /// moving to the next network.
+    /// moving to the next network. After a round in which it could connect to none of them,
+    /// it waits for longer and longer before the next round.
     pub async fn run(&mut self) -> Result<(), Error> {
         loop {
             // Stay hands-off while the store is unmanaged: either the device
@@ -143,7 +155,20 @@ where
             on_connection(false);
         }
 
+        // The networks do not change while this runs (`run` starts it over when they do),
+        // so neither does their count
+        let mut networks_count = 0;
+        networks.access(|networks| {
+            networks.networks(&mut |_| {
+                networks_count += 1;
+
+                Ok(())
+            })
+        })?;
+
         let mut network_id = OwnedWirelessNetworkId::new();
+        let mut failed_count = 0;
+        let mut round_delay_ms = MGR_ROUND_DELAY_MIN_MS;
 
         loop {
             let creds = Self::next_creds(
@@ -178,9 +203,28 @@ where
                         break;
                     }
 
+                    failed_count = 0;
+                    round_delay_ms = MGR_ROUND_DELAY_MIN_MS;
+
                     on_connection(true);
                     Self::wait_while_connected_status(net_ctl, true).await?;
                     on_connection(false);
+                }
+
+                failed_count += 1;
+
+                if failed_count >= networks_count {
+                    // None of the networks connected: wait before trying them again, so that
+                    // a network that is down for long does not get an attempt every few seconds
+                    warn!(
+                        "Failed to connect to any network, trying again in {}ms",
+                        round_delay_ms
+                    );
+
+                    Timer::after_millis(round_delay_ms.into()).await;
+
+                    failed_count = 0;
+                    round_delay_ms = (round_delay_ms * 2).min(MGR_ROUND_DELAY_MAX_MS);
                 }
             } else {
                 // No networks to connect to, wait for a change in the networks state before trying again
