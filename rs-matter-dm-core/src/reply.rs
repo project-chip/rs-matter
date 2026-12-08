@@ -15,9 +15,8 @@
  *    limitations under the License.
  */
 
-use crate::error::Error;
 use crate::im::{AttrDataTag, AttrPath, AttrRespTag, CmdDataTag, CmdPath, CmdRespTag};
-use crate::tlv::{TLVTag, TLVWrite, TagType, ToTLV};
+use crate::tlv::{TLVTag, TLVWrite, TagType, TlvError, ToTLV};
 use crate::utils::sync::MaybeSend;
 
 use super::{AttrDetails, CmdDetails};
@@ -28,7 +27,7 @@ pub trait Reply: MaybeSend {
     const TAG: TagType;
 
     /// Set the TLV value of the reply and complete.
-    fn set<T: ToTLV>(self, value: T) -> Result<(), Error>;
+    fn set<T: ToTLV>(self, value: T) -> Result<(), TlvError>;
 
     /// Return the tag to use if writing the TLV reply data in smaller chunks by using the `writer` method
     /// (as opposed to just calling `set`).
@@ -44,20 +43,20 @@ pub trait Reply: MaybeSend {
     fn writer(&mut self) -> impl TLVWrite + Send + '_;
 
     /// Complete the manual TLV write of the reply.
-    fn complete(self) -> Result<(), Error>;
+    fn complete(self) -> Result<(), TlvError>;
 }
 
 /// A trait for encoding the attribute value for an attribute read operation.
 pub trait ReadReply: MaybeSend {
     /// Return the reply data writer for an attribute, if the given `dataver` is still the latest
     /// cluster dataver.
-    fn with_dataver(self, dataver: u32) -> Result<Option<impl Reply>, Error>;
+    fn with_dataver(self, dataver: u32) -> Result<Option<impl Reply>, TlvError>;
 }
 
 /// A trait for encoding the result from a command invoke operation.
 pub trait InvokeReply: MaybeSend {
     /// Return the reply data writer for a command with the provided Command ID.
-    fn with_command(self, cmd: u32) -> Result<impl Reply, Error>;
+    fn with_command(self, cmd: u32) -> Result<impl Reply, TlvError>;
 }
 
 /// A concrete implementation of the `ReadReply` trait for encoding attribute data.
@@ -84,7 +83,7 @@ impl<T> ReadReply for ReadReplyInstance<T>
 where
     T: TLVWrite + Send,
 {
-    fn with_dataver(self, dataver: u32) -> Result<Option<impl Reply>, Error> {
+    fn with_dataver(self, dataver: u32) -> Result<Option<impl Reply>, TlvError> {
         if self
             .dataver_filter
             .map(|dataver_filter| dataver_filter != dataver)
@@ -135,12 +134,12 @@ where
 {
     const TAG: TagType = Self::TAG;
 
-    fn set<P: ToTLV>(mut self, value: P) -> Result<(), Error> {
+    fn set<P: ToTLV>(mut self, value: P) -> Result<(), TlvError> {
         value.to_tlv(&Self::TAG, &mut self.tw)?;
         self.complete()
     }
 
-    fn complete(mut self) -> Result<(), Error> {
+    fn complete(mut self) -> Result<(), TlvError> {
         self.tw.end_container()?;
         self.tw.end_container()?;
 
@@ -180,7 +179,7 @@ impl<T> InvokeReply for InvokeReplyInstance<T>
 where
     T: TLVWrite + Send,
 {
-    fn with_command(mut self, cmd: u32) -> Result<impl Reply, Error> {
+    fn with_command(mut self, cmd: u32) -> Result<impl Reply, TlvError> {
         let mut writer = CmdInvokeReplyInstance::new(self.tw, self.command_ref);
         let mut tw = writer.writer();
 
@@ -226,12 +225,12 @@ where
 {
     const TAG: TagType = Self::TAG;
 
-    fn set<P: ToTLV>(mut self, value: P) -> Result<(), Error> {
+    fn set<P: ToTLV>(mut self, value: P) -> Result<(), TlvError> {
         value.to_tlv(&Self::TAG, &mut self.tw)?;
         self.complete()
     }
 
-    fn complete(mut self) -> Result<(), Error> {
+    fn complete(mut self) -> Result<(), TlvError> {
         if let Some(command_ref) = self.command_ref {
             self.tw
                 .u16(&TLVTag::Context(CmdDataTag::CommandRef as _), command_ref)?;

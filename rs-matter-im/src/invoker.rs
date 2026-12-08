@@ -114,6 +114,9 @@ where
                 ReadReplyInstance::new(attr, tw),
             )
             .await
+            // TODO: Use the `DmError` of the handler itself in the `im` step, rather
+            // than turn it back into the legacy `Error`
+            .map_err(Into::into)
     }
 
     pub async fn process_write(
@@ -191,6 +194,9 @@ where
                 data,
             ))
             .await
+            // TODO: Use the `DmError` of the handler itself in the `im` step, rather
+            // than turn it back into the legacy `Error`
+            .map_err(Into::into)
     }
 
     /// Process one expanded invoke item.
@@ -277,6 +283,9 @@ where
                 InvokeReplyInstance::new(cmd, tw),
             )
             .await
+            // TODO: Use the `DmError` of the handler itself in the `im` step, rather
+            // than turn it back into the legacy `Error`
+            .map_err(Into::into)
     }
 }
 

@@ -177,10 +177,10 @@ pub fn attribute_id(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStr
         }
 
         impl core::convert::TryFrom<#krate::dm::AttrId> for AttributeId {
-            type Error = #krate::error::Error;
+            type Error = #krate::dm::DmError;
 
             fn try_from(id: #krate::dm::AttrId) -> Result<Self, Self::Error> {
-                AttributeId::from_repr(id).ok_or_else(|| #krate::error::ErrorCode::AttributeNotFound.into())
+                AttributeId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedAttribute).into())
             }
         }
 
@@ -264,20 +264,20 @@ pub fn command_id(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStrea
     let try_from = if !commands.is_empty() {
         quote!(
             impl core::convert::TryFrom<#krate::dm::CmdId> for CommandId {
-                type Error = #krate::error::Error;
+                type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::CmdId) -> Result<Self, Self::Error> {
-                    CommandId::from_repr(id).ok_or_else(|| #krate::error::ErrorCode::CommandNotFound.into())
+                    CommandId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedCommand).into())
                 }
             }
         )
     } else {
         quote!(
             impl core::convert::TryFrom<#krate::dm::CmdId> for CommandId {
-                type Error = #krate::error::Error;
+                type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::CmdId) -> Result<Self, Self::Error> {
-                    Err(#krate::error::ErrorCode::CommandNotFound.into())
+                    Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedCommand).into())
                 }
             }
         )
@@ -376,20 +376,20 @@ pub fn command_response_id(entities: &EntityContext, context: &IdlGenerateContex
     let try_from = if !command_responses.is_empty() {
         quote!(
             impl core::convert::TryFrom<#krate::dm::CmdId> for CommandResponseId {
-                type Error = #krate::error::Error;
+                type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::CmdId) -> Result<Self, Self::Error> {
-                    CommandResponseId::from_repr(id).ok_or_else(|| #krate::error::ErrorCode::CommandNotFound.into())
+                    CommandResponseId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedCommand).into())
                 }
             }
         )
     } else {
         quote!(
             impl core::convert::TryFrom<#krate::dm::CmdId> for CommandResponseId {
-                type Error = #krate::error::Error;
+                type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::CmdId) -> Result<Self, Self::Error> {
-                    Err(#krate::error::ErrorCode::CommandNotFound.into())
+                    Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedCommand).into())
                 }
             }
         )
@@ -480,20 +480,20 @@ pub fn event_id(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStream 
     let try_from = if !events.is_empty() {
         quote!(
             impl core::convert::TryFrom<#krate::dm::EventId> for EventId {
-                type Error = #krate::error::Error;
+                type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::EventId) -> Result<Self, Self::Error> {
-                    EventId::from_repr(id).ok_or_else(|| #krate::error::ErrorCode::EventNotFound.into())
+                    EventId::from_repr(id).ok_or_else(|| #krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedEvent).into())
                 }
             }
         )
     } else {
         quote!(
             impl core::convert::TryFrom<#krate::dm::EventId> for EventId {
-                type Error = #krate::error::Error;
+                type Error = #krate::dm::DmError;
 
                 fn try_from(id: #krate::dm::EventId) -> Result<Self, Self::Error> {
-                    Err(#krate::error::ErrorCode::EventNotFound.into())
+                    Err(#krate::dm::DmErrorCode::Status(#krate::im::IMStatusCode::UnsupportedEvent).into())
                 }
             }
         )

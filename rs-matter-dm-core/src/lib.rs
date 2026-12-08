@@ -36,10 +36,6 @@ use rs_matter_im_core as im;
 use rs_matter_tlv as tlv;
 use rs_matter_utils as utils;
 
-// Public, for the exported macros
-#[doc(hidden)]
-pub use rs_matter_utils::error;
-
 #[cfg(feature = "alloc")]
 extern crate alloc;
 
@@ -54,6 +50,9 @@ pub use buffer::*;
 pub use cluster::*;
 pub use command::*;
 pub use dataver::*;
+pub use error::{DmError, DmErrorCode};
+// For `DmErrorCode::Status`, and for the exported macros that create one
+pub use crate::im::IMStatusCode;
 pub use endpoint::*;
 pub use event::*;
 pub use groups::*;
@@ -72,6 +71,7 @@ mod cluster;
 mod command;
 mod dataver;
 mod endpoint;
+mod error;
 mod event;
 mod groups;
 mod handler;

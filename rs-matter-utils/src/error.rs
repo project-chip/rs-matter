@@ -622,9 +622,16 @@ use crate::io;
 #[derive(Debug, PartialEq, Eq, Clone, Copy, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ErrorCode {
-    // The codes `TlvErrorCode` maps to come first and in its order, so that
+    // The codes that `TlvErrorCode` maps to come first and in its order, and
+    // each TLV code has the value of its legacy code, so that
     // `From<TlvErrorCode> for Error` compiles to nothing.
-    InvalidData,
+    //
+    // They start at 2 because the TLV codes must not have the values of
+    // `IMStatusCode::Success` (0) and `IMStatusCode::Failure` (1): an error
+    // code can hold both the TLV codes and the IM status codes, e.g. the
+    // error of `rs-matter-dm-core`. See "Code values" in
+    // `docs/error-refactor-issue-192.md`.
+    InvalidData = 2,
     TLVTypeMismatch,
     NotFound,
     Invalid,
@@ -810,6 +817,47 @@ impl Error {
     #[cfg(all(feature = "alloc", feature = "backtrace"))]
     pub fn details(&self) -> Option<&(dyn core::error::Error + Send + Sync + 'static)> {
         self.inner.as_ref().map(|err| err.as_ref())
+    }
+
+    /// Convert into an [`Error2`] with the given code.
+    ///
+    /// This is for the bridges from the legacy `Error` into the error of a crate
+    /// that has been converted. It works like [`Error2::convert`]: with `alloc`
+    /// and `backtrace`, the new error captures its own backtrace and keeps this
+    /// one as its source. Otherwise only the code is kept.
+    ///
+    /// With `error-location`, the new error has the places of this one, followed
+    /// by the place of the conversion.
+    #[cfg_attr(feature = "error-location", track_caller)]
+    pub fn convert<U: MatterError>(self, code: U) -> Error2<U> {
+        let locations = self.locations.with_caller();
+
+        #[cfg(all(feature = "alloc", feature = "backtrace"))]
+        {
+            if self.keep_as_source() {
+                return Error2::new_with_details_at(code, Box::new(self), locations);
+            }
+        }
+
+        Error2::new_at(code, locations)
+    }
+
+    /// Whether a conversion into another error keeps this one as its source.
+    ///
+    /// Not when backtraces are disabled at run time and this error has no source
+    /// of its own: it would add only its code, at the cost of an allocation.
+    #[cfg(all(feature = "alloc", feature = "backtrace"))]
+    fn keep_as_source(&self) -> bool {
+        #[cfg(feature = "std")]
+        {
+            self.inner.is_some()
+                || self.backtrace.status() == std::backtrace::BacktraceStatus::Captured
+        }
+
+        #[cfg(not(feature = "std"))]
+        {
+            true
+        }
     }
 }
 
@@ -1477,6 +1525,24 @@ mod tests {
             err = err.convert(LowCode::Low);
         }
         assert_eq!(err.locations().count(), super::MAX_ERROR_LOCATIONS);
+    }
+
+    /// Converting a legacy `Error` into an `Error2` keeps where the legacy error
+    /// was created, and adds the place of the conversion.
+    #[cfg(feature = "error-location")]
+    #[test]
+    fn legacy_convert_keeps_locations() {
+        let created = line!() + 1;
+        let err = Error::new(ErrorCode::Busy);
+        let converted = line!() + 1;
+        let err = err.convert(LowCode::Low);
+
+        let expected: Vec<_> = [created, converted]
+            .into_iter()
+            .take(super::MAX_ERROR_LOCATIONS)
+            .collect();
+        let found: Vec<_> = err.locations().map(|location| location.line()).collect();
+        assert_eq!(found, expected);
     }
 
     #[cfg(not(feature = "error-location"))]

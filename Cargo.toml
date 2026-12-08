@@ -37,6 +37,8 @@ repository = "https://github.com/project-chip/rs-matter"
 keywords = ["matter", "smart", "smart-home", "IoT"]
 categories = ["embedded", "network-programming"]
 license = "Apache-2.0"
+# TODO MSRV update: when raising this, search the repo for "TODO MSRV" and
+# fix each site that the new version unblocks. Each site names the version it needs.
 rust-version = "1.92"
 
 [profile.dev]

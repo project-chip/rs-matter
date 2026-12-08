@@ -70,10 +70,12 @@ macro_rules! commands {
 macro_rules! command_enum {
     ($en:ty) => {
         impl core::convert::TryFrom<$crate::CmdId> for $en {
-            type Error = $crate::error::Error;
+            type Error = $crate::DmError;
 
             fn try_from(id: $crate::CmdId) -> Result<Self, Self::Error> {
-                <$en>::from_repr(id).ok_or_else(|| $crate::error::ErrorCode::CommandNotFound.into())
+                <$en>::from_repr(id).ok_or_else(|| {
+                    $crate::DmErrorCode::Status($crate::IMStatusCode::UnsupportedCommand).into()
+                })
             }
         }
     };

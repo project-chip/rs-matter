@@ -66,10 +66,12 @@ macro_rules! events {
 macro_rules! event_enum {
     ($en:ty) => {
         impl core::convert::TryFrom<$crate::EventId> for $en {
-            type Error = $crate::error::Error;
+            type Error = $crate::DmError;
 
             fn try_from(id: $crate::EventId) -> Result<Self, Self::Error> {
-                <$en>::from_repr(id).ok_or_else(|| $crate::error::ErrorCode::EventNotFound.into())
+                <$en>::from_repr(id).ok_or_else(|| {
+                    $crate::DmErrorCode::Status($crate::IMStatusCode::UnsupportedEvent).into()
+                })
             }
         }
     };

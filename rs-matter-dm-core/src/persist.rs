@@ -19,9 +19,9 @@
 
 use cfg_if::cfg_if;
 
-use crate::error::Error;
 use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
 use crate::utils::cell::RefCell;
+use crate::utils::error::Error;
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
@@ -569,7 +569,7 @@ mod fileio {
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
 
-    use crate::error::Error;
+    use crate::utils::error::{Error, ErrorCode};
 
     use super::KvBlobStore;
 
@@ -611,7 +611,7 @@ mod fileio {
                             let mut probe = [0u8; 1];
 
                             if file.read(&mut probe)? != 0 {
-                                Err(crate::error::ErrorCode::BufferTooSmall)?;
+                                Err(ErrorCode::BufferTooSmall)?;
                             }
 
                             break;
@@ -720,7 +720,7 @@ mod fileio {
 
             if let Some(blob) = blobs.get(&key) {
                 if blob.len() > buf.len() {
-                    Err(crate::error::ErrorCode::BufferTooSmall)?;
+                    Err(ErrorCode::BufferTooSmall)?;
                 }
 
                 buf[..blob.len()].copy_from_slice(blob);
@@ -834,7 +834,7 @@ mod mem {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::vec::Vec;
 
-    use crate::error::Error;
+    use crate::utils::error::Error;
 
     use super::{KvBlobStore, KvBlobStoreAccess};
 
@@ -944,9 +944,9 @@ mod tests {
     use std::collections::HashMap;
     use std::rc::Rc;
 
-    use crate::error::{Error, ErrorCode};
     use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
     use crate::utils::cell::RefCell;
+    use crate::utils::error::{Error, ErrorCode};
     use crate::utils::sync::blocking::Mutex;
 
     use super::{DummyKvBlobStore, KvBlobStore, KvBlobStoreAccess, Persist, SharedKvBlobStore};
@@ -1263,7 +1263,7 @@ mod tests {
     #[cfg(feature = "std")]
     mod fileio {
         use super::super::{DirKvBlobStore, FileKvBlobStore, KvBlobStore};
-        use crate::error::ErrorCode;
+        use crate::utils::error::ErrorCode;
 
         fn exercise(store: &mut dyn KvBlobStore) {
             let mut buf = [0u8; 64];
