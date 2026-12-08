@@ -24,7 +24,10 @@ use crate::dm::clusters::gen_comm::{self, CommPolicy, GenCommHandler};
 use crate::dm::clusters::wifi_diag::WirelessDiag;
 use crate::dm::clusters::{thread_diag, wifi_diag};
 use crate::dm::endpoints::ROOT_ENDPOINT_ID;
-use crate::dm::networks::wireless::{WirelessMgr, MAX_CREDS_SIZE, MAX_WIRELESS_NETWORK_ID_LEN};
+use crate::dm::networks::wireless::{
+    connect_with_retries, WirelessMgr, CONNECT_NETWORK_DELAYS_MS, MAX_CREDS_SIZE,
+    MAX_WIRELESS_NETWORK_ID_LEN,
+};
 use crate::dm::networks::NetChangeNotif;
 use crate::dm::{
     ArrayAttributeRead, Cluster, Dataver, EndptId, HandlerContext, InvokeContext, LifecycleOp,
@@ -344,7 +347,8 @@ pub trait NetCtl: MaybeSendSync {
     /// Return the network type of the implementation
     fn net_type(&self) -> NetworkType;
 
-    /// Return the maximum time in seconds for connecting to a network
+    /// Return the maximum time in seconds for connecting to a network with `ConnectNetwork`,
+    /// retries included
     ///
     /// Default implementation returns 30 seconds
     fn connect_max_time_seconds(&self) -> u8 {
@@ -418,6 +422,11 @@ pub trait NetCtl: MaybeSendSync {
         F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend;
 
     /// Connect to the network with the given credentials
+    ///
+    /// This is a single attempt: the caller retries a failed one (see `connect_with_retries`), so
+    /// the implementation needs no retries of its own. It should still end in a bounded time.
+    /// `ConnectNetwork` also cancels an attempt still running after `connect_max_time_seconds`,
+    /// so the implementation has to be cancel-safe.
     ///
     /// For `NetworkType::Ethernet` this method should always fail with an error.
     fn connect(
@@ -1402,6 +1411,8 @@ where
             return Err(ErrorCode::ConstraintError.into());
         }
 
+        let timeout_ms = u32::from(self.net_ctl.connect_max_time_seconds()) * 1000;
+
         let (status, err_code) = match self.net_ctl.net_type() {
             NetworkType::Thread => {
                 let dataset_buf = response.writer().available_space();
@@ -1446,11 +1457,15 @@ where
                     self.apply_enabled()?;
 
                     (status, err_code, _) = NetworkCommissioningStatusEnum::map_ctl(
-                        self.net_ctl
-                            .connect(&WirelessCreds::Thread {
+                        connect_with_retries(
+                            &self.net_ctl,
+                            &WirelessCreds::Thread {
                                 dataset_tlv: &dataset_buf[..dataset_len],
-                            })
-                            .await,
+                            },
+                            CONNECT_NETWORK_DELAYS_MS,
+                            Some(timeout_ms),
+                        )
+                        .await,
                     )?;
                 }
 
@@ -1503,12 +1518,16 @@ where
                     self.apply_enabled()?;
 
                     (status, err_code, _) = NetworkCommissioningStatusEnum::map_ctl(
-                        self.net_ctl
-                            .connect(&WirelessCreds::Wifi {
+                        connect_with_retries(
+                            &self.net_ctl,
+                            &WirelessCreds::Wifi {
                                 ssid: &ssid_buf[..ssid_len],
                                 pass: &pass_buf[..pass_len],
-                            })
-                            .await,
+                            },
+                            CONNECT_NETWORK_DELAYS_MS,
+                            Some(timeout_ms),
+                        )
+                        .await,
                     )?;
                 }
 

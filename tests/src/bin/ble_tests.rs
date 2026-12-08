@@ -80,6 +80,7 @@ use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::thread::otbr::OtbrCtl;
 use rs_matter::dm::networks::wireless::{
     connect_with_retries, NetCtlState, NetCtlWithStatusImpl, ThreadNetworks, WifiNetworks,
+    CONNECT_NETWORK_DELAYS_MS,
 };
 use rs_matter::dm::networks::{NetChangeNotif, SysNetifs};
 use rs_matter::dm::{Async, DataModel, Dataver, Endpoint, Node};
@@ -404,6 +405,8 @@ fn run_thread(connection: Connection, adapter: Option<String>) -> Result<(), Err
             &WirelessCreds::Thread {
                 dataset_tlv: &dataset,
             },
+            CONNECT_NETWORK_DELAYS_MS,
+            Some(u32::from(net_ctl.connect_max_time_seconds()) * 1000),
         ))
         .map_err(|e| match e {
             NetCtlError::Other(e) => e,

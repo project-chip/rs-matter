@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Fix: `ConnectNetwork` retries a failed connect too, within `NetCtl::connect_max_time_seconds`, and cancels an attempt still running then, so `NetCtl::connect` is one attempt and needs no retries of its own (#705)
+  * Breaking: `connect_with_retries` takes the pauses between the attempts and an optional timeout; `ConnectNetwork` uses `CONNECT_NETWORK_DELAYS_MS`
 * Breaking: `rs-matter-dm-core` reports the crate-local `DmError` from `Handler::read`, `write` and `invoke` (and the same of `AsyncHandler`) rather than the global `Error`. `DmErrorCode` holds the TLV codes (`TlvMalformed`, ..., `TlvNoSpace`) and `Status(IMStatusCode)`, the status to report to the peer. `DmError` converts to `Error` and back, so `?` still compiles (#703)
   * Breaking: a hand-written handler returns e.g. `DmErrorCode::Status(IMStatusCode::UnsupportedAttribute)` where it returned `ErrorCode::AttributeNotFound`. No status sent to a peer changes
   * Breaking: `AttrDetails::check_dataver`, `AttrDetails::cluster`, `Cluster::read`, `ArrayAttributeWrite::new` and the `TryFrom` impls of `attribute_enum!`, `command_enum!`, `event_enum!` and of the generated `AttributeId`, `CommandId` and `EventId` return `DmError`. `Reply`, `ReadReply`, `InvokeReply` and `ArrayAttributeRead::new` return `TlvError`. Code that returns their result where a `Result<_, Error>` is expected converts it, e.g. `Ok(writer.complete()?)`
