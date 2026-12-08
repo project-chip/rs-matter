@@ -20,11 +20,11 @@ use core::num::NonZeroU8;
 use core::pin::pin;
 
 use crate::crypto::Crypto;
-use crate::utils::error::Error;
 use crate::im::EventPriority;
 use crate::persist::KvBlobStoreAccess;
 use crate::tlv::{TLVElement, TLVTag, TLVWrite};
 use crate::utils::epoch::UtcTime;
+use crate::utils::error::Error;
 use crate::utils::futures::{select, Coalesce};
 use crate::utils::storage::pooled::ByteBuffers;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};

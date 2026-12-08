@@ -19,9 +19,9 @@
 
 use cfg_if::cfg_if;
 
-use crate::utils::error::Error;
 use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
 use crate::utils::cell::RefCell;
+use crate::utils::error::Error;
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
@@ -944,9 +944,9 @@ mod tests {
     use std::collections::HashMap;
     use std::rc::Rc;
 
-    use crate::utils::error::{Error, ErrorCode};
     use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
     use crate::utils::cell::RefCell;
+    use crate::utils::error::{Error, ErrorCode};
     use crate::utils::sync::blocking::Mutex;
 
     use super::{DummyKvBlobStore, KvBlobStore, KvBlobStoreAccess, Persist, SharedKvBlobStore};
@@ -1263,7 +1263,7 @@ mod tests {
     #[cfg(feature = "std")]
     mod fileio {
         use super::super::{DirKvBlobStore, FileKvBlobStore, KvBlobStore};
-        use crate::utils::error::{ErrorCode};
+        use crate::utils::error::ErrorCode;
 
         fn exercise(store: &mut dyn KvBlobStore) {
             let mut buf = [0u8; 64];
