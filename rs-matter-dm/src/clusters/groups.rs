@@ -25,7 +25,7 @@ use crate::dm::clusters::identify::IdentifyStatus;
 use crate::dm::{Cluster, Dataver, InvokeContext, ReadContext};
 use crate::error::{Error, ErrorCode};
 use crate::fabric::FabricPersist;
-use crate::im::encoding::IMStatusCode;
+use crate::im::encoding::ImStatusCode;
 use crate::tlv::{Nullable, TLVBuilderParent};
 use crate::{with, Matter, MatterState};
 use rs_matter_node::Transaction as _;
@@ -165,13 +165,13 @@ impl GroupsHandler<'_> {
         fab_idx: NonZeroU8,
         group_id: u16,
         group_name: &str,
-    ) -> Result<IMStatusCode, Error> {
+    ) -> Result<ImStatusCode, Error> {
         let mut persist = FabricPersist::new(ctx.kv());
 
         let status = ctx.transaction_id().with_state(self.matter, |state| {
             // Check if group security material is available
             if !Self::has_group_material(state, fab_idx, group_id)? {
-                return Ok((IMStatusCode::UnsupportedAccess, false));
+                return Ok((ImStatusCode::UnsupportedAccess, false));
             }
 
             // Add or update group membership
@@ -196,10 +196,10 @@ impl GroupsHandler<'_> {
 
                     self.matter.transport().notify_groups_changed();
 
-                    Ok((IMStatusCode::Success, aux_touched))
+                    Ok((ImStatusCode::Success, aux_touched))
                 }
                 Err(e) if e.code() == ErrorCode::ResourceExhausted => {
-                    Ok((IMStatusCode::ResourceExhausted, false))
+                    Ok((ImStatusCode::ResourceExhausted, false))
                 }
                 Err(e) => Err(e)?,
             }
@@ -208,7 +208,7 @@ impl GroupsHandler<'_> {
         persist.run()?;
 
         let (status, aux_touched) = status;
-        if aux_touched && matches!(status, IMStatusCode::Success) {
+        if aux_touched && matches!(status, ImStatusCode::Success) {
             self.notify_aux(ctx, fab_idx);
         }
 
@@ -247,7 +247,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         // Validate constraints
         if (group_id == 0) || (group_name.len() > 16) {
             return response
-                .status(IMStatusCode::ConstraintError.to_u8())?
+                .status(ImStatusCode::ConstraintError.to_u8())?
                 .group_id(group_id)?
                 .end();
         }
@@ -269,7 +269,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         // Validate constraints
         if group_id == 0 {
             return response
-                .status(IMStatusCode::ConstraintError.to_u8())?
+                .status(ImStatusCode::ConstraintError.to_u8())?
                 .group_id(group_id)?
                 .group_name("")?
                 .end();
@@ -283,7 +283,7 @@ impl ClusterHandler for GroupsHandler<'_> {
             if let Some(entry) = fabric.groups().get(group_id) {
                 if entry.endpoints.contains(&endpoint_id) {
                     return response
-                        .status(IMStatusCode::Success.to_u8())?
+                        .status(ImStatusCode::Success.to_u8())?
                         .group_id(group_id)?
                         .group_name(entry.group_name.as_str())?
                         .end();
@@ -291,7 +291,7 @@ impl ClusterHandler for GroupsHandler<'_> {
             }
 
             response
-                .status(IMStatusCode::NotFound.to_u8())?
+                .status(ImStatusCode::NotFound.to_u8())?
                 .group_id(group_id)?
                 .group_name("")?
                 .end()
@@ -353,7 +353,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         let status = ctx.transaction_id().with_state(self.matter, |state| {
             // Step 1: Validate constraints
             if group_id == 0 {
-                return Ok((IMStatusCode::ConstraintError, false));
+                return Ok((ImStatusCode::ConstraintError, false));
             }
 
             // Removing an endpoint from a group with auxiliary ACL
@@ -375,16 +375,16 @@ impl ClusterHandler for GroupsHandler<'_> {
 
                 self.matter.transport().notify_groups_changed();
 
-                Ok((IMStatusCode::Success, aux_touched))
+                Ok((ImStatusCode::Success, aux_touched))
             } else {
-                Ok((IMStatusCode::NotFound, false))
+                Ok((ImStatusCode::NotFound, false))
             }
         })?;
 
         persist.run()?;
 
         let (status, aux_touched) = status;
-        if aux_touched && matches!(status, IMStatusCode::Success) {
+        if aux_touched && matches!(status, ImStatusCode::Success) {
             self.notify_aux(&ctx, fab_idx);
         }
 

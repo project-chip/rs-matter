@@ -37,7 +37,7 @@ use rs_matter::dm::devices::{DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::{
     Async, ChainedHandler, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node,
 };
-use rs_matter::im::{AttrPath, AttrStatus, GenericPath, IMStatusCode};
+use rs_matter::im::{AttrPath, AttrStatus, GenericPath, ImStatusCode};
 use rs_matter::tlv::{Nullable, ToTLV, Utf8Str};
 use rs_matter::Matter;
 
@@ -147,7 +147,7 @@ fn test_device_location_write_read() {
             AttrPath::from_gp(&path),
             &location as _,
         )],
-        &[AttrStatus::from_gp(&path, IMStatusCode::Success, None)],
+        &[AttrStatus::from_gp(&path, ImStatusCode::Success, None)],
     );
     im.handle_read_reqs(
         &dm,
@@ -174,7 +174,7 @@ fn test_device_location_write_read() {
             AttrPath::from_gp(&path),
             &sparse as _,
         )],
-        &[AttrStatus::from_gp(&path, IMStatusCode::Success, None)],
+        &[AttrStatus::from_gp(&path, ImStatusCode::Success, None)],
     );
     im.handle_read_reqs(
         &dm,
@@ -195,7 +195,7 @@ fn test_device_location_write_read() {
             AttrPath::from_gp(&path),
             &null as _,
         )],
-        &[AttrStatus::from_gp(&path, IMStatusCode::Success, None)],
+        &[AttrStatus::from_gp(&path, ImStatusCode::Success, None)],
     );
     im.handle_read_reqs(
         &dm,
@@ -225,7 +225,7 @@ fn test_device_location_write_read() {
         )],
         &[AttrStatus::from_gp(
             &path,
-            IMStatusCode::ConstraintError,
+            ImStatusCode::ConstraintError,
             None,
         )],
     );
@@ -279,7 +279,7 @@ fn test_endpoint_unique_id_read() {
         &[AttrPath::from_gp(&ep0_path)],
         &[attr_read_status_resp!(
             &ep0_path,
-            IMStatusCode::UnsupportedAttribute
+            ImStatusCode::UnsupportedAttribute
         )],
     );
 }
@@ -353,7 +353,7 @@ fn test_config_factory_defaults() {
             AttrPath::from_gp(&path),
             &null as _,
         )],
-        &[AttrStatus::from_gp(&path, IMStatusCode::Success, None)],
+        &[AttrStatus::from_gp(&path, ImStatusCode::Success, None)],
     );
     im.handle_read_reqs(
         &dm,
@@ -379,7 +379,7 @@ fn test_config_factory_defaults() {
             AttrPath::from_gp(&path),
             &written as _,
         )],
-        &[AttrStatus::from_gp(&path, IMStatusCode::Success, None)],
+        &[AttrStatus::from_gp(&path, ImStatusCode::Success, None)],
     );
     im.handle_read_reqs(
         &dm,
@@ -517,7 +517,7 @@ fn test_network_recovery_attributes_gated_by_default() {
             &[AttrPath::from_gp(&path)],
             &[attr_read_status_resp!(
                 &path,
-                IMStatusCode::UnsupportedAttribute
+                ImStatusCode::UnsupportedAttribute
             )],
         );
     }

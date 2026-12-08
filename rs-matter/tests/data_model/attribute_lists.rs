@@ -16,7 +16,7 @@
  */
 
 use rs_matter::im::GenericPath;
-use rs_matter::im::IMStatusCode;
+use rs_matter::im::ImStatusCode;
 
 use crate::attr_data_req;
 use crate::attr_data_req_lel;
@@ -46,7 +46,7 @@ fn attr_list_ops() {
 
     // Test 1: Replace Operation - update the whole list by replacing it
     let input = &[attr_data_req!(&path, Some(&replace_all))];
-    let expected = &[attr_status!(&path, IMStatusCode::Success)];
+    let expected = &[attr_status!(&path, ImStatusCode::Success)];
 
     write_reqs(input, expected);
     {
@@ -62,10 +62,10 @@ fn attr_list_ops() {
         attr_data_req_lel!(&path, Some(&5_u16)),
     ];
     let expected = &[
-        attr_status!(&path, IMStatusCode::Success),
-        attr_status_lel!(&path, IMStatusCode::Success),
-        attr_status_lel!(&path, IMStatusCode::Success),
-        attr_status_lel!(&path, IMStatusCode::Success),
+        attr_status!(&path, ImStatusCode::Success),
+        attr_status_lel!(&path, ImStatusCode::Success),
+        attr_status_lel!(&path, ImStatusCode::Success),
+        attr_status_lel!(&path, ImStatusCode::Success),
     ];
 
     write_reqs(input, expected);
@@ -76,7 +76,7 @@ fn attr_list_ops() {
 
     // Test 3: Replace Operation - delete the whole list by replacing it with an empty one
     let input = &[attr_data_req!(&path, Some(&delete_all))];
-    let expected = &[attr_status!(&path, IMStatusCode::Success)];
+    let expected = &[attr_status!(&path, ImStatusCode::Success)];
 
     write_reqs(input, expected);
     {

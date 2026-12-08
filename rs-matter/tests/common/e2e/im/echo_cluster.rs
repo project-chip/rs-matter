@@ -27,7 +27,7 @@ use strum::{EnumDiscriminants, FromRepr};
 
 use rs_matter::dm::{
     Access, ArrayAttributeWrite, Attribute, Cluster, Command, Dataver, DmError, DmErrorCode, Event,
-    Handler, IMStatusCode, ImStatusErrorCode, InvokeContext, InvokeReply, MatchContext,
+    Handler, ImStatusCode, ImStatusErrorCode, InvokeContext, InvokeReply, MatchContext,
     NonBlockingHandler, Quality, ReadContext, ReadReply, Reply, WriteContext,
 };
 use rs_matter::error::{Error, ErrorCode};

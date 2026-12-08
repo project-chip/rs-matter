@@ -62,7 +62,7 @@ use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::{Dataver, Privilege};
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::{
-    AttrPath, AttrStatus, GenericPath, IMStatusCode, InteractionModel, InteractionModelState,
+    AttrPath, AttrStatus, GenericPath, ImStatusCode, InteractionModel, InteractionModelState,
     OpCode, StatusResp, SubscribeResp, PROTO_ID_INTERACTION_MODEL,
 };
 use rs_matter::persist::DummyKvBlobStore;
@@ -541,7 +541,7 @@ async fn im_interactions(client: &Matter<'_>) -> Result<(), Error> {
     )];
     let write_expected = [AttrStatus::from_gp(
         &ep0_att_write,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
         None,
     )];
 

@@ -21,7 +21,7 @@ use crate::tlv::{FromTLV, Nullable, TLVArray, TLVElement, TlvError, ToTLV};
 use crate::ImError;
 use crate::{EventFilter, NodeId};
 
-use super::{AttrId, ClusterId, EndptId, EventPath, EventResp, GenericPath, IMStatusCode, Status};
+use super::{AttrId, ClusterId, EndptId, EventPath, EventResp, GenericPath, ImStatusCode, Status};
 
 pub use read::*;
 pub use read_builder::*;
@@ -131,7 +131,7 @@ impl AttrStatus {
     /// Create a new `AttrStatus` with the given path, status code, and optional cluster status.
     pub const fn new(
         path: AttrPath,
-        status: IMStatusCode,
+        status: ImStatusCode,
         cluster_status: Option<NonZeroU8>,
     ) -> Self {
         Self {
@@ -148,7 +148,7 @@ impl AttrStatus {
     /// Hence, this method is primarily useful for unit tests.
     pub const fn from_gp(
         path: &GenericPath,
-        status: IMStatusCode,
+        status: ImStatusCode,
         cluster_status: Option<NonZeroU8>,
     ) -> Self {
         Self::new(AttrPath::from_gp(path), status, cluster_status)
@@ -324,7 +324,7 @@ impl<'a> ReportDataResp<'a> {
     ///
     /// - **`Ok(T)`** — `AttrResp::Data` entry; the embedded `data` is
     ///   decoded via `FromTLV` into `T`.
-    /// - **`Err(_)`** — `AttrResp::Status` entry; the `IMStatusCode`
+    /// - **`Err(_)`** — `AttrResp::Status` entry; the `ImStatusCode`
     ///   becomes an [`ImErrorCode::Status`](crate::ImErrorCode::Status). This catches access-check failures
     ///   (`UnsupportedAccess`, …) and `Unsupported{Endpoint,Cluster,Attribute}`
     ///   uniformly — the peer echoes the requested path on status, so
@@ -403,7 +403,7 @@ mod tests {
 
     use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, TlvErrorCode, ToTLV};
     use crate::utils::storage::WriteBuf;
-    use crate::{IMStatusCode, IM_REVISION};
+    use crate::{ImStatusCode, IM_REVISION};
     use crate::{ImErrorCode, ImStatusErrorCode};
 
     use super::{
@@ -449,7 +449,7 @@ mod tests {
 
         let status = AttrResp::from(AttrStatus::new(
             attr_path(1, 6, 0),
-            IMStatusCode::UnsupportedAttribute,
+            ImStatusCode::UnsupportedAttribute,
             NonZeroU8::new(2),
         ));
         status.to_tlv(&TLVTag::Anonymous, &mut wb).unwrap();
@@ -471,7 +471,7 @@ mod tests {
         // The same via `from_gp` and without a cluster status
         let status = AttrResp::Status(AttrStatus::from_gp(
             &GenericPath::new(Some(1), Some(6), Some(0)),
-            IMStatusCode::Success,
+            ImStatusCode::Success,
             None,
         ));
         wb.reset();
@@ -521,7 +521,7 @@ mod tests {
         .unwrap();
         AttrResp::from(AttrStatus::new(
             attr_path(2, 6, 0),
-            IMStatusCode::UnsupportedAccess,
+            ImStatusCode::UnsupportedAccess,
             None,
         ))
         .to_tlv(&TLVTag::Anonymous, &mut *wb)

@@ -378,7 +378,7 @@ impl<'a> ReadRespChunk<'a> {
             // Request next chunk.
             self.exchange
                 .send_with(|_, wb| {
-                    StatusResp::write(wb, IMStatusCode::Success)?;
+                    StatusResp::write(wb, ImStatusCode::Success)?;
                     Ok(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
@@ -391,7 +391,7 @@ impl<'a> ReadRespChunk<'a> {
             if !suppress_response {
                 self.exchange
                     .send_with(|_, wb| {
-                        StatusResp::write(wb, IMStatusCode::Success)?;
+                        StatusResp::write(wb, ImStatusCode::Success)?;
                         Ok(Some(OpCode::StatusResponse.into()))
                     })
                     .await?;
@@ -794,7 +794,7 @@ impl<'a> InvokeRespChunk<'a> {
                 let element = TLVElement::new(rx.payload());
                 StatusResp::from_tlv(&element)?.status
             };
-            if status == IMStatusCode::Success {
+            if status == ImStatusCode::Success {
                 Ok(Self {
                     exchange,
                     status_only: true,
@@ -874,7 +874,7 @@ impl<'a> InvokeRespChunk<'a> {
             // Per the spec — flow-control ACK between chunks.
             self.exchange
                 .send_with(|_, wb| {
-                    StatusResp::write(wb, IMStatusCode::Success)?;
+                    StatusResp::write(wb, ImStatusCode::Success)?;
                     Ok(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
@@ -1102,7 +1102,7 @@ impl<'a> SubscribePrimingChunk<'a> {
             // ACK with StatusResponse(Success), fetch next ReportData.
             self.exchange
                 .send_with(|_, wb| {
-                    StatusResp::write(wb, IMStatusCode::Success)?;
+                    StatusResp::write(wb, ImStatusCode::Success)?;
                     Ok(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
@@ -1119,7 +1119,7 @@ impl<'a> SubscribePrimingChunk<'a> {
             if !suppress_response {
                 self.exchange
                     .send_with(|_, wb| {
-                        StatusResp::write(wb, IMStatusCode::Success)?;
+                        StatusResp::write(wb, ImStatusCode::Success)?;
                         Ok(Some(OpCode::StatusResponse.into()))
                     })
                     .await?;
@@ -1341,7 +1341,7 @@ async fn send_timed_request(exchange: &mut Exchange<'_>, timeout_ms: u16) -> Res
     check_opcode(rx.meta().proto_opcode, OpCode::StatusResponse)?;
 
     let status_resp = StatusResp::from_tlv(&TLVElement::new(rx.payload()))?;
-    if status_resp.status != IMStatusCode::Success {
+    if status_resp.status != ImStatusCode::Success {
         error!("TimedRequest failed with status: {:?}", status_resp.status);
         return Err(status_resp
             .status
@@ -1360,7 +1360,7 @@ async fn send_timed_request(exchange: &mut Exchange<'_>, timeout_ms: u16) -> Res
 async fn send_abort(exchange: &mut Exchange<'_>) -> Result<(), Error> {
     exchange
         .send_with(|_, wb| {
-            StatusResp::write(wb, IMStatusCode::Failure)?;
+            StatusResp::write(wb, ImStatusCode::Failure)?;
             Ok(Some(OpCode::StatusResponse.into()))
         })
         .await

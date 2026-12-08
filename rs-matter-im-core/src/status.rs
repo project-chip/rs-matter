@@ -22,16 +22,16 @@ use core::num::NonZeroU8;
 use crate::tlv::{FromTLV, TagType, TlvError, ToTLV};
 use crate::utils::storage::WriteBuf;
 
-use super::{IMStatusCode, IM_REVISION};
+use super::{ImStatusCode, IM_REVISION};
 
-/// An IM status structure that contains an `IMStatusCode` and an optional cluster status code.
+/// An IM status structure that contains an `ImStatusCode` and an optional cluster status code.
 ///
 /// Corresponds to the `StatusIB` block in the Matter Interaction Model.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, FromTLV, ToTLV)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Status {
     /// The status code of the IM operation.
-    pub status: IMStatusCode,
+    pub status: ImStatusCode,
     /// An optional cluster status code, which is used for cluster-specific status codes.
     ///
     /// `NonZeroU8` because the spec defines `ClusterStatus` as a one-byte
@@ -41,8 +41,8 @@ pub struct Status {
 }
 
 impl Status {
-    /// Create a new `Status` instance with the given `IMStatusCode` and an optional cluster status code.
-    pub const fn new(status: IMStatusCode, cluster_status: Option<NonZeroU8>) -> Status {
+    /// Create a new `Status` instance with the given `ImStatusCode` and an optional cluster status code.
+    pub const fn new(status: ImStatusCode, cluster_status: Option<NonZeroU8>) -> Status {
         Status {
             status,
             cluster_status,
@@ -56,7 +56,7 @@ impl Status {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, FromTLV, ToTLV)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct StatusResp {
-    pub status: IMStatusCode,
+    pub status: ImStatusCode,
     /// `interactionModelRevision` — mandatory in every IM message we send;
     /// modelled as `Option<u8>` so we tolerate peers that omit it (the C++
     /// SDK is tolerant in practice).
@@ -72,14 +72,14 @@ pub struct StatusResp {
 impl Default for StatusResp {
     fn default() -> Self {
         Self {
-            status: IMStatusCode::Success,
+            status: ImStatusCode::Success,
             interaction_model_revision: Some(IM_REVISION),
         }
     }
 }
 
 impl StatusResp {
-    pub fn write(wb: &mut WriteBuf, status: IMStatusCode) -> Result<(), TlvError> {
+    pub fn write(wb: &mut WriteBuf, status: ImStatusCode) -> Result<(), TlvError> {
         Self {
             status,
             ..Default::default()
@@ -96,14 +96,14 @@ mod tests {
     use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, ToTLV};
     use crate::utils::storage::WriteBuf;
 
-    use super::{IMStatusCode, Status, StatusResp, IM_REVISION};
+    use super::{ImStatusCode, Status, StatusResp, IM_REVISION};
 
     #[test]
     fn status_resp_write_and_round_trip() {
         let mut buf = [0; 16];
         let mut wb = WriteBuf::new(&mut buf);
 
-        StatusResp::write(&mut wb, IMStatusCode::Busy).unwrap();
+        StatusResp::write(&mut wb, ImStatusCode::Busy).unwrap();
         assert_eq!(
             wb.as_slice(),
             &[0x15, 0x24, 0, 0x9C, 0x24, 0xFF, IM_REVISION, 0x18]
@@ -111,7 +111,7 @@ mod tests {
         assert_eq!(
             StatusResp::from_tlv(&TLVElement::new(wb.as_slice())).unwrap(),
             StatusResp {
-                status: IMStatusCode::Busy,
+                status: ImStatusCode::Busy,
                 ..Default::default()
             }
         );
@@ -119,17 +119,17 @@ mod tests {
         // A peer that omits the revision still decodes
         wb.reset();
         wb.start_struct(&TLVTag::Anonymous).unwrap();
-        wb.u16(&TLVTag::Context(0), IMStatusCode::Success.to_u8() as u16)
+        wb.u16(&TLVTag::Context(0), ImStatusCode::Success.to_u8() as u16)
             .unwrap();
         wb.end_container().unwrap();
         let resp = StatusResp::from_tlv(&TLVElement::new(wb.as_slice())).unwrap();
-        assert_eq!(resp.status, IMStatusCode::Success);
+        assert_eq!(resp.status, ImStatusCode::Success);
         assert_eq!(resp.interaction_model_revision, None);
 
         // `Status` with and without a cluster status
         for status in [
-            Status::new(IMStatusCode::Failure, NonZeroU8::new(0x10)),
-            Status::new(IMStatusCode::Success, None),
+            Status::new(ImStatusCode::Failure, NonZeroU8::new(0x10)),
+            Status::new(ImStatusCode::Success, None),
         ] {
             wb.reset();
             status.to_tlv(&TLVTag::Context(1), &mut wb).unwrap();

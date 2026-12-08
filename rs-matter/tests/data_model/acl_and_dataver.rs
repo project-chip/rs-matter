@@ -21,7 +21,7 @@ use rs_matter::acl::{gen_noc_cat, AclEntry, AuthMode, Target};
 use rs_matter::dm::clusters::acl::{self, ClusterHandler as _};
 use rs_matter::dm::Privilege;
 use rs_matter::im::GenericPath;
-use rs_matter::im::IMStatusCode;
+use rs_matter::im::ImStatusCode;
 use rs_matter::im::{AttrPath, AttrStatus, ClusterPath, DataVersionFilter};
 
 use crate::common::e2e::im::attributes::{TestAttrData, TestAttrResp};
@@ -128,7 +128,7 @@ fn exact_read_attribute() {
     let input = &[AttrPath::from_gp(&wc_att1)];
     let expected = &[attr_read_status_resp!(
         &wc_att1,
-        IMStatusCode::UnsupportedAccess
+        ImStatusCode::UnsupportedAccess
     )];
     im.handle_read_reqs(&handler, input, expected);
 
@@ -214,7 +214,7 @@ fn wc_write_attribute() {
     im.handle_write_reqs(
         &handler,
         input0,
-        &[AttrStatus::from_gp(&ep0_att, IMStatusCode::Success, None)],
+        &[AttrStatus::from_gp(&ep0_att, ImStatusCode::Success, None)],
     );
     assert_eq!(val0, handler.echo_cluster(0).att_write.get());
     assert_eq!(
@@ -241,8 +241,8 @@ fn wc_write_attribute() {
         &handler,
         input1,
         &[
-            AttrStatus::from_gp(&ep0_att, IMStatusCode::Success, None),
-            AttrStatus::from_gp(&ep1_att, IMStatusCode::Success, None),
+            AttrStatus::from_gp(&ep0_att, ImStatusCode::Success, None),
+            AttrStatus::from_gp(&ep1_att, ImStatusCode::Success, None),
         ],
     );
     assert_eq!(val1, handler.echo_cluster(0).att_write.get());
@@ -269,10 +269,10 @@ fn exact_write_attribute() {
     )];
     let expected_fail = &[AttrStatus::from_gp(
         &ep0_att,
-        IMStatusCode::UnsupportedAccess,
+        ImStatusCode::UnsupportedAccess,
         None,
     )];
-    let expected_success = &[AttrStatus::from_gp(&ep0_att, IMStatusCode::Success, None)];
+    let expected_success = &[AttrStatus::from_gp(&ep0_att, ImStatusCode::Success, None)];
 
     let im = new_default_runner();
     let handler = im.handler();
@@ -324,10 +324,10 @@ fn exact_write_attribute_noc_cat() {
     )];
     let expected_fail = &[AttrStatus::from_gp(
         &ep0_att,
-        IMStatusCode::UnsupportedAccess,
+        ImStatusCode::UnsupportedAccess,
         None,
     )];
-    let expected_success = &[AttrStatus::from_gp(&ep0_att, IMStatusCode::Success, None)];
+    let expected_success = &[AttrStatus::from_gp(&ep0_att, ImStatusCode::Success, None)];
 
     /* CAT in NOC is 1 more, in version, than that in ACL */
     let noc_cat = gen_noc_cat(0xABCD, 2);
@@ -400,7 +400,7 @@ fn insufficient_perms_write() {
         input0,
         &[AttrStatus::from_gp(
             &ep0_att,
-            IMStatusCode::UnsupportedAccess,
+            ImStatusCode::UnsupportedAccess,
             None,
         )],
     );
@@ -479,9 +479,9 @@ fn write_with_runtime_acl_add() {
         // write to echo-cluster attribute, write to acl attribute, write to echo-cluster attribute
         &[input0.clone(), acl_input, input0],
         &[
-            AttrStatus::from_gp(&ep0_att, IMStatusCode::UnsupportedAccess, None),
-            AttrStatus::from_gp(&acl_att, IMStatusCode::Success, None),
-            AttrStatus::from_gp(&ep0_att, IMStatusCode::Success, None),
+            AttrStatus::from_gp(&ep0_att, ImStatusCode::UnsupportedAccess, None),
+            AttrStatus::from_gp(&acl_att, ImStatusCode::Success, None),
+            AttrStatus::from_gp(&ep0_att, ImStatusCode::Success, None),
         ],
     );
     assert_eq!(val0, handler.echo_cluster(0).att_write.get());
@@ -638,7 +638,7 @@ fn test_write_data_ver() {
         input_correct_dataver,
         &[AttrStatus::from_gp(
             &ep0_attwrite,
-            IMStatusCode::Success,
+            ImStatusCode::Success,
             None,
         )],
     );
@@ -656,7 +656,7 @@ fn test_write_data_ver() {
         input_correct_dataver,
         &[AttrStatus::from_gp(
             &ep0_attwrite,
-            IMStatusCode::DataVersionMismatch,
+            ImStatusCode::DataVersionMismatch,
             None,
         )],
     );
@@ -677,7 +677,7 @@ fn test_write_data_ver() {
         input_correct_dataver,
         &[AttrStatus::from_gp(
             &ep0_attwrite,
-            IMStatusCode::Success,
+            ImStatusCode::Success,
             None,
         )],
     );

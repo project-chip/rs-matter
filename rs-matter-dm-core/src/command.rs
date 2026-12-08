@@ -19,7 +19,7 @@ use core::cell::Cell;
 use core::fmt;
 use core::num::NonZeroU8;
 
-use crate::im::{CmdPath, CmdStatus, IMStatusCode};
+use crate::im::{CmdPath, CmdStatus, ImStatusCode};
 use crate::utils::sync::blocking::Mutex;
 
 use super::{Access, ClusterId, CmdId, EndptId};
@@ -168,7 +168,7 @@ impl CmdDetails {
         )
     }
 
-    pub fn status(&self, status: IMStatusCode) -> Option<CmdStatus> {
+    pub fn status(&self, status: ImStatusCode) -> Option<CmdStatus> {
         if self.should_report(status) {
             Some(CmdStatus::new(
                 CmdPath::new(
@@ -185,17 +185,17 @@ impl CmdDetails {
         }
     }
 
-    const fn should_report(&self, status: IMStatusCode) -> bool {
+    const fn should_report(&self, status: ImStatusCode) -> bool {
         !self.wildcard
             || !matches!(
                 status,
-                IMStatusCode::UnsupportedEndpoint
-                    | IMStatusCode::UnsupportedCluster
-                    | IMStatusCode::UnsupportedAttribute
-                    | IMStatusCode::UnsupportedCommand
-                    | IMStatusCode::UnsupportedAccess
-                    | IMStatusCode::UnsupportedRead
-                    | IMStatusCode::UnsupportedWrite
+                ImStatusCode::UnsupportedEndpoint
+                    | ImStatusCode::UnsupportedCluster
+                    | ImStatusCode::UnsupportedAttribute
+                    | ImStatusCode::UnsupportedCommand
+                    | ImStatusCode::UnsupportedAccess
+                    | ImStatusCode::UnsupportedRead
+                    | ImStatusCode::UnsupportedWrite
             )
     }
 }

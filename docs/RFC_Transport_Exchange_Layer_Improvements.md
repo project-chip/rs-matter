@@ -81,11 +81,11 @@ All of the above is implemented with a safe-only code.
 
 The current implementation of `Exchange::send`, `Exchange::recv` and `Exchange::exchange` all take user-supplied buffers. This means that in the general case, N active exchanges require N, or even N*2 buffers (one RX and one TX, because of `Exchange::exchange(&mut tx, &mut rx)` which needs both).
 
-With 8 active exchanges this means 8 * (1583 + 1280) = ~23K memory just for the buffers. 
+With 8 active exchanges this means 8 * (1583 + 1280) = ~23K memory just for the buffers.
 
-Granted, user (i.e. upper layer)-supplied buffers might be necessary in some cases _anyway_. Imagine answering long reads in the Interaction Model where the device is `await`-ing when e.g. reading data from the device HAL. For that case you **do** need to copy the RX data into a user supplied buffer, so that while you are populating the various attribute values in the TX data and potentially `await`-ing the HAL layer in-between, the transport can continue to operate and dispatch RX packets for _other_ exchanges. 
+Granted, user (i.e. upper layer)-supplied buffers might be necessary in some cases _anyway_. Imagine answering long reads in the Interaction Model where the device is `await`-ing when e.g. reading data from the device HAL. For that case you **do** need to copy the RX data into a user supplied buffer, so that while you are populating the various attribute values in the TX data and potentially `await`-ing the HAL layer in-between, the transport can continue to operate and dispatch RX packets for _other_ exchanges.
 
-The problem however is that extra RX/TX buffers are _not_ always necessary, yet with the current API we are _always_ paying the price. 
+The problem however is that extra RX/TX buffers are _not_ always necessary, yet with the current API we are _always_ paying the price.
 
 Another problem is that these buffers currently _always_ have the shape of an `[u8]` slice, while the upper layer might ultimately need a different buffer.
 
@@ -123,7 +123,7 @@ Given that the transport layer is offering the upper layers two separate async m
 * Exchange 2 did the opposite: it had locked the TX buffer by completing `exchange.init_send().await` and is now awaiting for the RX buffer with `exchange.recv().await`?
 
 The answer is that the new API currently simply does not allow this:
-* Method `Exchange::recv` takes a `&mut self` of the `Exchange` struct, and - most importantly - the returned Guard wrapper looks as if it keeps a `&mut` ref to the `Exchange` object while the guard wrapper is still alive. 
+* Method `Exchange::recv` takes a `&mut self` of the `Exchange` struct, and - most importantly - the returned Guard wrapper looks as if it keeps a `&mut` ref to the `Exchange` object while the guard wrapper is still alive.
 * Metod `Exchange::init_send` does exactly the same.
 * Similarly for the variations of the above methods - namely - `Exchange::recv_fetch`, `Exchange::sender`, `Exchange::send_with` and so on
 
@@ -154,7 +154,7 @@ The current transport layer does not have packet re-transmission implemented.
 
 The improved transport layer has packet re-transmission implemented.
 
-The question here rather is - how is it possible to implement packet re-transmissions for _multiple_ exchanges by using a _single_ pair of RX/TX buffers in the first place? 
+The question here rather is - how is it possible to implement packet re-transmissions for _multiple_ exchanges by using a _single_ pair of RX/TX buffers in the first place?
 
 We are simply trading less memory usage for extra computation and some extra burden on the user / upper layers. To put it simply, the upper layers are _required_ to be capable of re-generating the TX payload of their packet (and then the exchange layer would re-encode it and re-send it again), until the exchange layer tells them it is no longer necessary (i.e. when an ACK is received).
 
@@ -185,7 +185,7 @@ async fn timed(&self, exchange: &mut Exchange<'_>) -> Result<Duration, Error> {
     let timeout_instant = req.timeout_instant(exchange.matter().epoch);
 
     // Send (with re-transmission) a status response
-    Self::send_status(exchange, IMStatusCode::Success).await?;
+    Self::send_status(exchange, ImStatusCode::Success).await?;
 
     Ok(timeout_instant)
 }
@@ -193,7 +193,7 @@ async fn timed(&self, exchange: &mut Exchange<'_>) -> Result<Duration, Error> {
 
 As for `send_status`:
 ```rust=
-async fn send_status(exchange: &mut Exchange<'_>, status: IMStatusCode) -> Result<(), Error> {
+async fn send_status(exchange: &mut Exchange<'_>, status: ImStatusCode) -> Result<(), Error> {
     exchange
         .send_with(|_, wb| {
             StatusResp::write(wb, status)?;
@@ -244,14 +244,14 @@ async fn invoke(
 
     if awaits {
         // Yes, they will
-        // Allocate a separate RX buffer then and copy the RX packet 
+        // Allocate a separate RX buffer then and copy the RX packet
         // into this buffer, so as not to hold on to the transport layer
-        // (single) RX packet for too long and block send / receive 
+        // (single) RX packet for too long and block send / receive
         // for everybody
         let Some(rx) = self.rx_buffer(exchange).await? else {
-            // Allocating an RX buffer failed. 
-            // However, `rx_buffer` already had sent a status response 
-            // "Busy" to the remote peer. We can therefore simply unroll 
+            // Allocating an RX buffer failed.
+            // However, `rx_buffer` already had sent a status response
+            // "Busy" to the remote peer. We can therefore simply unroll
             // our stack by returning.
             return Ok(());
         };
@@ -274,13 +274,13 @@ async fn invoke(
 
     // Now that the clusters are invoked and we have their response in `wb`,
     // call the transport (exchange) layer to send the response
-    // 
+    //
     // Note that `exchange.send` will NOT complete until it receives an
     // ACK for the message it sends. Therefore, it might transmit our
     // `wb.as_slice()` payload multiple times, with multiple messages
     // But we don't care about that. Thanks to `async`, this re-transmission
     // loop is hidden from us. All that we need to provide is the message
-    // payload in an idempotent way (as a `&[u8]` slice in this case 
+    // payload in an idempotent way (as a `&[u8]` slice in this case
     // that can be read from multiple times), so that the transport layer
     // can do its re-transmission logic.
     exchange.send(OpCode::InvokeResponse, wb.as_slice()).await?;
@@ -295,10 +295,10 @@ async fn tx_buffer(&self, exchange: &mut Exchange<'_>) -> Result<Option<B::Buffe
     if let Some(mut buffer) = self.buffers.get().await {
         // Getting a TX buffer (potentially after some time!) succeeded
         // Size it and return it.
-        // 
+        //
         // NOTE: How much (and even if) allocating a buffer can await
         // for a free buffer is up to the `BufferAccess` implementation,
-        // but it should be in the order of a few milliseconds, as 
+        // but it should be in the order of a few milliseconds, as
         // while awaiting here we are potentially blocking the single
         // RX/TX buffers of the transport layer.
         //
@@ -308,12 +308,12 @@ async fn tx_buffer(&self, exchange: &mut Exchange<'_>) -> Result<Option<B::Buffe
         Ok(Some(buffer))
     } else {
         // Getting a TX buffer failed.
-        // 
+        //
         // Before returning, call `send_status` (the method we looked at
         // during the examination of the "Timed" req handling)
-        // to return to the client a status code that we are "Busy" 
+        // to return to the client a status code that we are "Busy"
         // (i.e. it should retry later, when we might have buffers)
-        Self::send_status(exchange, IMStatusCode::Busy).await?;
+        Self::send_status(exchange, ImStatusCode::Busy).await?;
 
         // Return `None` so that the upper function can unroll its stack
         Ok(None)
@@ -344,7 +344,7 @@ Instead of a callback/handler API, the base-level "responder" exchange API for t
 
 Sure, and for this we still have "cage" callback-style utilities built on top of the above base-level API, thanks to the new `async-fn-in-trait` functionality in Rust:
 
-* [`Responder::run`](https://github.com/ivmarkov/rs-matter/blob/next/rs-matter/src/respond.rs#L120), which takes a `&matter` reference and organizes a pool of "handler" futures to concurrently call `Exchange::accept(&matter)` and then apply on each accepted exchange a user-provided `ExchangeHandler` trait callback 
+* [`Responder::run`](https://github.com/ivmarkov/rs-matter/blob/next/rs-matter/src/respond.rs#L120), which takes a `&matter` reference and organizes a pool of "handler" futures to concurrently call `Exchange::accept(&matter)` and then apply on each accepted exchange a user-provided `ExchangeHandler` trait callback
   * `DataModel` and `SecureChannel` are retrofitted to implement the single-method `ExchangeHandler::handle(&mut Exchange)` API and are thus "exchange handlers"
 * [`DefaultResponder`](https://github.com/ivmarkov/rs-matter/blob/next/rs-matter/src/respond.rs#L229), which internally uses `Responder` from above with an `ExchangeHandler` instance which is a composition of the default `DataModel` and `SecureChannel` protocol handlers
 
@@ -391,7 +391,7 @@ The TL;DR for how the transport layer handles exchanges it owns is that the only
 
 In details:
 * For issue (a): if the new exchange is not accepted within 500ms, the exchange is closed as per the "Closing an Exchange" procedure in the Matter spec - i.e., a Standalone ACK is sent if one was not sent yet and that's it - the `ExchangeState` instance is removed and the exchange slot in the session is free'd
-* For issue (b): 
+* For issue (b):
   * If the exchange has no "in-flight" re-transmission, then the exchange is closed just like when handling issue (a) except without any delays
   * If the exchange has an "in-flight" retransmission of a reliable message which is not yet ACKed by the remote peer, **the whole session is closed abruptly** by sending a SC `CloseSession` status non-reliable message. The transport layer really cannot recover better from that case, as it does not have the payload of the message which is in a re-transmission state in the first place! (As the transport layer is operating off from a single shared with everybody TX buffer after all)
 * For issue (c):
@@ -457,7 +457,7 @@ Or in more details:
 ### Solution
 
 The code is (re)organized as follows:
-* `TransportMgr` is back! 
+* `TransportMgr` is back!
   * It is owned by the `Matter` object and aggregates all transport layer code; lives in `rs_matter::transport::core`
   * `TransportMgr` - in turn - now owns `SessionMgr`, as sessions are part of the transport layer
   * There is no a separate `ExchangeMgr`. The exchange slots are **not** owned by any `*Mgr`. They are owned and managed by their `Session` instance instead. Each session can have up to `MAX_EXCHANGES` exchange slots, which is by default set to 5 (as per the suggested maximum in the Matter spec). Regardless, `TransportMgr` is intimately aware about the notion of an exchange, as well as the notion of sessions (via its aggregated `SessionMgr` instance)
@@ -500,7 +500,7 @@ The underlying transport implementation below the `Exchange` API currently imple
 * [The code for the above implementation uses `unsafe` to avoid lifetime-related compiler errors](https://github.com/project-chip/rs-matter/blob/main/rs-matter/src/transport/core.rs#L424), as the above pattern is un-expressible with the existing Rust lifetime rules. This is really important: should we've NOT used `unsafe`, this pattern would've been impossible to implement, and the problem would've not been here in the first place!
 * This mutable RX reference - together with a `*mut` ref to the `async` Notification primitive owned by the concrete `Exchange` instance is recorded in an internal central singleton structure (the Matter transport impl), and when a packet for that particular exchange arrives, it is copied into the recorded RX buffer *mutable reference*, and then the corresponding `Exchange` object is awoken from `await`-ing, by `signal`-ing the recorded `*mut` ref of the `Notification` structure.
 
-... and that's the crux of the issue - that the mutable RX reference and the mutable Notification object reference "are recorded", i.e. they are kept around **accross** await points! 
+... and that's the crux of the issue - that the mutable RX reference and the mutable Notification object reference "are recorded", i.e. they are kept around **accross** await points!
 
 This can lead to crashes - i.e. what happens if the `Exchange` instance had given the `*mut` refs of the user's RX buffer and its `Notification` instance to the internal transport impl, is now `await`-ing, and the user just "cancels" the `await` "mid-flight" by stopping to poll the future?
 
@@ -521,7 +521,7 @@ Imagine that the HAL layer is actually _not_ requiring `await`s. I would say thi
 * Ditto for reading the current state of the window blinds - we are supposed to report the current opening/closing _progress_ (as in e.g. "50% opened")
 * Ditto for complex clusters like the multimedia ones
 
-Does that mean that we should retire our `async` [`AsyncHandler` Data Model trait](https://github.com/project-chip/rs-matter/blob/main/rs-matter/src/data_model/objects/handler.rs#L299) and only support [the non-`async` `Handler` one](https://github.com/project-chip/rs-matter/blob/main/rs-matter/src/data_model/objects/handler.rs#L35)? 
+Does that mean that we should retire our `async` [`AsyncHandler` Data Model trait](https://github.com/project-chip/rs-matter/blob/main/rs-matter/src/data_model/objects/handler.rs#L299) and only support [the non-`async` `Handler` one](https://github.com/project-chip/rs-matter/blob/main/rs-matter/src/data_model/objects/handler.rs#L35)?
 No because we might have a HAL that is really much easier to express with `await`-ing. Imagine a Matter bridge device that communicates with the non-Matter devices it is bridging over the network. It is very attractice and simple to have the possibility of e.g. an `async` `AsyncHandler::invoke` on-off cluster implementation, that - while inside the `invoke` method - opens an HTTP REST request to the remove device, sends the request using `async` IO and awaits the `200 OK` response using `async` IO. Contrast this with a complex caching logic where you need to notify an interim layer that it needs to - at some point - send an HTTP request; and then we would be reporting back "the light went on" even if - in fact - it *didn't*, due to the device being temporarily offline or whatever. (Not that some Matter controllers don't operate like that anyway! :) )
 
 So in conclusion, I think we have to preserve the current asynchronous `AsyncHandler` contract, as it is a superset of what the user might actually need. If we ~~(ever)~~ (UPDATE: I did) implement an intelligent buffer management scheme in the Interaction Model, we might introduce a new set of methods in the `AsyncHandler` trait: `AsyncHandler::xxx_awaits(&self) -> bool`. This way the user would be able to indicate if their cluster(s) are really needing asynchrony - and if not - the Interaction Layer might use this information to skip on using extra buffers for sending. For one, all clusters in Endpoint 0 are purely computational (just like the whole Secure Channel impl), so they do not really need an extra TX buffer. Or even an extra RX buffer, for that matter.

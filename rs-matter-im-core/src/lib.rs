@@ -144,11 +144,11 @@ pub enum ImStatusErrorCode {
 ///
 /// Unlike [`ImStatusErrorCode`], this enum has no `#[repr(u8)]`, as it would
 /// make the enum two bytes. So the compiler picks the byte of `Success` in
-/// memory, and it is not the wire value `0`. Use [`IMStatusCode::to_u8`] or
+/// memory, and it is not the wire value `0`. Use [`ImStatusCode::to_u8`] or
 /// the TLV impls for the wire value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum IMStatusCode {
+pub enum ImStatusCode {
     /// The request succeeded.
     Success,
     /// The request failed with this status.
@@ -157,9 +157,9 @@ pub enum IMStatusCode {
 
 // TODO: Remove these consts once every crate names its failures as
 // `ImStatusErrorCode` (step 7b, commit 7 in `docs/error-refactor-issue-192.md`).
-// Until then, they keep a use like `IMStatusCode::Busy` compiling.
+// Until then, they keep a use like `ImStatusCode::Busy` compiling.
 #[allow(non_upper_case_globals)]
-impl IMStatusCode {
+impl ImStatusCode {
     pub const Failure: Self = Self::Error(ImStatusErrorCode::Failure);
     pub const InvalidSubscription: Self = Self::Error(ImStatusErrorCode::InvalidSubscription);
     pub const UnsupportedAccess: Self = Self::Error(ImStatusErrorCode::UnsupportedAccess);
@@ -197,7 +197,7 @@ impl IMStatusCode {
     pub const InvalidTransportType: Self = Self::Error(ImStatusErrorCode::InvalidTransportType);
 }
 
-impl IMStatusCode {
+impl ImStatusCode {
     /// The value of this status on the wire.
     #[inline]
     pub const fn to_u8(self) -> u8 {
@@ -228,14 +228,14 @@ impl IMStatusCode {
     }
 }
 
-impl From<ImStatusErrorCode> for IMStatusCode {
+impl From<ImStatusErrorCode> for ImStatusCode {
     fn from(e: ImStatusErrorCode) -> Self {
         Self::Error(e)
     }
 }
 
 /// `Success` for `Ok(())`, and the failure for `Err`.
-impl From<Result<(), ImStatusErrorCode>> for IMStatusCode {
+impl From<Result<(), ImStatusErrorCode>> for ImStatusCode {
     fn from(result: Result<(), ImStatusErrorCode>) -> Self {
         match result {
             Ok(()) => Self::Success,
@@ -246,7 +246,7 @@ impl From<Result<(), ImStatusErrorCode>> for IMStatusCode {
 
 /// Reads `0` as `Success`, and any other value as the `ImStatusErrorCode` with
 /// that value.
-impl FromTLV<'_> for IMStatusCode {
+impl FromTLV<'_> for ImStatusCode {
     fn from_tlv(t: &TLVElement) -> Result<Self, TlvError> {
         match t.u16()? {
             0 => Ok(Self::Success),
@@ -257,7 +257,7 @@ impl FromTLV<'_> for IMStatusCode {
     }
 }
 
-impl ToTLV for IMStatusCode {
+impl ToTLV for ImStatusCode {
     fn to_tlv<W: TLVWrite>(&self, tag: &TLVTag, mut tw: W) -> Result<(), TlvError> {
         tw.u16(tag, self.to_u8() as _)
     }
@@ -360,19 +360,19 @@ mod tests {
     use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
     use crate::utils::storage::WriteBuf;
 
-    use super::{GenericPath, IMStatusCode, ImStatusErrorCode, OpCode};
+    use super::{GenericPath, ImStatusCode, ImStatusErrorCode, OpCode};
 
     #[test]
     fn status_result_round_trip() {
-        assert_eq!(IMStatusCode::Success.result(), Ok(()));
+        assert_eq!(ImStatusCode::Success.result(), Ok(()));
         assert_eq!(
-            IMStatusCode::Error(ImStatusErrorCode::Busy).result(),
+            ImStatusCode::Error(ImStatusErrorCode::Busy).result(),
             Err(ImStatusErrorCode::Busy)
         );
-        assert_eq!(IMStatusCode::from(Ok(())), IMStatusCode::Success);
+        assert_eq!(ImStatusCode::from(Ok(())), ImStatusCode::Success);
         assert_eq!(
-            IMStatusCode::from(Err(ImStatusErrorCode::Busy)),
-            IMStatusCode::Error(ImStatusErrorCode::Busy)
+            ImStatusCode::from(Err(ImStatusErrorCode::Busy)),
+            ImStatusCode::Error(ImStatusErrorCode::Busy)
         );
     }
 
@@ -398,17 +398,17 @@ mod tests {
         let mut buf = [0; 8];
         let mut wb = WriteBuf::new(&mut buf);
 
-        IMStatusCode::UnsupportedCluster
+        ImStatusCode::UnsupportedCluster
             .to_tlv(&TLVTag::Context(0), &mut wb)
             .unwrap();
         assert_eq!(wb.as_slice(), &[0x24, 0, 0xC3]);
         assert_eq!(
-            IMStatusCode::from_tlv(&TLVElement::new(wb.as_slice())).unwrap(),
-            IMStatusCode::UnsupportedCluster
+            ImStatusCode::from_tlv(&TLVElement::new(wb.as_slice())).unwrap(),
+            ImStatusCode::UnsupportedCluster
         );
 
         // Unknown numeric values are rejected
-        assert!(IMStatusCode::from_tlv(&TLVElement::new(&[0x24, 0, 0x02])).is_err());
+        assert!(ImStatusCode::from_tlv(&TLVElement::new(&[0x24, 0, 0x02])).is_err());
 
         assert!(OpCode::ReadRequest.is_tlv());
         assert!(!OpCode::Reserved.is_tlv());

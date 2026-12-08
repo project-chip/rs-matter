@@ -120,7 +120,7 @@ UtilsError --> CryptoError : From, exhaustive
 
 note bottom of TlvError
   These crates depend only on utils (+ macros),
-  so they **cannot name IMStatusCode even in
+  so they **cannot name ImStatusCode even in
   principle**. Their errors are necessarily
   pure faults -- which is correct for this
   tier.
@@ -130,9 +130,9 @@ end note
 ' L1 — the IM layer owns the spec status
 ' ======================================================================
 
-package "L1  rs-matter-im-core  (the ONLY home of IMStatusCode)" #EFF6FF {
+package "L1  rs-matter-im-core  (the ONLY home of ImStatusCode)" #EFF6FF {
 
-  enum IMStatusCode <<spec>> {
+  enum ImStatusCode <<spec>> {
     Success = 0x00
     Failure = 0x01
     UnsupportedAccess = 0x7E
@@ -147,7 +147,7 @@ package "L1  rs-matter-im-core  (the ONLY home of IMStatusCode)" #EFF6FF {
   }
 
   class Status <<spec: StatusIB>> {
-    + status : IMStatusCode
+    + status : ImStatusCode
     + cluster_status : Option<NonZeroU8>
   }
 
@@ -162,12 +162,12 @@ package "L1  rs-matter-im-core  (the ONLY home of IMStatusCode)" #EFF6FF {
     + status : Status
   }
 
-  Status *-- IMStatusCode
+  Status *-- ImStatusCode
   CmdStatus *-- Status
   AttrStatus *-- Status
 }
 
-TlvError -[#B91C1C]-> IMStatusCode : From, exhaustive\n**logs**: a TLV fault has no\nwire meaning beyond Failure
+TlvError -[#B91C1C]-> ImStatusCode : From, exhaustive\n**logs**: a TLV fault has no\nwire meaning beyond Failure
 
 ' ======================================================================
 ' L2 — the first tier that can report a status
@@ -181,11 +181,11 @@ package "L2  rs-matter-dm-core" #ECFDF5 {
     ListIndexInvalid
     ...
     == the ONLY payload variant ==
-    Status(IMStatusCode)
+    Status(ImStatusCode)
     ..
     **1 byte** -- the fieldless
     variants fold into
-    IMStatusCode's niche
+    ImStatusCode's niche
   }
 
   class CmdDetails {
@@ -193,7 +193,7 @@ package "L2  rs-matter-dm-core" #ECFDF5 {
     --
     + set_cluster_status(Option<NonZeroU8>)
     + cluster_status() : Option<NonZeroU8>
-    + status(IMStatusCode) : Option<CmdStatus>
+    + status(ImStatusCode) : Option<CmdStatus>
   }
 
   class AttrDetails {
@@ -201,11 +201,11 @@ package "L2  rs-matter-dm-core" #ECFDF5 {
     --
     + set_cluster_status(Option<NonZeroU8>)
     + cluster_status() : Option<NonZeroU8>
-    + status(IMStatusCode) : Option<AttrStatus>
+    + status(ImStatusCode) : Option<AttrStatus>
   }
 }
 
-DmCoreError *-- IMStatusCode
+DmCoreError *-- ImStatusCode
 TlvError --> DmCoreError : From, exhaustive
 UtilsError --> DmCoreError : From, exhaustive
 CmdDetails ..> CmdStatus : status()
@@ -215,7 +215,7 @@ note right of DmCoreError
   **This is the shape that keeps 1 byte.**
   With the escape hatch gone, a layer that
   reports status has exactly ONE payload
-  variant available -- Status(IMStatusCode) --
+  variant available -- Status(ImStatusCode) --
   so niche folding still applies.
 
   Previously this tier needed BOTH
@@ -253,7 +253,7 @@ package "L3  rs-matter-transport, rs-matter-node-core, rs-matter-sc, rs-matter-b
     NoSpaceSessions
     ...
     == the ONLY payload variant ==
-    Status(IMStatusCode)
+    Status(ImStatusCode)
     ..
     **1 byte**
   }
@@ -264,7 +264,7 @@ package "L3  rs-matter-transport, rs-matter-node-core, rs-matter-sc, rs-matter-b
     FabricConflict
     ...
     == the ONLY payload variant ==
-    Status(IMStatusCode)
+    Status(ImStatusCode)
     ..
     **1 byte**
   }
@@ -285,7 +285,7 @@ package "L4  rs-matter-dm" #F8FAFF {
     CommandUnsupported
     ...
     == the ONLY payload variant ==
-    Status(IMStatusCode)
+    Status(ImStatusCode)
     ..
     **1 byte**
   }
@@ -315,7 +315,7 @@ package "L4  rs-matter-dm" #F8FAFF {
   }
 
   interface ClusterStatus {
-    + to_status() : (IMStatusCode, Option<NonZeroU8>)
+    + to_status() : (ImStatusCode, Option<NonZeroU8>)
   }
 
   class HookResultExt {
@@ -364,7 +364,7 @@ package "L5  rs-matter-stack  (owns the top-level run loop)" #FFF7ED {
     ... one per crate it collates
     -- **set TBD**
     --
-    + status() : Option<IMStatusCode>
+    + status() : Option<ImStatusCode>
     ..
     ~12 payload variants -> **2 bytes**
   }
@@ -428,7 +428,7 @@ note as N_SIZE
   **MEASURED (rustc -O, size_of)**
 
   fieldless enum, any variant count <= 256   1
-  one payload variant (Status(IMStatusCode)) 1
+  one payload variant (Status(ImStatusCode)) 1
   TWO payload variants                       2
   root with ~10 payload variants             2
   nesting depth 3 / depth 4                  1
@@ -454,7 +454,7 @@ note as N_RULES
   2. **At most ONE payload-carrying variant**
      per enum keeps it at 1 byte. For layers
      that report status, that variant is
-     Status(IMStatusCode).
+     Status(ImStatusCode).
 
   3. **Boundary conversions are From impls
      with an exhaustive match and NO `_`

@@ -35,7 +35,7 @@ use rs_matter::dm::devices::{DEV_TYPE_FAN, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::{
     Async, ChainedHandler, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node,
 };
-use rs_matter::im::{AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, IMStatusCode};
+use rs_matter::im::{AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, ImStatusCode};
 use rs_matter::tlv::{Nullable, ToTLV};
 
 use crate::common::e2e::im::attributes::{TestAttrData, TestAttrResp};
@@ -127,7 +127,7 @@ fn write(
     dm: &impl DataModel,
     id: AttributeId,
     value: &dyn crate::common::e2e::tlv::TestToTLV,
-    expected: IMStatusCode,
+    expected: ImStatusCode,
 ) {
     let path = attr(id);
 
@@ -224,7 +224,7 @@ fn test_percent_setting_write_cascades() {
         &dm,
         AttributeId::PercentSetting,
         &Nullable::some(64u8),
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
 
     expect_setting(&runner, &dm, FanModeEnum::Medium, Some(64), Some(7));
@@ -237,7 +237,7 @@ fn test_percent_setting_write_cascades() {
         &dm,
         AttributeId::PercentSetting,
         &Nullable::some(101u8),
-        IMStatusCode::ConstraintError,
+        ImStatusCode::ConstraintError,
     );
     expect_read(
         &runner,
@@ -259,7 +259,7 @@ fn test_speed_setting_write_cascades() {
         &dm,
         AttributeId::SpeedSetting,
         &Nullable::some(3u8),
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_setting(&runner, &dm, FanModeEnum::Low, Some(30), Some(3));
 
@@ -268,7 +268,7 @@ fn test_speed_setting_write_cascades() {
         &dm,
         AttributeId::SpeedSetting,
         &Nullable::some(11u8),
-        IMStatusCode::ConstraintError,
+        ImStatusCode::ConstraintError,
     );
     expect_read(
         &runner,
@@ -290,7 +290,7 @@ fn test_fan_mode_write_cascades() {
         &dm,
         AttributeId::FanMode,
         &FanModeEnum::On,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_setting(&runner, &dm, FanModeEnum::High, Some(100), Some(10));
     expect_read(&runner, &dm, AttributeId::PercentCurrent, &100u8);
@@ -300,7 +300,7 @@ fn test_fan_mode_write_cascades() {
         &dm,
         AttributeId::FanMode,
         &FanModeEnum::Auto,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_setting(&runner, &dm, FanModeEnum::Auto, None, None);
     expect_read(
@@ -315,7 +315,7 @@ fn test_fan_mode_write_cascades() {
         &dm,
         AttributeId::FanMode,
         &FanModeEnum::Off,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_setting(&runner, &dm, FanModeEnum::Off, Some(0), Some(0));
     expect_read(&runner, &dm, AttributeId::PercentCurrent, &0u8);
@@ -334,7 +334,7 @@ fn test_null_setting_write() {
         &dm,
         AttributeId::PercentSetting,
         &Nullable::some(50u8),
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
 
     write(
@@ -342,14 +342,14 @@ fn test_null_setting_write() {
         &dm,
         AttributeId::PercentSetting,
         &Nullable::<u8>::none(),
-        IMStatusCode::InvalidInState,
+        ImStatusCode::InvalidInState,
     );
     write(
         &runner,
         &dm,
         AttributeId::SpeedSetting,
         &Nullable::<u8>::none(),
-        IMStatusCode::InvalidInState,
+        ImStatusCode::InvalidInState,
     );
     expect_read(
         &runner,
@@ -363,21 +363,21 @@ fn test_null_setting_write() {
         &dm,
         AttributeId::FanMode,
         &FanModeEnum::Auto,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     write(
         &runner,
         &dm,
         AttributeId::PercentSetting,
         &Nullable::<u8>::none(),
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     write(
         &runner,
         &dm,
         AttributeId::SpeedSetting,
         &Nullable::<u8>::none(),
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
 }
 
@@ -393,7 +393,7 @@ fn test_refused_setting_is_invalid_in_state() {
         &dm,
         AttributeId::PercentSetting,
         &Nullable::some(50u8),
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
 
     logic.refuse(true);
@@ -403,7 +403,7 @@ fn test_refused_setting_is_invalid_in_state() {
         &dm,
         AttributeId::PercentSetting,
         &Nullable::some(80u8),
-        IMStatusCode::InvalidInState,
+        ImStatusCode::InvalidInState,
     );
     expect_setting(&runner, &dm, FanModeEnum::Medium, Some(50), Some(5));
 }
@@ -420,14 +420,14 @@ fn test_rock_and_wind_setting_writes() {
         &dm,
         AttributeId::RockSetting,
         &RockBitmap::ROCK_ROUND,
-        IMStatusCode::ConstraintError,
+        ImStatusCode::ConstraintError,
     );
     write(
         &runner,
         &dm,
         AttributeId::WindSetting,
         &WindBitmap::SLEEP_WIND,
-        IMStatusCode::ConstraintError,
+        ImStatusCode::ConstraintError,
     );
 
     write(
@@ -435,7 +435,7 @@ fn test_rock_and_wind_setting_writes() {
         &dm,
         AttributeId::RockSetting,
         &(RockBitmap::ROCK_LEFT_RIGHT | RockBitmap::ROCK_UP_DOWN),
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_read(
         &runner,
@@ -450,7 +450,7 @@ fn test_rock_and_wind_setting_writes() {
         &dm,
         AttributeId::WindSetting,
         &WindBitmap::NATURAL_WIND,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_read(
         &runner,
@@ -464,7 +464,7 @@ fn test_rock_and_wind_setting_writes() {
         &dm,
         AttributeId::AirflowDirection,
         &AirflowDirectionEnum::Reverse,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_read(
         &runner,
@@ -488,7 +488,7 @@ fn test_step_command() {
             &[TestCmdData::new(step(), &req)],
             &[TestCmdResp::Status(CmdStatus::new(
                 step(),
-                IMStatusCode::Success,
+                ImStatusCode::Success,
                 None,
                 None,
             ))],
@@ -500,7 +500,7 @@ fn test_step_command() {
         &dm,
         AttributeId::PercentSetting,
         &Nullable::some(50u8),
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
 
     invoke(TestStepReq {

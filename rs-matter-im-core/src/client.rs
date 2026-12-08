@@ -28,7 +28,7 @@ use crate::tlv::{FromTLV, TLVBuilderParent, TLVElement};
 use crate::utils::sync::MaybeSend;
 
 use super::{
-    AttrResp, CmdResp, IMStatusCode, ImError, ImErrorCode, InvReqBuilder, InvokeResp,
+    AttrResp, CmdResp, ImStatusCode, ImError, ImErrorCode, InvReqBuilder, InvokeResp,
     ReadReqBuilder, ReportDataResp, SubscribeReqBuilder, WriteReqBuilder, WriteResp,
 };
 
@@ -240,7 +240,7 @@ where
     for status in handle.response()?.write_responses.iter() {
         let status = status.map_err(ImError::from)?.status.status;
 
-        if status != IMStatusCode::Success {
+        if status != ImStatusCode::Success {
             return Err(ImError::for_status(status).into());
         }
     }
@@ -314,7 +314,7 @@ fn invoke_status(resp: &InvokeResp<'_>) -> Result<(), ImError> {
         .ok_or(ImErrorCode::InvalidResponse)??;
 
     match cmd_resp {
-        CmdResp::Status(status) if status.status.status != IMStatusCode::Success => {
+        CmdResp::Status(status) if status.status.status != ImStatusCode::Success => {
             Err(ImError::for_status(status.status.status))
         }
         // Data for a command that has none still means the peer ran it

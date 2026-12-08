@@ -60,7 +60,7 @@ use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
-use rs_matter::im::IMStatusCode;
+use rs_matter::im::ImStatusCode;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::onboard::cac::{IcacGenerator, RcacGenerator};
 use rs_matter::onboard::noc::NocGenerator;
@@ -938,7 +938,7 @@ async fn invoke_toggle_with_timeout(
     matter: &Matter<'_>,
     fab_idx: core::num::NonZeroU8,
     peer_node_id: u64,
-) -> Result<IMStatusCode, Error> {
+) -> Result<ImStatusCode, Error> {
     let exchange = Exchange::initiate(matter, test_only_crypto(), fab_idx, peer_node_id).await?;
     debug!("Invoke exchange initiated: {}", exchange.id());
 
@@ -954,16 +954,16 @@ async fn invoke_toggle_with_timeout(
     }
 }
 
-async fn invoke_toggle(exchange: Exchange<'_>) -> Result<IMStatusCode, Error> {
+async fn invoke_toggle(exchange: Exchange<'_>) -> Result<ImStatusCode, Error> {
     use rs_matter::dm::clusters::app::on_off::OnOffClient;
 
     // `OnOff::Toggle` is an empty-request DefaultSuccess command —
     // `on_off_toggle` returns `Ok(())` on success and converts the
-    // IM status to an `Error` otherwise. The remaining `IMStatusCode`
+    // IM status to an `Error` otherwise. The remaining `ImStatusCode`
     // return type is preserved for the caller — on the happy path it
     // is always `Success`.
     exchange.on_off().toggle(1).await?;
-    Ok(IMStatusCode::Success)
+    Ok(ImStatusCode::Success)
 }
 
 // ============================================================================

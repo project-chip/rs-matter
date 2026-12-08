@@ -30,7 +30,7 @@ use core::cell::Cell;
 use rs_matter::dm::{EmptyHandler, Node};
 use rs_matter::im::encoding::ReportDataResp;
 use rs_matter::im::{
-    AttrPath, GenericPath, IMStatusCode, InteractionModel, InteractionModelState, OpCode,
+    AttrPath, GenericPath, ImStatusCode, InteractionModel, InteractionModelState, OpCode,
     StatusResp,
 };
 use rs_matter::im::{ImClient, SubscribeOutcome, TxOutcome};
@@ -137,7 +137,7 @@ fn test_subscription_survives_reboot() {
             let opcode = exchange.rx()?.meta().proto_opcode;
             exchange
                 .send_with(|_, wb| {
-                    StatusResp::write(wb, IMStatusCode::Success)?;
+                    StatusResp::write(wb, ImStatusCode::Success)?;
                     Ok(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
@@ -172,7 +172,7 @@ impl ReportDataHandler for CapturingReports {
         &self,
         ctx: impl ReportContext,
         report: &ReportDataResp<'_>,
-    ) -> Result<(), IMStatusCode> {
+    ) -> Result<(), ImStatusCode> {
         self.seen.set(self.seen.get() + 1);
         self.subscription.set(Some(ctx.subscription()));
 

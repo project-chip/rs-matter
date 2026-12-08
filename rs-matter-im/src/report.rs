@@ -27,7 +27,7 @@ use crate::dm::{
     EventNumber, HandlerContext, LifecycleOp, Metadata,
 };
 use crate::dm::{EventTLVWrite, ImStats};
-use crate::encoding::{EventPriority, IMStatusCode, NodeId, ReportDataResp};
+use crate::encoding::{EventPriority, ImStatusCode, NodeId, ReportDataResp};
 use crate::error::Error;
 use crate::persist::KvBlobStoreAccess;
 use crate::transport::exchange::Exchange;
@@ -103,7 +103,7 @@ where
 /// supertrait of `DataModel`. A pure accessory does not supply one: the
 /// `InteractionModel`'s report handler defaults to `()`, whose
 /// implementation disowns every inbound report with
-/// [`IMStatusCode::InvalidSubscription`] (the same status the C++ SDK returns
+/// [`ImStatusCode::InvalidSubscription`] (the same status the C++ SDK returns
 /// for an unmatched report, which the publisher uses to tear a stale
 /// subscription down). A controller injects a real one via
 /// [`InteractionModel::new_with_reports`](crate::InteractionModel::new_with_reports).
@@ -120,13 +120,13 @@ pub trait ReportDataHandler: MaybeSendSync {
     ///
     /// Returning `Ok(())` makes the `InteractionModel` reply
     /// `StatusResponse(Success)`; returning `Err(code)` makes it reply
-    /// `StatusResponse(code)` (e.g. [`IMStatusCode::InvalidSubscription`] to
+    /// `StatusResponse(code)` (e.g. [`ImStatusCode::InvalidSubscription`] to
     /// disown a subscription the controller no longer tracks).
     fn handle_report(
         &self,
         ctx: impl ReportContext,
         report: &ReportDataResp<'_>,
-    ) -> impl Future<Output = Result<(), IMStatusCode>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), ImStatusCode>> + MaybeSend;
 }
 
 impl<T> ReportDataHandler for &T
@@ -137,7 +137,7 @@ where
         &self,
         ctx: impl ReportContext,
         report: &ReportDataResp<'_>,
-    ) -> impl Future<Output = Result<(), IMStatusCode>> {
+    ) -> impl Future<Output = Result<(), ImStatusCode>> {
         (**self).handle_report(ctx, report)
     }
 }
@@ -150,14 +150,14 @@ where
         &self,
         ctx: impl ReportContext,
         report: &ReportDataResp<'_>,
-    ) -> impl Future<Output = Result<(), IMStatusCode>> {
+    ) -> impl Future<Output = Result<(), ImStatusCode>> {
         (**self).handle_report(ctx, report)
     }
 }
 
 /// The accessory-role default report handler: a device that never subscribes
 /// to anything disowns every inbound report with
-/// [`IMStatusCode::InvalidSubscription`]. This is the default type of the
+/// [`ImStatusCode::InvalidSubscription`]. This is the default type of the
 /// `InteractionModel`'s report-handler generic, so existing accessory call
 /// sites are unaffected.
 impl ReportDataHandler for () {
@@ -165,8 +165,8 @@ impl ReportDataHandler for () {
         &self,
         _ctx: impl ReportContext,
         _report: &ReportDataResp<'_>,
-    ) -> Result<(), IMStatusCode> {
-        Err(IMStatusCode::InvalidSubscription)
+    ) -> Result<(), ImStatusCode> {
+        Err(ImStatusCode::InvalidSubscription)
     }
 }
 

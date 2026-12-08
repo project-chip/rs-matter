@@ -23,7 +23,7 @@ use rs_matter::dm::clusters::grp_key_mgmt::{self, ClusterHandler as _, GrpKeyMgm
 use rs_matter::dm::devices::DEV_TYPE_ROOT_NODE;
 use rs_matter::dm::{Async, ChainedHandler, Cluster, Dataver, EmptyHandler, Endpoint, Node};
 use rs_matter::fabric::{MAX_GROUPS_PER_FABRIC, MAX_GROUP_KEYS_PER_FABRIC};
-use rs_matter::im::{AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, IMStatusCode};
+use rs_matter::im::{AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, ImStatusCode};
 use rs_matter::tlv::{Nullable, Octets, ToTLV};
 
 use crate::common::e2e::im::attributes::{TestAttrData, TestAttrResp};
@@ -143,7 +143,7 @@ fn cmd_path(cmd: grp_key_mgmt::CommandId) -> CmdPath {
     )
 }
 
-fn cmd_status(cmd: grp_key_mgmt::CommandId, status: IMStatusCode) -> TestCmdResp<'static> {
+fn cmd_status(cmd: grp_key_mgmt::CommandId, status: ImStatusCode) -> TestCmdResp<'static> {
     TestCmdResp::Status(CmdStatus::new(cmd_path(cmd), status, None, None))
 }
 
@@ -188,7 +188,7 @@ fn test_group_key_map() {
             group_id: 0x0103,
             group_key_set_id: 0x01a3,
         }],
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     read_map(&[TestGroupKeyMapEntryRead {
         group_id: 0x0103,
@@ -210,7 +210,7 @@ fn test_group_key_map() {
             group_id: 0x0103,
             group_key_set_id: 0,
         }],
-        IMStatusCode::ConstraintError,
+        ImStatusCode::ConstraintError,
     );
 
     // Over the capacity
@@ -220,12 +220,12 @@ fn test_group_key_map() {
             group_key_set_id: 0x01a3,
         })
         .collect::<Vec<_>>();
-    write_map(&too_many, IMStatusCode::Failure);
+    write_map(&too_many, ImStatusCode::Failure);
 
     // At the capacity
-    write_map(&too_many[..MAX_GROUPS_PER_FABRIC], IMStatusCode::Success);
+    write_map(&too_many[..MAX_GROUPS_PER_FABRIC], ImStatusCode::Success);
 
-    write_map(&[], IMStatusCode::Success);
+    write_map(&[], ImStatusCode::Success);
     read_map(&[]);
 }
 
@@ -288,7 +288,7 @@ fn test_key_sets() {
                     ),
                     resp,
                 )),
-                None => cmd_status(grp_key_mgmt::CommandId::KeySetRead, IMStatusCode::NotFound),
+                None => cmd_status(grp_key_mgmt::CommandId::KeySetRead, ImStatusCode::NotFound),
             }],
         );
     };
@@ -304,7 +304,7 @@ fn test_key_sets() {
     };
 
     let key_set = TestKeySet::new(0x01a);
-    write(key_set.clone(), IMStatusCode::Success);
+    write(key_set.clone(), ImStatusCode::Success);
     read(0x01a, Some(key_set.redacted()));
 
     // Malformed key sets
@@ -313,49 +313,49 @@ fn test_key_sets() {
             epoch_key_0: Nullable::none(),
             ..TestKeySet::new(0x01a)
         },
-        IMStatusCode::InvalidCommand,
+        ImStatusCode::InvalidCommand,
     );
     write(
         TestKeySet {
             epoch_start_time_0: Nullable::some(0),
             ..TestKeySet::new(0x01a)
         },
-        IMStatusCode::InvalidCommand,
+        ImStatusCode::InvalidCommand,
     );
     write(
         TestKeySet {
             epoch_start_time_1: Nullable::some(1),
             ..TestKeySet::new(0x01a)
         },
-        IMStatusCode::InvalidCommand,
+        ImStatusCode::InvalidCommand,
     );
     write(
         TestKeySet {
             epoch_key_0: Nullable::some(Octets(&KEY_0[..1])),
             ..TestKeySet::new(0x01a)
         },
-        IMStatusCode::ConstraintError,
+        ImStatusCode::ConstraintError,
     );
-    write(TestKeySet::new(0), IMStatusCode::InvalidCommand);
+    write(TestKeySet::new(0), ImStatusCode::InvalidCommand);
 
     // None of them changed the key set
     read(0x01a, Some(key_set.redacted()));
 
     read(0x01b, None);
 
-    remove(0x01a, IMStatusCode::Success);
-    remove(0x01a, IMStatusCode::NotFound);
-    remove(0, IMStatusCode::InvalidCommand);
+    remove(0x01a, ImStatusCode::Success);
+    remove(0x01a, ImStatusCode::NotFound);
+    remove(0, ImStatusCode::InvalidCommand);
     read(0x01a, None);
 
     // Up to the capacity, besides the IPK
     let ids = (1..=MAX_GROUP_KEYS_PER_FABRIC as u16).collect::<Vec<_>>();
     for &id in &ids {
-        write(TestKeySet::new(id), IMStatusCode::Success);
+        write(TestKeySet::new(id), ImStatusCode::Success);
     }
     write(
         TestKeySet::new(MAX_GROUP_KEYS_PER_FABRIC as u16 + 1),
-        IMStatusCode::ResourceExhausted,
+        ImStatusCode::ResourceExhausted,
     );
 
     let all = [&[0][..], &ids].concat();

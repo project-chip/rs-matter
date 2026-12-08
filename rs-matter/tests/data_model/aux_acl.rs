@@ -29,7 +29,7 @@ use rs_matter::dm::devices::DEV_TYPE_ROOT_NODE;
 use rs_matter::dm::{
     Async, ChainedHandler, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node,
 };
-use rs_matter::im::{AttrPath, AttrStatus, GenericPath, IMStatusCode};
+use rs_matter::im::{AttrPath, AttrStatus, GenericPath, ImStatusCode};
 use rs_matter::tlv::Nullable;
 use rs_matter::tlv::ToTLV;
 use rs_matter::Matter;
@@ -165,7 +165,7 @@ fn test_acl_write_rejects_auxiliary_type() {
         &[TestAttrData::new(None, AttrPath::from_gp(&path), &bad as _)],
         &[AttrStatus::from_gp(
             &path,
-            IMStatusCode::ConstraintError,
+            ImStatusCode::ConstraintError,
             None,
         )],
     );
@@ -184,7 +184,7 @@ fn test_acl_write_rejects_auxiliary_type() {
             AttrPath::from_gp(&path),
             &good as _,
         )],
-        &[AttrStatus::from_gp(&path, IMStatusCode::Success, None)],
+        &[AttrStatus::from_gp(&path, ImStatusCode::Success, None)],
     );
 }
 

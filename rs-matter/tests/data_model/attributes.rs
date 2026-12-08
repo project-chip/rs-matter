@@ -22,7 +22,7 @@ use rs_matter::dm::clusters::basic_info::{self, BasicInfoConfig};
 use rs_matter::dm::devices::test::TEST_DEV_DET;
 use rs_matter::dm::GlobalElements;
 use rs_matter::im::GenericPath;
-use rs_matter::im::IMStatusCode;
+use rs_matter::im::ImStatusCode;
 use rs_matter::im::{AttrPath, AttrStatus};
 
 use crate::common::e2e::im::attributes::read_reqs;
@@ -112,9 +112,9 @@ fn test_read_unsupported_fields() {
     ];
 
     let expected = &[
-        attr_read_status_resp!(&invalid_endpoint, IMStatusCode::UnsupportedEndpoint),
-        attr_read_status_resp!(&invalid_cluster, IMStatusCode::UnsupportedCluster),
-        attr_read_status_resp!(&invalid_attribute, IMStatusCode::UnsupportedAttribute),
+        attr_read_status_resp!(&invalid_endpoint, ImStatusCode::UnsupportedEndpoint),
+        attr_read_status_resp!(&invalid_cluster, ImStatusCode::UnsupportedCluster),
+        attr_read_status_resp!(&invalid_attribute, ImStatusCode::UnsupportedAttribute),
     ];
     read_reqs(input, expected);
 }
@@ -333,8 +333,8 @@ fn test_write_success() {
         TestAttrData::new(None, AttrPath::from_gp(&ep1_att), &val1 as _),
     ];
     let expected = &[
-        AttrStatus::from_gp(&ep0_att, IMStatusCode::Success, None),
-        AttrStatus::from_gp(&ep1_att, IMStatusCode::Success, None),
+        AttrStatus::from_gp(&ep0_att, ImStatusCode::Success, None),
+        AttrStatus::from_gp(&ep1_att, ImStatusCode::Success, None),
     ];
 
     let im = new_default_runner();
@@ -377,8 +377,8 @@ fn test_write_wc_endpoint() {
         Some(echo_cluster::AttributesDiscriminants::AttWrite as u32),
     );
     let expected = &[
-        AttrStatus::from_gp(&ep0_att, IMStatusCode::Success, None),
-        AttrStatus::from_gp(&ep1_att, IMStatusCode::Success, None),
+        AttrStatus::from_gp(&ep0_att, ImStatusCode::Success, None),
+        AttrStatus::from_gp(&ep1_att, ImStatusCode::Success, None),
     ];
 
     let im = new_default_runner();
@@ -447,11 +447,11 @@ fn test_write_unsupported_fields() {
         TestAttrData::new(None, AttrPath::from_gp(&wc_attribute), &val0 as _),
     ];
     let expected = &[
-        AttrStatus::from_gp(&invalid_endpoint, IMStatusCode::UnsupportedEndpoint, None),
-        AttrStatus::from_gp(&invalid_cluster, IMStatusCode::UnsupportedCluster, None),
-        AttrStatus::from_gp(&invalid_attribute, IMStatusCode::UnsupportedAttribute, None),
-        AttrStatus::from_gp(&wc_cluster, IMStatusCode::UnsupportedCluster, None),
-        AttrStatus::from_gp(&wc_attribute, IMStatusCode::UnsupportedAttribute, None),
+        AttrStatus::from_gp(&invalid_endpoint, ImStatusCode::UnsupportedEndpoint, None),
+        AttrStatus::from_gp(&invalid_cluster, ImStatusCode::UnsupportedCluster, None),
+        AttrStatus::from_gp(&invalid_attribute, ImStatusCode::UnsupportedAttribute, None),
+        AttrStatus::from_gp(&wc_cluster, ImStatusCode::UnsupportedCluster, None),
+        AttrStatus::from_gp(&wc_attribute, ImStatusCode::UnsupportedAttribute, None),
     ];
     let im = new_default_runner();
     let handler = im.handler();

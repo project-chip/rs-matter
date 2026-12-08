@@ -18,7 +18,7 @@
 use rs_matter::dm::clusters::app::on_off::{
     self, test::TestOnOffDeviceLogic, ClusterHandler as _, NoLevelControl,
 };
-use rs_matter::im::IMStatusCode;
+use rs_matter::im::ImStatusCode;
 use rs_matter::im::{CmdPath, CmdStatus};
 
 use crate::common::e2e::im::commands::{commands, TestCmdResp};
@@ -84,19 +84,19 @@ fn test_invoke_cmds_unsupported_fields() {
     let expected = &[
         TestCmdResp::Status(CmdStatus::new(
             invalid_endpoint,
-            IMStatusCode::UnsupportedEndpoint,
+            ImStatusCode::UnsupportedEndpoint,
             None,
             Some(0),
         )),
         TestCmdResp::Status(CmdStatus::new(
             invalid_cluster,
-            IMStatusCode::UnsupportedCluster,
+            ImStatusCode::UnsupportedCluster,
             None,
             Some(1),
         )),
         TestCmdResp::Status(CmdStatus::new(
             invalid_command,
-            IMStatusCode::UnsupportedCommand,
+            ImStatusCode::UnsupportedCommand,
             None,
             Some(3),
         )),
@@ -138,7 +138,7 @@ fn test_invoke_cmd_wc_endpoint_only_1_has_cluster() {
     let input = &[cmd_data!(target, 1)];
     let expected = &[TestCmdResp::Status(CmdStatus::new(
         expected_path,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
         None,
         None,
     ))];

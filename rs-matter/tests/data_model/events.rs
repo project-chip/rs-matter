@@ -21,7 +21,7 @@ use rs_matter::im::EventFilter;
 use rs_matter::im::EventPath;
 use rs_matter::im::EventPriority;
 use rs_matter::im::GenericPath;
-use rs_matter::im::IMStatusCode;
+use rs_matter::im::ImStatusCode;
 use rs_matter::im::StatusResp;
 use rs_matter::im::SubscribeResp;
 use rs_matter::persist::{DummyKvBlobStore, SharedKvBlobStore};
@@ -242,7 +242,7 @@ fn test_subscribe_events() {
                 delay_ms: Some(1),
                 ..TLVTest::subscribe_final(
                     StatusResp {
-                        status: IMStatusCode::Success,
+                        status: ImStatusCode::Success,
                         ..Default::default()
                     },
                     SubscribeResp::new(1, 40),
@@ -298,7 +298,7 @@ fn test_subscribe_events() {
                 },
                 ReplyProcessor::normalize_event_timestamp,
                 StatusResp {
-                    status: IMStatusCode::Success,
+                    status: ImStatusCode::Success,
                     ..Default::default()
                 },
             ),
@@ -344,7 +344,7 @@ fn test_long_read_events() {
             ) as &dyn E2eTest,
             &TLVTest::continue_report(
                 StatusResp {
-                    status: IMStatusCode::Success,
+                    status: ImStatusCode::Success,
                     ..Default::default()
                 },
                 TestReportDataMsg {

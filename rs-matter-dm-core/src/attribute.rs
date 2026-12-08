@@ -23,7 +23,7 @@ use core::num::NonZeroU8;
 use strum::FromRepr;
 
 use crate::attribute_enum;
-use crate::im::{AttrPath, AttrStatus, IMStatusCode, ImStatusErrorCode};
+use crate::im::{AttrPath, AttrStatus, ImStatusCode, ImStatusErrorCode};
 use crate::tlv::{
     AsNullable, FromTLV, Nullable, TLVBuilder, TLVBuilderParent, TLVElement, TLVTag, TlvError,
 };
@@ -361,7 +361,7 @@ impl AttrDetails {
         self.cluster_status.lock(Cell::get)
     }
 
-    pub fn status(&self, status: IMStatusCode) -> Option<AttrStatus> {
+    pub fn status(&self, status: ImStatusCode) -> Option<AttrStatus> {
         if self.should_report(status) {
             Some(AttrStatus::new(
                 self.reply_path(),
@@ -387,18 +387,18 @@ impl AttrDetails {
         Ok(())
     }
 
-    const fn should_report(&self, status: IMStatusCode) -> bool {
+    const fn should_report(&self, status: ImStatusCode) -> bool {
         !self.wildcard
             || !matches!(
                 status,
-                IMStatusCode::UnsupportedEndpoint
-                    | IMStatusCode::UnsupportedCluster
-                    | IMStatusCode::UnsupportedAttribute
-                    | IMStatusCode::UnsupportedCommand
-                    | IMStatusCode::UnsupportedAccess
-                    | IMStatusCode::UnsupportedRead
-                    | IMStatusCode::UnsupportedWrite
-                    | IMStatusCode::DataVersionMismatch
+                ImStatusCode::UnsupportedEndpoint
+                    | ImStatusCode::UnsupportedCluster
+                    | ImStatusCode::UnsupportedAttribute
+                    | ImStatusCode::UnsupportedCommand
+                    | ImStatusCode::UnsupportedAccess
+                    | ImStatusCode::UnsupportedRead
+                    | ImStatusCode::UnsupportedWrite
+                    | ImStatusCode::DataVersionMismatch
             )
     }
 }

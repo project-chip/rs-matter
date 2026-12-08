@@ -640,7 +640,7 @@ where
             }
             OpCode::ReportData if !is_groupcast => self.handle_report_data(exchange).await?,
             OpCode::TimedRequest if !is_groupcast => {
-                Self::send_status(exchange, IMStatusCode::InvalidAction).await?
+                Self::send_status(exchange, ImStatusCode::InvalidAction).await?
             }
             _ if is_groupcast => {
                 // Silently drop unsupported opcodes for group messages
@@ -803,7 +803,7 @@ where
             }
 
             if count > max_paths {
-                return Self::send_status(exchange, IMStatusCode::InvalidAction).await;
+                return Self::send_status(exchange, ImStatusCode::InvalidAction).await;
             }
 
             // Per Matter Core spec: when an `InvokeRequestMessage`
@@ -815,12 +815,12 @@ where
                 for (i, req_i) in reqs.iter().enumerate() {
                     let req_i = req_i?;
                     if req_i.command_ref.is_none() {
-                        return Self::send_status(exchange, IMStatusCode::InvalidAction).await;
+                        return Self::send_status(exchange, ImStatusCode::InvalidAction).await;
                     }
                     for req_j in reqs.iter().skip(i + 1) {
                         let req_j = req_j?;
                         if req_i.path == req_j.path || req_i.command_ref == req_j.command_ref {
-                            return Self::send_status(exchange, IMStatusCode::InvalidAction).await;
+                            return Self::send_status(exchange, ImStatusCode::InvalidAction).await;
                         }
                     }
                 }
@@ -891,7 +891,7 @@ where
             &rx,
             &self.subscriptions_buffers,
         ) else {
-            return Self::send_status(exchange, IMStatusCode::ResourceExhausted).await;
+            return Self::send_status(exchange, ImStatusCode::ResourceExhausted).await;
         };
 
         let primed = self
@@ -1001,7 +1001,7 @@ where
 
             // Spec forbids `suppress_response=true` alongside `more_chunks=true`.
             if more_chunks && suppress_response {
-                return Self::send_status(exchange, IMStatusCode::InvalidAction).await;
+                return Self::send_status(exchange, ImStatusCode::InvalidAction).await;
             }
 
             // A non-Success handler result disowns the (sub)report; report the
@@ -1017,7 +1017,7 @@ where
             }
 
             if !suppress_response {
-                Self::send_status(exchange, IMStatusCode::Success).await?;
+                Self::send_status(exchange, ImStatusCode::Success).await?;
             }
 
             if !more_chunks {
@@ -1407,7 +1407,7 @@ where
 
         let timeout_instant = req.timeout_instant();
 
-        Self::send_status(exchange, IMStatusCode::Success).await?;
+        Self::send_status(exchange, ImStatusCode::Success).await?;
 
         Ok(timeout_instant)
     }
@@ -1421,12 +1421,12 @@ where
     ) -> Result<bool, Error> {
         let status = {
             if timed_req != timeout_instant.is_some() {
-                Some(IMStatusCode::TimedRequestMisMatch)
+                Some(ImStatusCode::TimedRequestMisMatch)
             } else if timeout_instant
                 .map(|timeout_instant| Instant::now() > timeout_instant)
                 .unwrap_or(false)
             {
-                Some(IMStatusCode::Timeout)
+                Some(ImStatusCode::Timeout)
             } else {
                 None
             }
@@ -1604,14 +1604,14 @@ where
         if let Some(buffer) = self.buffers.get(len).await {
             Ok(Some(buffer))
         } else {
-            Self::send_status(exchange, IMStatusCode::Busy).await?;
+            Self::send_status(exchange, ImStatusCode::Busy).await?;
 
             Ok(None)
         }
     }
 
     /// A utility to send a status response to the peer.
-    async fn send_status(exchange: &mut Exchange<'_>, status: IMStatusCode) -> Result<(), Error> {
+    async fn send_status(exchange: &mut Exchange<'_>, status: ImStatusCode) -> Result<(), Error> {
         exchange
             .send_with(|_, wb| {
                 StatusResp::write(wb, status)?;
@@ -2031,7 +2031,7 @@ where
                     if let Err(status) =
                         metadata.access(|node| node.validate_event_path(&path, &accessor))
                     {
-                        if matches!(status, IMStatusCode::UnsupportedEvent) {
+                        if matches!(status, ImStatusCode::UnsupportedEvent) {
                             // The spec asks for an `UnsupportedEvent` status, but the C++ SDK sends none
                             // for an unknown event of an existing cluster, and its `TestEventsById.yaml`
                             // expects an empty response
@@ -2240,7 +2240,7 @@ where
 
         let resp = StatusResp::from_tlv(&get_root_node_struct(rx.payload())?)?;
 
-        if resp.status == IMStatusCode::Success {
+        if resp.status == ImStatusCode::Success {
             Ok(true)
         } else {
             warn!(

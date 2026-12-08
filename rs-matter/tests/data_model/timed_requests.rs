@@ -17,7 +17,7 @@
 
 use rs_matter::im::GenericPath;
 use rs_matter::im::{AttrPath, AttrStatus};
-use rs_matter::im::{IMStatusCode, OpCode, PROTO_ID_INTERACTION_MODEL};
+use rs_matter::im::{ImStatusCode, OpCode, PROTO_ID_INTERACTION_MODEL};
 use rs_matter::im::{StatusResp, TimedReq};
 use rs_matter::transport::exchange::MessageMeta;
 
@@ -62,8 +62,8 @@ fn test_timed_write_fail_and_success() {
         Some(echo_cluster::AttributesDiscriminants::AttWrite as u32),
     );
     let expected = &[
-        AttrStatus::from_gp(&ep0_att, IMStatusCode::Success, None),
-        AttrStatus::from_gp(&ep1_att, IMStatusCode::Success, None),
+        AttrStatus::from_gp(&ep0_att, ImStatusCode::Success, None),
+        AttrStatus::from_gp(&ep1_att, ImStatusCode::Success, None),
     ];
 
     let im = new_default_runner();
@@ -90,7 +90,7 @@ fn test_timed_write_fail_and_success() {
                 reliable: true,
             },
             expected_payload: StatusResp {
-                status: IMStatusCode::TimedRequestMisMatch,
+                status: ImStatusCode::TimedRequestMisMatch,
                 ..Default::default()
             },
             process_reply: ReplyProcessor::none,
@@ -108,7 +108,7 @@ fn test_timed_write_fail_and_success() {
                 ..TLVTest::timed(
                     TimedReq::new(1),
                     StatusResp {
-                        status: IMStatusCode::Success,
+                        status: ImStatusCode::Success,
                         ..Default::default()
                     },
                     ReplyProcessor::none,
@@ -128,7 +128,7 @@ fn test_timed_write_fail_and_success() {
                     reliable: true,
                 },
                 expected_payload: StatusResp {
-                    status: IMStatusCode::TimedRequestMisMatch,
+                    status: ImStatusCode::TimedRequestMisMatch,
                     ..Default::default()
                 },
                 process_reply: ReplyProcessor::none,
@@ -147,7 +147,7 @@ fn test_timed_write_fail_and_success() {
                 ..TLVTest::timed(
                     TimedReq::new(1),
                     StatusResp {
-                        status: IMStatusCode::Success,
+                        status: ImStatusCode::Success,
                         ..Default::default()
                     },
                     ReplyProcessor::none,
@@ -170,7 +170,7 @@ fn test_timed_write_fail_and_success() {
                     reliable: true,
                 },
                 expected_payload: StatusResp {
-                    status: IMStatusCode::Timeout,
+                    status: ImStatusCode::Timeout,
                     ..Default::default()
                 },
                 process_reply: ReplyProcessor::none,
@@ -189,7 +189,7 @@ fn test_timed_write_fail_and_success() {
                 ..TLVTest::timed(
                     TimedReq::new(5000),
                     StatusResp {
-                        status: IMStatusCode::Success,
+                        status: ImStatusCode::Success,
                         ..Default::default()
                     },
                     ReplyProcessor::none,
@@ -236,7 +236,7 @@ fn test_timed_cmd_success() {
                 ..TLVTest::timed(
                     TimedReq::new(2000),
                     StatusResp {
-                        status: IMStatusCode::Success,
+                        status: ImStatusCode::Success,
                         ..Default::default()
                     },
                     ReplyProcessor::none,
@@ -273,7 +273,7 @@ fn test_timed_cmd_timeout() {
                 ..TLVTest::timed(
                     TimedReq::new(1),
                     StatusResp {
-                        status: IMStatusCode::Success,
+                        status: ImStatusCode::Success,
                         ..Default::default()
                     },
                     ReplyProcessor::none,
@@ -296,7 +296,7 @@ fn test_timed_cmd_timeout() {
                     reliable: true,
                 },
                 expected_payload: StatusResp {
-                    status: IMStatusCode::Timeout,
+                    status: ImStatusCode::Timeout,
                     ..Default::default()
                 },
                 process_reply: ReplyProcessor::none,
@@ -338,7 +338,7 @@ fn test_timed_cmd_timeout_mismatch() {
                 reliable: true,
             },
             expected_payload: StatusResp {
-                status: IMStatusCode::TimedRequestMisMatch,
+                status: ImStatusCode::TimedRequestMisMatch,
                 ..Default::default()
             },
             process_reply: ReplyProcessor::none,
@@ -356,7 +356,7 @@ fn test_timed_cmd_timeout_mismatch() {
                 ..TLVTest::timed(
                     TimedReq::new(1),
                     StatusResp {
-                        status: IMStatusCode::Success,
+                        status: ImStatusCode::Success,
                         ..Default::default()
                     },
                     ReplyProcessor::none,
@@ -376,7 +376,7 @@ fn test_timed_cmd_timeout_mismatch() {
                     reliable: true,
                 },
                 expected_payload: StatusResp {
-                    status: IMStatusCode::TimedRequestMisMatch,
+                    status: ImStatusCode::TimedRequestMisMatch,
                     ..Default::default()
                 },
                 process_reply: ReplyProcessor::none,

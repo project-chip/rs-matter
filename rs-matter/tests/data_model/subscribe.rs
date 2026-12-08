@@ -18,7 +18,7 @@
 use rs_matter::basic_info::SUBSCRIPTION_BUFFER_SIZE;
 use rs_matter::dm::clusters::app::on_off;
 use rs_matter::im::{AttrPath, AttrStatus, ClusterPath, DataVersionFilter, EventPath, GenericPath};
-use rs_matter::im::{IMStatusCode, OpCode, PROTO_ID_INTERACTION_MODEL};
+use rs_matter::im::{ImStatusCode, OpCode, PROTO_ID_INTERACTION_MODEL};
 use rs_matter::im::{StatusResp, SubscribeResp};
 use rs_matter::tlv::{TLVTag, ToTLV};
 use rs_matter::transport::exchange::MessageMeta;
@@ -88,12 +88,12 @@ fn test_subscribe_mixed_paths() {
                         attr_data_path!(EP1_ON_TIME, Some(&0u16)),
                         attr_read_status_resp!(
                             &INVALID_ENDPOINT,
-                            IMStatusCode::UnsupportedEndpoint
+                            ImStatusCode::UnsupportedEndpoint
                         ),
-                        attr_read_status_resp!(&INVALID_CLUSTER, IMStatusCode::UnsupportedCluster),
+                        attr_read_status_resp!(&INVALID_CLUSTER, ImStatusCode::UnsupportedCluster),
                         attr_read_status_resp!(
                             &INVALID_ATTRIBUTE,
-                            IMStatusCode::UnsupportedAttribute
+                            ImStatusCode::UnsupportedAttribute
                         ),
                     ]),
                     ..Default::default()
@@ -104,7 +104,7 @@ fn test_subscribe_mixed_paths() {
                 delay_ms: Some(1),
                 ..TLVTest::subscribe_final(
                     StatusResp {
-                        status: IMStatusCode::Success,
+                        status: ImStatusCode::Success,
                         ..Default::default()
                     },
                     SubscribeResp::new(1, 40),
@@ -119,7 +119,7 @@ fn test_subscribe_mixed_paths() {
                 )],
                 &[AttrStatus::from_gp(
                     &EP1_ON_TIME,
-                    IMStatusCode::Success,
+                    ImStatusCode::Success,
                     None,
                 )],
             ),
@@ -132,7 +132,7 @@ fn test_subscribe_mixed_paths() {
                 },
                 ReplyProcessor::remove_attr_dataver,
                 StatusResp {
-                    status: IMStatusCode::Success,
+                    status: ImStatusCode::Success,
                     ..Default::default()
                 },
             ),
@@ -211,7 +211,7 @@ fn test_subscribe_large_req_dataver_filters() {
                 delay_ms: Some(1),
                 ..TLVTest::subscribe_final(
                     StatusResp {
-                        status: IMStatusCode::Success,
+                        status: ImStatusCode::Success,
                         ..Default::default()
                     },
                     SubscribeResp::new(1, 40),
@@ -294,7 +294,7 @@ fn test_subscribe_rejected() {
                     reliable: true,
                 },
                 expected_payload: StatusResp {
-                    status: IMStatusCode::InvalidAction,
+                    status: ImStatusCode::InvalidAction,
                     ..Default::default()
                 },
                 process_reply: ReplyProcessor::none,

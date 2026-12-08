@@ -23,7 +23,7 @@ use crate::tlv::{
     FromTLV, TLVElement, TLVTag, TLVWrite, TagType, TlvError, TlvErrorCode, ToTLV, TLV,
 };
 
-use super::{ClusterId, EndptId, EventId, EventNumber, GenericPath, IMStatusCode, NodeId, Status};
+use super::{ClusterId, EndptId, EventId, EventNumber, GenericPath, ImStatusCode, NodeId, Status};
 
 /// Event Filter
 ///
@@ -119,7 +119,7 @@ impl EventStatus {
     /// Create a new `EventStatus` with the given path, status code, and optional cluster status.
     pub const fn new(
         path: EventPath,
-        status: IMStatusCode,
+        status: ImStatusCode,
         cluster_status: Option<NonZeroU8>,
     ) -> Self {
         Self {
@@ -136,7 +136,7 @@ impl EventStatus {
     /// Hence, this method is primarily useful for unit tests.
     pub const fn from_gp(
         path: &GenericPath,
-        status: IMStatusCode,
+        status: ImStatusCode,
         cluster_status: Option<NonZeroU8>,
     ) -> Self {
         Self::new(EventPath::from_gp(path), status, cluster_status)
@@ -374,7 +374,7 @@ mod tests {
 
     use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, ToTLV, TLV};
     use crate::utils::storage::WriteBuf;
-    use crate::IMStatusCode;
+    use crate::ImStatusCode;
 
     use super::{
         EventData, EventDataTimestamp, EventPath, EventPriority, EventResp, EventStatus,
@@ -498,7 +498,7 @@ mod tests {
         // Status variant
         let status = EventResp::Status(EventStatus::from_gp(
             &GenericPath::new(Some(0), Some(0x28), Some(1)),
-            IMStatusCode::UnsupportedEvent,
+            ImStatusCode::UnsupportedEvent,
             NonZeroU8::new(1),
         ));
         wb.reset();
