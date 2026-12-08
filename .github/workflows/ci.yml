@@ -167,11 +167,12 @@ jobs:
     # Builds and tests with the MSRV, the `rust-version` of the workspace `Cargo.toml`.
     # Clippy on stable only catches the std APIs that are newer than the MSRV; this job also
     # catches the newer language features. Lints, formatting and benchmarks stay on stable.
+    # Only `os`, plus the bare-metal build for the no-`std` code: the other feature rows of
+    # `build_and_test` build mostly the same code again.
     runs-on: ubuntu-latest
     strategy:
       matrix:
         crypto-backend: ['rustcrypto', 'mbedtls', 'openssl']
-        features: ['', 'alloc', 'os']
 
     steps:
       - name: Checkout
@@ -193,24 +194,28 @@ jobs:
 
       # For the `zeroconf` and `astro-dnssd` mDNS backends
       - name: Install Avahi
-        if: matrix.features == 'os' && matrix.crypto-backend == 'rustcrypto'
+        if: matrix.crypto-backend == 'rustcrypto'
         run: sudo apt-get install -y libavahi-client-dev libavahi-compat-libdnssd-dev
 
       - name: Build
-        run: cd rs-matter; cargo build --no-default-features --features ${{matrix.crypto-backend}},${{matrix.features}},log
+        run: cd rs-matter; cargo build --no-default-features --features ${{matrix.crypto-backend}},os,log
 
       - name: Build - baremetal
-        if: matrix.features == '' && matrix.crypto-backend == 'rustcrypto'
+        if: matrix.crypto-backend == 'rustcrypto'
         run: cd rs-matter; cargo build --no-default-features --features ${{matrix.crypto-backend}},defmt --target riscv32imac-unknown-none-elf
 
       # The same tests as the `build_and_test` job
       - name: Test
-        if: matrix.features == 'os'
-        run: cargo test --workspace --exclude rs-matter-examples --exclude rs-matter-tests --exclude rs-matter-codegen --exclude rs-matter-macros --no-default-features --features rs-matter/${{matrix.crypto-backend}},rs-matter/${{matrix.features}},rs-matter/async-io,rs-matter/log,rs-matter/groups,rs-matter/case-resumption,rs-matter/persistent-subscriptions,rs-matter/max-group-keys-per-fabric-2,rs-matter/max-groups-per-fabric-4
+        run: cargo test --workspace --exclude rs-matter-examples --exclude rs-matter-tests --exclude rs-matter-codegen --exclude rs-matter-macros --no-default-features --features rs-matter/${{matrix.crypto-backend}},rs-matter/os,rs-matter/async-io,rs-matter/log,rs-matter/groups,rs-matter/case-resumption,rs-matter/persistent-subscriptions,rs-matter/max-group-keys-per-fabric-2,rs-matter/max-groups-per-fabric-4
+
+      # Also the test code of the crates that `Test` excludes, as "Clippy - All" in `build_and_test`
+      - name: Check - All targets
+        if: matrix.crypto-backend == 'rustcrypto'
+        run: cargo check --all-targets
 
       - name: Examples
-        if: matrix.features == 'os' && matrix.crypto-backend == 'rustcrypto'
-        run: cargo build --no-default-features --features ${{matrix.crypto-backend}},${{matrix.features}},log,zbus
+        if: matrix.crypto-backend == 'rustcrypto'
+        run: cargo build --no-default-features --features ${{matrix.crypto-backend}},os,log,zbus
 
   windows:
     # Builds and tests what only Windows builds, such as the BLE GATT peripheral and central and the Wi-Fi driver.
