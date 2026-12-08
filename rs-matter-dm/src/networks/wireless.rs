@@ -969,11 +969,19 @@ where
     }
 
     async fn connect(&self, creds: &WirelessCreds<'_>) -> Result<(), NetCtlError> {
-        NetCtlState::update_with_mutex(
+        let network_id = creds.id()?;
+
+        // Failed until it ends, so that an attempt cancelled before (e.g. by `ConnectNetwork`,
+        // when out of time) stays recorded as failed
+        let _ = NetCtlState::update_with_mutex::<()>(
             self.state,
-            Some(creds.id()?),
-            self.net_ctl.connect(creds).await,
-        )
+            Some(network_id),
+            Err(NetCtlError::OtherConnectionFailure),
+        );
+
+        let result = self.net_ctl.connect(creds).await;
+
+        NetCtlState::update_with_mutex(self.state, Some(network_id), result)
     }
 }
 
@@ -1832,5 +1840,62 @@ mod tests {
         });
 
         assert!(!notified, "save() must not trigger change notification");
+    }
+
+    // ── NetCtlWithStatusImpl ──
+
+    #[test]
+    fn dropped_connect_is_recorded_as_failed() {
+        use core::future::Future;
+        use core::pin::pin;
+        use core::task::{Context, Waker};
+
+        use crate::dm::clusters::net_comm::{
+            NetCtl, NetCtlError, NetCtlStatus, NetworkCommissioningStatusEnum, NetworkScanInfo,
+            NetworkType,
+        };
+        use crate::error::Error;
+        use crate::utils::sync::MaybeSend;
+
+        use super::{NetCtlState, NetCtlWithStatusImpl};
+
+        /// A controller whose `connect` never ends
+        struct HangingNetCtl;
+
+        impl NetCtl for HangingNetCtl {
+            fn net_type(&self) -> NetworkType {
+                NetworkType::Wifi
+            }
+
+            async fn scan<F>(&self, _network: Option<&[u8]>, _f: F) -> Result<(), NetCtlError>
+            where
+                F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+            {
+                Ok(())
+            }
+
+            async fn connect(&self, _creds: &WirelessCreds<'_>) -> Result<(), NetCtlError> {
+                core::future::pending().await
+            }
+        }
+
+        let state = NetCtlState::new_with_mutex();
+        let net_ctl = NetCtlWithStatusImpl::new(&state, HangingNetCtl);
+
+        let creds = wifi_creds(b"SSID", b"Pass");
+
+        {
+            let mut connect = pin!(net_ctl.connect(&creds));
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(connect.as_mut().poll(&mut cx).is_pending());
+        }
+
+        assert_eq!(
+            net_ctl.last_networking_status().unwrap(),
+            Some(NetworkCommissioningStatusEnum::OtherConnectionFailure)
+        );
+        assert!(net_ctl
+            .last_network_id(|id| Ok(id == Some(b"SSID".as_slice())))
+            .unwrap());
     }
 }

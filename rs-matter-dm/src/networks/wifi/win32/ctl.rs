@@ -70,7 +70,8 @@ use super::{is_raw_psk, profile_xml, security, Auth};
 const SCAN_TIMEOUT_SECS: u64 = 10;
 
 /// How long to wait for a connection, shared by the authentications tried.
-const CONNECT_TIMEOUT_SECS: u64 = 30;
+/// Below `connect_max_time_seconds`, so that `ConnectNetwork` does not cancel the attempt.
+const CONNECT_TIMEOUT_SECS: u64 = 20;
 
 /// Notifications waiting for the operation that registered for them; more are
 /// dropped.

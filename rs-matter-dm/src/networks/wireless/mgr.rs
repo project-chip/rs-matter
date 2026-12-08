@@ -24,8 +24,8 @@ use crate::dm::clusters::net_comm::{
 };
 use crate::dm::clusters::wifi_diag;
 use crate::error::{Error, ErrorCode};
-use crate::utils::futures::{select, Coalesce};
-use crate::utils::timers::Timer;
+use crate::utils::futures::{select, Coalesce, Either};
+use crate::utils::timers::{Duration, Instant, Timer};
 
 use super::thread::Thread;
 use super::{NetChangeNotif, OwnedWirelessNetworkId};
@@ -33,16 +33,35 @@ use super::{NetChangeNotif, OwnedWirelessNetworkId};
 /// The maximum size of one network credentials
 pub const MAX_CREDS_SIZE: usize = 256;
 
+/// The pauses in ms between the attempts of `ConnectNetwork` to connect, within
+/// `NetCtl::connect_max_time_seconds` (see `connect_with_retries`)
+///
+/// Short, as the commissioner waits for the outcome, and that time bounds the attempts anyway
+pub const CONNECT_NETWORK_DELAYS_MS: &[u32] = &[500, 1_000, 2_000, 2_000, 2_000];
+
+/// The pauses in ms between the attempts of the wireless manager to connect to a network,
+/// before it moves on to the next network
+const MGR_CONNECT_DELAYS_MS: &[u32] = &[2_000, 5_000];
+
+/// The pause in ms of the wireless manager after it failed to connect to each of the networks,
+/// before it tries them again. It doubles after each such round, up to
+/// `MGR_ROUND_DELAY_MAX_MS`, and starts over once connected
+const MGR_ROUND_DELAY_MIN_MS: u32 = 1_000;
+
+/// The longest pause in ms of the wireless manager between two rounds over the networks
+const MGR_ROUND_DELAY_MAX_MS: u32 = 300_000;
+
 /// A wireless manager that - post commissioning - tries to maintain the wireless connectivity.
 ///
 /// It does so by by connecting to the networks in a round-robin fashion
 /// and retrying multiple times the current network in case of a failure,
-/// prior to moving to the next network.
+/// prior to moving to the next network. After a round in which it could connect
+/// to none of them, it waits for longer and longer before the next round.
 ///
 /// Run by the Network Commissioning handler owning the networks store.
 pub(crate) struct WirelessMgr<'a, N, T, F> {
     networks: &'a NetworksCell<N>,
-    net_ctl: T,
+    net_ctl: &'a T,
     buf: &'a mut [u8; MAX_CREDS_SIZE],
     on_connection: F,
 }
@@ -63,7 +82,7 @@ where
     ///   (`true`) to a stored network, or lose its connection.
     pub const fn new(
         networks: &'a NetworksCell<N>,
-        net_ctl: T,
+        net_ctl: &'a T,
         buf: &'a mut [u8; MAX_CREDS_SIZE],
         on_connection: F,
     ) -> Self {
@@ -79,7 +98,8 @@ where
     ///
     /// This function will try to connect to the networks in a round-robin fashion
     /// and will retry multiple times the current network in case of a failure, prior to
-    /// moving to the next network.
+    /// moving to the next network. After a round in which it could connect to none of them,
+    /// it waits for longer and longer before the next round.
     pub async fn run(&mut self) -> Result<(), Error> {
         loop {
             // Stay hands-off while the store is unmanaged: either the device
@@ -95,7 +115,7 @@ where
             let mut changed = pin!(Self::wait_while_not_changed(self.networks));
             let mut connect = pin!(Self::run_connect(
                 self.networks,
-                &self.net_ctl,
+                self.net_ctl,
                 self.buf,
                 &mut self.on_connection
             ));
@@ -135,7 +155,20 @@ where
             on_connection(false);
         }
 
+        // The networks do not change while this runs (`run` starts it over when they do),
+        // so neither does their count
+        let mut networks_count = 0;
+        networks.access(|networks| {
+            networks.networks(&mut |_| {
+                networks_count += 1;
+
+                Ok(())
+            })
+        })?;
+
         let mut network_id = OwnedWirelessNetworkId::new();
+        let mut failed_count = 0;
+        let mut round_delay_ms = MGR_ROUND_DELAY_MIN_MS;
 
         loop {
             let creds = Self::next_creds(
@@ -161,15 +194,37 @@ where
                 }
 
                 loop {
-                    if connect_with_retries(net_ctl, &creds).await.is_err() {
+                    if connect_with_retries(net_ctl, &creds, MGR_CONNECT_DELAYS_MS, None)
+                        .await
+                        .is_err()
+                    {
                         // We failed to (re)connect to the current network after multiple attempts,
                         // try the next one
                         break;
                     }
 
+                    failed_count = 0;
+                    round_delay_ms = MGR_ROUND_DELAY_MIN_MS;
+
                     on_connection(true);
                     Self::wait_while_connected_status(net_ctl, true).await?;
                     on_connection(false);
+                }
+
+                failed_count += 1;
+
+                if failed_count >= networks_count {
+                    // None of the networks connected: wait before trying them again, so that
+                    // a network that is down for long does not get an attempt every few seconds
+                    warn!(
+                        "Failed to connect to any network, trying again in {}ms",
+                        round_delay_ms
+                    );
+
+                    Timer::after_millis(round_delay_ms.into()).await;
+
+                    failed_count = 0;
+                    round_delay_ms = (round_delay_ms * 2).min(MGR_ROUND_DELAY_MAX_MS);
                 }
             } else {
                 // No networks to connect to, wait for a change in the networks state before trying again
@@ -299,7 +354,16 @@ where
         return Err(ErrorCode::InvalidData.into());
     };
 
-    match connect_with_retries(net_ctl, &rebuild_creds(buf, offsets)).await {
+    let timeout_ms = u32::from(net_ctl.connect_max_time_seconds()) * 1000;
+
+    match connect_with_retries(
+        net_ctl,
+        &rebuild_creds(buf, offsets),
+        CONNECT_NETWORK_DELAYS_MS,
+        Some(timeout_ms),
+    )
+    .await
+    {
         Ok(()) => Ok(()),
         // Surface the underlying error verbatim, or map a typed connection
         // failure to a generic "no network interface" error.
@@ -308,34 +372,58 @@ where
     }
 }
 
-/// Connect `net_ctl` to the network of `creds`, retrying a few times with a
-/// growing delay.
+/// Connect `net_ctl` to the network of `creds`, retrying a failed attempt after each of the
+/// pauses in `delays_ms` in turn, so up to `delays_ms.len() + 1` attempts.
+///
+/// With `timeout_ms`, it gives up when that time is up: an attempt still running then is
+/// cancelled, and a failed one is not retried if the pause would take it past that time.
 pub async fn connect_with_retries<T>(
     net_ctl: T,
     creds: &WirelessCreds<'_>,
+    delays_ms: &[u32],
+    timeout_ms: Option<u32>,
 ) -> Result<(), NetCtlError>
 where
     T: net_comm::NetCtl,
 {
-    let delays = [2, 5, 10];
-    let mut result = Ok(());
+    let deadline = timeout_ms.map_or(Instant::MAX, |timeout_ms| {
+        Instant::now() + Duration::from_millis(timeout_ms.into())
+    });
+    let mut delays_ms = delays_ms.iter().copied();
+    let mut last_err = None;
 
-    for (attempt, delay) in delays.iter().copied().enumerate() {
+    let result = loop {
         info!("Connecting to network with ID {}", creds);
 
-        result = net_ctl.connect(creds).await;
+        let result = match select(net_ctl.connect(creds), Timer::at(deadline)).await {
+            Either::First(result) => result,
+            // Out of time: why the previous attempt failed says more than the timeout
+            Either::Second(()) => {
+                break Err(last_err.unwrap_or(NetCtlError::OtherConnectionFailure))
+            }
+        };
 
-        if result.is_ok() {
-            break;
-        } else if attempt < delays.len() - 1 {
-            warn!(
-                "Connection to network with ID {} failed: {:?}, retrying in {}s",
-                creds, result, delay
-            );
+        let Err(e) = result else {
+            break Ok(());
+        };
 
-            Timer::after_secs(delay).await;
+        let Some(delay_ms) = delays_ms.next() else {
+            break Err(e);
+        };
+
+        let delay = Duration::from_millis(delay_ms.into());
+        if deadline.saturating_duration_since(Instant::now()) <= delay {
+            break Err(e);
         }
-    }
+
+        warn!(
+            "Connection to network with ID {} failed: {:?}, retrying in {}ms",
+            creds, e, delay_ms
+        );
+
+        last_err = Some(e);
+        Timer::after(delay).await;
+    };
 
     if let Err(e) = &result {
         error!("Failed to connect to network with ID {}: {:?}", creds, e);
@@ -469,7 +557,10 @@ mod tests {
 
     struct FakeNetCtl {
         connected: Mutex<Cell<bool>>,
+        /// How many `connect` calls fail (with `AuthFailure`) before the next one
+        /// succeeds, or hangs if `connect_hangs`.
         connect_fails_remaining: Mutex<Cell<u32>>,
+        connect_hangs: bool,
         connect_calls: Mutex<Cell<u32>>,
         /// The SSID of the last `connect` call (successful or not) - what a
         /// `NetCtlWithStatusImpl` would report as `LastNetworkID`. Seedable
@@ -483,6 +574,7 @@ mod tests {
             Self {
                 connected: Mutex::new(Cell::new(false)),
                 connect_fails_remaining: Mutex::new(Cell::new(0)),
+                connect_hangs: false,
                 connect_calls: Mutex::new(Cell::new(0)),
                 last_network_id: Mutex::new(core::cell::RefCell::new(Vec::new())),
             }
@@ -532,7 +624,9 @@ mod tests {
             });
 
             if failed {
-                Err(NetCtlError::OtherConnectionFailure)
+                Err(NetCtlError::AuthFailure)
+            } else if self.connect_hangs {
+                core::future::pending().await
             } else {
                 self.connected.lock(|connected| connected.set(true));
                 Ok(())
@@ -698,10 +792,104 @@ mod tests {
         };
 
         block_on(async {
-            let result = connect_with_retries(&net_ctl, &creds).await;
+            let result = connect_with_retries(&net_ctl, &creds, &[10], None).await;
             assert!(result.is_ok());
             assert!(net_ctl.connected.lock(Cell::get));
         });
+
+        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 1);
+    }
+
+    #[test]
+    fn connect_retries_a_failed_attempt() {
+        let net_ctl = FakeNetCtl::new();
+        net_ctl
+            .connect_fails_remaining
+            .lock(|remaining| remaining.set(1));
+        let creds = WirelessCreds::Wifi {
+            ssid: b"Test",
+            pass: b"Pass",
+        };
+
+        block_on(async {
+            let result = connect_with_retries(&net_ctl, &creds, &[10], None).await;
+            assert!(result.is_ok());
+        });
+
+        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 2);
+    }
+
+    #[test]
+    fn connect_stops_after_the_last_pause() {
+        let net_ctl = FakeNetCtl::new();
+        net_ctl
+            .connect_fails_remaining
+            .lock(|remaining| remaining.set(u32::MAX));
+        let creds = WirelessCreds::Wifi {
+            ssid: b"Test",
+            pass: b"Pass",
+        };
+
+        block_on(async {
+            let result = connect_with_retries(&net_ctl, &creds, &[10, 10], None).await;
+            assert!(matches!(result, Err(NetCtlError::AuthFailure)));
+        });
+
+        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 3);
+    }
+
+    #[test]
+    fn connect_stops_without_time_for_another_attempt() {
+        let net_ctl = FakeNetCtl::new();
+        net_ctl
+            .connect_fails_remaining
+            .lock(|remaining| remaining.set(u32::MAX));
+        let creds = WirelessCreds::Wifi {
+            ssid: b"Test",
+            pass: b"Pass",
+        };
+
+        block_on(async {
+            let result = connect_with_retries(&net_ctl, &creds, &[200], Some(100)).await;
+            assert!(matches!(result, Err(NetCtlError::AuthFailure)));
+        });
+
+        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 1);
+    }
+
+    #[test]
+    fn connect_cancels_an_attempt_at_the_deadline() {
+        let mut net_ctl = FakeNetCtl::new();
+        net_ctl.connect_hangs = true;
+        let creds = WirelessCreds::Wifi {
+            ssid: b"Test",
+            pass: b"Pass",
+        };
+
+        block_on(async {
+            let result = connect_with_retries(&net_ctl, &creds, &[10], Some(100)).await;
+            assert!(matches!(result, Err(NetCtlError::OtherConnectionFailure)));
+        });
+    }
+
+    #[test]
+    fn connect_reports_the_previous_failure_when_cancelled() {
+        let mut net_ctl = FakeNetCtl::new();
+        net_ctl
+            .connect_fails_remaining
+            .lock(|remaining| remaining.set(1));
+        net_ctl.connect_hangs = true;
+        let creds = WirelessCreds::Wifi {
+            ssid: b"Test",
+            pass: b"Pass",
+        };
+
+        block_on(async {
+            let result = connect_with_retries(&net_ctl, &creds, &[10], Some(200)).await;
+            assert!(matches!(result, Err(NetCtlError::AuthFailure)));
+        });
+
+        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 2);
     }
 
     // ── commissioned tests ──

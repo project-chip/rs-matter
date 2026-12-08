@@ -24,7 +24,10 @@ use crate::dm::clusters::gen_comm::{self, CommPolicy, GenCommHandler};
 use crate::dm::clusters::wifi_diag::WirelessDiag;
 use crate::dm::clusters::{thread_diag, wifi_diag};
 use crate::dm::endpoints::ROOT_ENDPOINT_ID;
-use crate::dm::networks::wireless::{WirelessMgr, MAX_CREDS_SIZE, MAX_WIRELESS_NETWORK_ID_LEN};
+use crate::dm::networks::wireless::{
+    connect_with_retries, WirelessMgr, CONNECT_NETWORK_DELAYS_MS, MAX_CREDS_SIZE,
+    MAX_WIRELESS_NETWORK_ID_LEN,
+};
 use crate::dm::networks::NetChangeNotif;
 use crate::dm::{
     ArrayAttributeRead, Cluster, Dataver, EndptId, HandlerContext, InvokeContext, LifecycleOp,
@@ -344,7 +347,8 @@ pub trait NetCtl: MaybeSendSync {
     /// Return the network type of the implementation
     fn net_type(&self) -> NetworkType;
 
-    /// Return the maximum time in seconds for connecting to a network
+    /// Return the maximum time in seconds for connecting to a network with `ConnectNetwork`,
+    /// retries included
     ///
     /// Default implementation returns 30 seconds
     fn connect_max_time_seconds(&self) -> u8 {
@@ -418,6 +422,11 @@ pub trait NetCtl: MaybeSendSync {
         F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend;
 
     /// Connect to the network with the given credentials
+    ///
+    /// This is a single attempt: the caller retries a failed one (see `connect_with_retries`), so
+    /// the implementation needs no retries of its own. It should still end in a bounded time.
+    /// `ConnectNetwork` also cancels an attempt still running after `connect_max_time_seconds`,
+    /// so the implementation has to be cancel-safe.
     ///
     /// For `NetworkType::Ethernet` this method should always fail with an error.
     fn connect(
@@ -1402,12 +1411,19 @@ where
             return Err(ErrorCode::ConstraintError.into());
         }
 
-        let (status, err_code) = match self.net_ctl.net_type() {
+        // 0 when connecting takes no time (e.g. while commissioning over BLE): no deadline then
+        let timeout_ms = match self.net_ctl.connect_max_time_seconds() {
+            0 => None,
+            secs => Some(u32::from(secs) * 1000),
+        };
+
+        let buf = response.writer().available_space();
+
+        let (creds, mut status, mut err_code) = match self.net_ctl.net_type() {
             NetworkType::Thread => {
-                let dataset_buf = response.writer().available_space();
                 let mut dataset_len = 0;
 
-                let (mut status, mut err_code, _) = NetworkCommissioningStatusEnum::map(
+                let (status, err_code, _) = NetworkCommissioningStatusEnum::map(
                     GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
                         self.networks.access(|networks| {
                             let index = networks.creds(request.network_id()?.0, &mut |creds| {
@@ -1416,12 +1432,12 @@ where
                                     return Err(ErrorCode::InvalidAction.into());
                                 };
 
-                                if dataset_tlv.len() > dataset_buf.len() {
+                                if dataset_tlv.len() > buf.len() {
                                     error!("Dataset too large");
                                     return Err(ErrorCode::ConstraintError.into());
                                 }
 
-                                dataset_buf[..dataset_tlv.len()].copy_from_slice(dataset_tlv);
+                                buf[..dataset_tlv.len()].copy_from_slice(dataset_tlv);
                                 dataset_len = dataset_tlv.len();
 
                                 Ok(())
@@ -1442,27 +1458,18 @@ where
                     }),
                 )?;
 
-                if matches!(status, NetworkCommissioningStatusEnum::Success) {
-                    self.apply_enabled()?;
+                let creds = WirelessCreds::Thread {
+                    dataset_tlv: &buf[..dataset_len],
+                };
 
-                    (status, err_code, _) = NetworkCommissioningStatusEnum::map_ctl(
-                        self.net_ctl
-                            .connect(&WirelessCreds::Thread {
-                                dataset_tlv: &dataset_buf[..dataset_len],
-                            })
-                            .await,
-                    )?;
-                }
-
-                (status, err_code)
+                (creds, status, err_code)
             }
             NetworkType::Wifi => {
-                let buf = response.writer().available_space();
                 let (ssid_buf, pass_buf) = buf.split_at_mut(buf.len() / 2);
                 let mut ssid_len = 0;
                 let mut pass_len = 0;
 
-                let (mut status, mut err_code, _) = NetworkCommissioningStatusEnum::map(
+                let (status, err_code, _) = NetworkCommissioningStatusEnum::map(
                     GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
                         self.networks.access(|networks| {
                             let index = networks.creds(request.network_id()?.0, &mut |creds| {
@@ -1499,25 +1506,26 @@ where
                     }),
                 )?;
 
-                if matches!(status, NetworkCommissioningStatusEnum::Success) {
-                    self.apply_enabled()?;
+                let creds = WirelessCreds::Wifi {
+                    ssid: &ssid_buf[..ssid_len],
+                    pass: &pass_buf[..pass_len],
+                };
 
-                    (status, err_code, _) = NetworkCommissioningStatusEnum::map_ctl(
-                        self.net_ctl
-                            .connect(&WirelessCreds::Wifi {
-                                ssid: &ssid_buf[..ssid_len],
-                                pass: &pass_buf[..pass_len],
-                            })
-                            .await,
-                    )?;
-                }
-
-                (status, err_code)
+                (creds, status, err_code)
             }
             NetworkType::Ethernet => {
                 return Err(ErrorCode::InvalidAction.into());
             }
         };
+
+        if matches!(status, NetworkCommissioningStatusEnum::Success) {
+            self.apply_enabled()?;
+
+            (status, err_code, _) = NetworkCommissioningStatusEnum::map_ctl(
+                connect_with_retries(&self.net_ctl, &creds, CONNECT_NETWORK_DELAYS_MS, timeout_ms)
+                    .await,
+            )?;
+        }
 
         self.apply_breadcrumb(&ctx, status, request.breadcrumb()?)?;
 
