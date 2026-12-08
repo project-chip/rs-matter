@@ -307,7 +307,7 @@ where
         kv: K,
         gen_diag: &'t dyn GenDiag,
         comm_policy: &'t dyn CommPolicy,
-        user: U,
+        mut user: U,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
     where
         W: WifiCoexDriver,
@@ -319,22 +319,27 @@ where
         // The coex task never builds a `WirelessNetCtl` chain via `Q`, so its
         // phantom net-ctl type is an irrelevant placeholder.
         // `&kv` is also lent to the driver so it can persist its own state.
-        wifi.run(
-            MatterStackWirelessTask::<'_, _, _, _, _, _, _, _, _, NoopWirelessNetCtl> {
-                stack: self,
-                gen_diag,
-                comm_policy,
-                networks,
-                crypto,
-                handler,
-                kv,
-                user_task: user,
-                net_type: NetworkType::Wifi,
-                btp: Some(btp),
-                _network: PhantomData::<fn() -> wireless::Wifi>,
-                _net_ctl: PhantomData,
-            },
-        )
+        // Borrows `crypto`, `handler`, `kv` and `user` like `wifi_oper_task`, so that a
+        // firmware that runs both, commissioned and not, compiles the operational stack once.
+        async move {
+            wifi.run(
+                MatterStackWirelessTask::<'_, _, _, _, _, _, _, _, _, NoopWirelessNetCtl> {
+                    stack: self,
+                    gen_diag,
+                    comm_policy,
+                    networks,
+                    crypto: &crypto,
+                    handler: &handler,
+                    kv: &kv,
+                    user_task: &mut user,
+                    net_type: NetworkType::Wifi,
+                    btp: Some(btp),
+                    _network: PhantomData::<fn() -> wireless::Wifi>,
+                    _net_ctl: PhantomData,
+                },
+            )
+            .await
+        }
     }
 
     #[allow(clippy::manual_async_fn, clippy::too_many_arguments)]

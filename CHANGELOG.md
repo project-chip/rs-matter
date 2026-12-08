@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Fix: `rs-matter-stack` compiles the operational stack once also in a firmware that runs both `run` (`run_thread`, `run_wifi`) and `run_*_oper`, rather than twice since #700 (#707)
 * Fix: `ConnectNetwork` retries a failed connect too, within `NetCtl::connect_max_time_seconds`, and cancels an attempt still running then, so `NetCtl::connect` is one attempt and needs no retries of its own (#705)
   * Breaking: `connect_with_retries` takes the pauses between the attempts and an optional timeout; `ConnectNetwork` uses `CONNECT_NETWORK_DELAYS_MS`
   * The wireless manager waits after a round in which it could connect to none of the networks, starting with 1 s and doubling up to 5 min, rather than starting the next round at once

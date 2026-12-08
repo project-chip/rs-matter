@@ -477,7 +477,7 @@ where
         kv: K,
         gen_diag: &'t dyn GenDiag,
         comm_policy: &'t dyn CommPolicy,
-        user: U,
+        mut user: U,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
     where
         W: AnyDriver + EthernetDriver + ThreadCoexDriver + WifiCoexDriver + 't,
@@ -486,22 +486,25 @@ where
         K: KvBlobStoreAccess + 't,
         U: UserTask + 't,
     {
-        let task = MatterStackWirelessTask::<'_, _, AnyNetwork, _, _, _, _, _, _, AnyCtl<'t, W>> {
-            stack: self,
-            gen_diag,
-            comm_policy,
-            networks,
-            net_type,
-            btp,
-            crypto,
-            handler,
-            kv,
-            user_task: user,
-            _network: PhantomData,
-            _net_ctl: PhantomData,
-        };
-
+        // Borrows `crypto`, `handler`, `kv` and `user` like `any_oper_task`, so that a firmware
+        // that runs both, commissioned and not, compiles the operational stack once.
         async move {
+            let task =
+                MatterStackWirelessTask::<'_, _, AnyNetwork, _, _, _, _, _, _, AnyCtl<'_, W>> {
+                    stack: self,
+                    gen_diag,
+                    comm_policy,
+                    networks,
+                    net_type,
+                    btp,
+                    crypto: &crypto,
+                    handler: &handler,
+                    kv: &kv,
+                    user_task: &mut user,
+                    _network: PhantomData,
+                    _net_ctl: PhantomData,
+                };
+
             match net_type {
                 NetworkType::Ethernet => EthernetDriver::run(driver, task).await,
                 NetworkType::Wifi => WifiCoexDriver::run(driver, task).await,
