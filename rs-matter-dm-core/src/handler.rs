@@ -20,7 +20,7 @@ use core::num::NonZeroU8;
 use core::pin::pin;
 
 use crate::crypto::Crypto;
-use crate::error::Error;
+use crate::utils::error::Error;
 use crate::im::EventPriority;
 use crate::persist::KvBlobStoreAccess;
 use crate::tlv::{TLVElement, TLVTag, TLVWrite};
@@ -1013,7 +1013,7 @@ mod asynch {
 
     use either::Either;
 
-    use crate::error::Error;
+    use crate::utils::error::Error;
     use crate::utils::futures::{select, Coalesce};
     use crate::{
         DmError, DmErrorCode, HandlerContext, IMStatusCode, InvokeReply, MatchContext, Matcher,

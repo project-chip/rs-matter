@@ -17,7 +17,7 @@
 
 use core::num::NonZeroU8;
 
-use crate::error::Error;
+use crate::utils::error::Error;
 use crate::utils::sync::MaybeSendSync;
 
 use super::EndptId;
