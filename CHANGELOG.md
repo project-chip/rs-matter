@@ -6,12 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Fix: `ConnectNetwork` retries a failed connect too, within `NetCtl::connect_max_time_seconds`, and cancels an attempt still running then, so `NetCtl::connect` is one attempt and needs no retries of its own (#705)
+  * Breaking: `connect_with_retries` takes the pauses between the attempts and an optional timeout; `ConnectNetwork` uses `CONNECT_NETWORK_DELAYS_MS`
+  * The wireless manager waits after a round in which it could connect to none of the networks, starting with 1 s and doubling up to 5 min, rather than starting the next round at once
+  * The NetworkManager, wpa_supplicant, OTBR and Windows controllers give up an attempt after 20 s rather than 30 s, so that it ends before that time with their own error
+  * `NetCtlWithStatusImpl` records an attempt as `OtherConnectionFailure` until it ends, so that one cancelled before stays recorded as failed
 * Breaking: `rs-matter-dm-core` reports the crate-local `DmError` from `Handler::read`, `write` and `invoke` (and the same of `AsyncHandler`) rather than the global `Error`. `DmErrorCode` holds the TLV codes (`TlvMalformed`, ..., `TlvNoSpace`) and `Status(IMStatusCode)`, the status to report to the peer. `DmError` converts to `Error` and back, so `?` still compiles (#703)
   * Breaking: a hand-written handler returns e.g. `DmErrorCode::Status(IMStatusCode::UnsupportedAttribute)` where it returned `ErrorCode::AttributeNotFound`. No status sent to a peer changes
   * Breaking: `AttrDetails::check_dataver`, `AttrDetails::cluster`, `Cluster::read`, `ArrayAttributeWrite::new` and the `TryFrom` impls of `attribute_enum!`, `command_enum!`, `event_enum!` and of the generated `AttributeId`, `CommandId` and `EventId` return `DmError`. `Reply`, `ReadReply`, `InvokeReply` and `ArrayAttributeRead::new` return `TlvError`. Code that returns their result where a `Result<_, Error>` is expected converts it, e.g. `Ok(writer.complete()?)`
   * New: `rs-matter-dm-core` re-exports `IMStatusCode`
   * New: `Error::convert`, which converts a legacy `Error` into an `Error2` with another code, like `Error2::convert`
   * The values of `TlvErrorCode` move to `0x02`-`0x08`, out of the way of `IMStatusCode::Success` and `Failure`, and the legacy `ErrorCode` starts at 2. `TlvErrorCode` declares `UnexpectedNull` before `NoSpace`
+* The wireless manager waits after a round in which it could connect to none of the networks, starting with 1 s and doubling up to 5 min, rather than starting the next round at once
 * Fix: `WebRtcProvHandler` frees a session the camera ends with `OutboundWork::End`, rather than waiting for an `EndSession` (#699)
 * New: feature `error-location`. Each error records where it was created and where it was converted after that, up to 4 places (`max-error-locations-3`, `-2` and `-1` lower it), and `Debug` and `defmt` print them (#702)
   * New: `error_from!`, for the conversions between the errors of the crates. `error_type!` also generates the bridge from the code to the legacy `Error`
