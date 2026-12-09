@@ -36,7 +36,8 @@ use rs_matter::dm::{
     Async, ChainedHandler, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node,
 };
 use rs_matter::im::{
-    AttrPath, AttrStatus, CmdPath, CmdStatus, EventPath, EventPriority, GenericPath, IMStatusCode,
+    AttrPath, AttrStatus, CmdPath, CmdStatus, EventPath, EventPriority, GenericPath, ImStatusCode,
+    ImStatusErrorCode,
 };
 use rs_matter::tlv::{Nullable, TLVTag, ToTLV};
 
@@ -169,7 +170,7 @@ fn write(
     dm: &impl DataModel,
     id: AttributeId,
     value: &dyn crate::common::e2e::tlv::TestToTLV,
-    expected: IMStatusCode,
+    expected: ImStatusCode,
 ) {
     let path = attr(id);
 
@@ -210,7 +211,7 @@ fn test_occupied_heating_setpoint_write() {
         &dm,
         AttributeId::OccupiedHeatingSetpoint,
         &2200i16,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_read(&runner, &dm, AttributeId::OccupiedHeatingSetpoint, &2200i16);
 
@@ -221,7 +222,7 @@ fn test_occupied_heating_setpoint_write() {
             &dm,
             AttributeId::OccupiedHeatingSetpoint,
             &out_of_range,
-            IMStatusCode::ConstraintError,
+            ImStatusErrorCode::ConstraintError.into(),
         );
     }
 
@@ -240,7 +241,7 @@ fn test_setpoint_limit_writes() {
         &dm,
         AttributeId::MinHeatSetpointLimit,
         &2400i16,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_read(&runner, &dm, AttributeId::OccupiedHeatingSetpoint, &2400i16);
 
@@ -251,14 +252,14 @@ fn test_setpoint_limit_writes() {
         &dm,
         AttributeId::MinHeatSetpointLimit,
         &600i16,
-        IMStatusCode::ConstraintError,
+        ImStatusErrorCode::ConstraintError.into(),
     );
     write(
         &runner,
         &dm,
         AttributeId::MaxHeatSetpointLimit,
         &3100i16,
-        IMStatusCode::ConstraintError,
+        ImStatusErrorCode::ConstraintError.into(),
     );
 }
 
@@ -280,7 +281,7 @@ fn test_system_mode_write_is_limited_by_the_control_sequence() {
             &dm,
             AttributeId::SystemMode,
             &refused,
-            IMStatusCode::ConstraintError,
+            ImStatusErrorCode::ConstraintError.into(),
         );
     }
 
@@ -289,7 +290,7 @@ fn test_system_mode_write_is_limited_by_the_control_sequence() {
         &dm,
         AttributeId::SystemMode,
         &SystemModeEnum::Heat,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_read(&runner, &dm, AttributeId::SystemMode, &SystemModeEnum::Heat);
 }
@@ -306,7 +307,7 @@ fn test_control_sequence_of_operation_write_is_silently_ignored() {
         &dm,
         AttributeId::ControlSequenceOfOperation,
         &ControlSequenceOfOperationEnum::CoolingOnly,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
 
     expect_read(
@@ -324,7 +325,7 @@ fn test_setpoint_raise_lower() {
     let (runner, logic) = thermostat();
     let dm = data_model(&logic);
 
-    let invoke = |req: TestSetpointRaiseLowerReq, expected: IMStatusCode| {
+    let invoke = |req: TestSetpointRaiseLowerReq, expected: ImStatusCode| {
         runner.handle_commands(
             &dm,
             &[TestCmdData::new(raise_lower(), &req)],
@@ -343,7 +344,7 @@ fn test_setpoint_raise_lower() {
             mode: SetpointRaiseLowerModeEnum::Heat,
             amount: 10,
         },
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_read(&runner, &dm, AttributeId::OccupiedHeatingSetpoint, &2100i16);
 
@@ -354,7 +355,7 @@ fn test_setpoint_raise_lower() {
             mode: SetpointRaiseLowerModeEnum::Both,
             amount: -25,
         },
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_read(&runner, &dm, AttributeId::OccupiedHeatingSetpoint, &1850i16);
 
@@ -364,7 +365,7 @@ fn test_setpoint_raise_lower() {
             mode: SetpointRaiseLowerModeEnum::Cool,
             amount: 10,
         },
-        IMStatusCode::InvalidCommand,
+        ImStatusErrorCode::InvalidCommand.into(),
     );
     expect_read(&runner, &dm, AttributeId::OccupiedHeatingSetpoint, &1850i16);
 
@@ -374,7 +375,7 @@ fn test_setpoint_raise_lower() {
             mode: SetpointRaiseLowerModeEnum::Heat,
             amount: 127,
         },
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
     expect_read(&runner, &dm, AttributeId::OccupiedHeatingSetpoint, &3000i16);
 }
@@ -392,7 +393,7 @@ fn test_setpoint_change_event() {
         &dm,
         AttributeId::OccupiedHeatingSetpoint,
         &2200i16,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
 
     runner.test_one(
@@ -427,7 +428,7 @@ fn test_setpoint_change_source_attributes_report_an_external_write() {
         &dm,
         AttributeId::OccupiedHeatingSetpoint,
         &2200i16,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
     );
 
     expect_read(

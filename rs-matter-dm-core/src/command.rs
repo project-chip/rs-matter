@@ -19,7 +19,7 @@ use core::cell::Cell;
 use core::fmt;
 use core::num::NonZeroU8;
 
-use crate::im::{CmdPath, CmdStatus, IMStatusCode};
+use crate::im::{CmdPath, CmdStatus, ImStatusCode, ImStatusErrorCode};
 use crate::utils::sync::blocking::Mutex;
 
 use super::{Access, ClusterId, CmdId, EndptId};
@@ -74,7 +74,8 @@ macro_rules! command_enum {
 
             fn try_from(id: $crate::CmdId) -> Result<Self, Self::Error> {
                 <$en>::from_repr(id).ok_or_else(|| {
-                    $crate::DmErrorCode::Status($crate::IMStatusCode::UnsupportedCommand).into()
+                    $crate::DmErrorCode::Status($crate::ImStatusErrorCode::UnsupportedCommand)
+                        .into()
                 })
             }
         }
@@ -167,7 +168,7 @@ impl CmdDetails {
         )
     }
 
-    pub fn status(&self, status: IMStatusCode) -> Option<CmdStatus> {
+    pub fn status(&self, status: ImStatusCode) -> Option<CmdStatus> {
         if self.should_report(status) {
             Some(CmdStatus::new(
                 CmdPath::new(
@@ -184,17 +185,19 @@ impl CmdDetails {
         }
     }
 
-    const fn should_report(&self, status: IMStatusCode) -> bool {
+    const fn should_report(&self, status: ImStatusCode) -> bool {
         !self.wildcard
             || !matches!(
                 status,
-                IMStatusCode::UnsupportedEndpoint
-                    | IMStatusCode::UnsupportedCluster
-                    | IMStatusCode::UnsupportedAttribute
-                    | IMStatusCode::UnsupportedCommand
-                    | IMStatusCode::UnsupportedAccess
-                    | IMStatusCode::UnsupportedRead
-                    | IMStatusCode::UnsupportedWrite
+                ImStatusCode::Error(
+                    ImStatusErrorCode::UnsupportedEndpoint
+                        | ImStatusErrorCode::UnsupportedCluster
+                        | ImStatusErrorCode::UnsupportedAttribute
+                        | ImStatusErrorCode::UnsupportedCommand
+                        | ImStatusErrorCode::UnsupportedAccess
+                        | ImStatusErrorCode::UnsupportedRead
+                        | ImStatusErrorCode::UnsupportedWrite
+                )
             )
     }
 }

@@ -39,7 +39,7 @@
 //! value `V`" is exactly the three bytes `[0x24, 0xff, V]`.
 
 use rs_matter::im::{
-    IMStatusCode, InvReqBuilder, ReadReqBuilder, StatusResp, SubscribeReqBuilder, SubscribeResp,
+    ImStatusCode, InvReqBuilder, ReadReqBuilder, StatusResp, SubscribeReqBuilder, SubscribeResp,
     WriteReqBuilder, IM_REVISION,
 };
 use rs_matter::tlv::{TLVTag, TLVWriteParent, ToTLV};
@@ -280,7 +280,7 @@ fn status_resp_default_carries_im_revision() {
     let mut buf = [0u8; 64];
     let mut wb = WriteBuf::new(&mut buf);
     let resp = StatusResp {
-        status: IMStatusCode::Success,
+        status: ImStatusCode::Success,
         ..Default::default()
     };
     resp.to_tlv(&TLVTag::Anonymous, &mut wb).unwrap();

@@ -17,7 +17,7 @@
 
 //! The error of `rs-matter-dm-core`, and its bridges to the legacy `Error`.
 
-use crate::im::IMStatusCode;
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{TlvError, TlvErrorCode};
 
 // Only for the bridges to the legacy `Error` below
@@ -46,7 +46,7 @@ pub enum DmErrorCode {
     //
     // This enum stays one byte only if Rust picks the values of these variants
     // (an explicit value would need `#[repr(u8)]`, which makes the enum two
-    // bytes because of `Status`). Rust picks values that no `IMStatusCode` has,
+    // bytes because of `Status`). Rust picks values that no `ImStatusErrorCode` has,
     // starting at 0x02, in the order of the variants. `TlvErrorCode` uses the
     // same values, in the same order. So each variant here has the same value
     // as its `TlvErrorCode`, and converting a `TlvError` into a `DmError` costs
@@ -68,8 +68,8 @@ pub enum DmErrorCode {
     /// The TLV writer ran out of room. The Interaction Model splits the reply
     /// into chunks; this is not reported to the peer.
     TlvNoSpace,
-    /// A failure to report to the peer as this status. Never `Success`.
-    Status(IMStatusCode),
+    /// A failure to report to the peer as this status.
+    Status(ImStatusErrorCode),
     // Codes of `DmError`'s own, if it ever needs any, go here
 }
 
@@ -113,7 +113,7 @@ impl From<DmErrorCode> for ErrorCode {
             DmErrorCode::TlvCapacityExceeded => TlvErrorCode::CapacityExceeded.into(),
             DmErrorCode::TlvUnexpectedNull => TlvErrorCode::UnexpectedNull.into(),
             DmErrorCode::TlvNoSpace => TlvErrorCode::NoSpace.into(),
-            DmErrorCode::Status(status) => status.to_error_code().unwrap_or(ErrorCode::Failure),
+            DmErrorCode::Status(status) => status.to_error_code(),
         }
     }
 }
@@ -125,7 +125,7 @@ rs_matter_utils::error_from!(
     ///
     /// The legacy `NoSpace` becomes `TlvNoSpace`, so that the Interaction Model
     /// still splits the reply into chunks. Every other legacy code becomes the
-    /// status it is reported as today (`From<ErrorCode> for IMStatusCode`).
+    /// status it is reported as today (`From<ErrorCode> for ImStatusErrorCode`).
     ///
     /// With `alloc` and `backtrace`, the legacy `Error` is kept as the source.
     /// With `error-location`, its places are kept, followed by the place of the
@@ -133,7 +133,7 @@ rs_matter_utils::error_from!(
     Error => DmError, |err| {
         let code = match err.code() {
             ErrorCode::NoSpace => DmErrorCode::TlvNoSpace,
-            code => DmErrorCode::Status(IMStatusCode::from(code)),
+            code => DmErrorCode::Status(ImStatusErrorCode::from(code)),
         };
 
         err.convert(code).into()
@@ -182,10 +182,10 @@ mod tests {
     #[test]
     fn statuses_keep_their_values() {
         for status in [
-            IMStatusCode::Failure,
-            IMStatusCode::InvalidCommand,
-            IMStatusCode::ConstraintError,
-            IMStatusCode::InvalidTransportType,
+            ImStatusErrorCode::Failure,
+            ImStatusErrorCode::InvalidCommand,
+            ImStatusErrorCode::ConstraintError,
+            ImStatusErrorCode::InvalidTransportType,
         ] {
             assert_eq!(byte(DmErrorCode::Status(status)), status as u8);
         }
@@ -201,12 +201,12 @@ mod tests {
         }
 
         assert_eq!(
-            legacy(DmErrorCode::Status(IMStatusCode::UnsupportedAttribute)),
+            legacy(DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)),
             ErrorCode::AttributeNotFound
         );
         // A status without a legacy code of its own
         assert_eq!(
-            legacy(DmErrorCode::Status(IMStatusCode::Timeout)),
+            legacy(DmErrorCode::Status(ImStatusErrorCode::Timeout)),
             ErrorCode::Failure
         );
     }
@@ -221,15 +221,15 @@ mod tests {
         // Everything else is the status it is reported as today
         assert_eq!(
             from_legacy(ErrorCode::ConstraintError),
-            DmErrorCode::Status(IMStatusCode::ConstraintError)
+            DmErrorCode::Status(ImStatusErrorCode::ConstraintError)
         );
         assert_eq!(
             from_legacy(ErrorCode::AttributeNotFound),
-            DmErrorCode::Status(IMStatusCode::UnsupportedAttribute)
+            DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)
         );
         assert_eq!(
             from_legacy(ErrorCode::InvalidData),
-            DmErrorCode::Status(IMStatusCode::Failure)
+            DmErrorCode::Status(ImStatusErrorCode::Failure)
         );
     }
 }

@@ -70,14 +70,14 @@ note right of ErrorCode
   ErrorCode cannot name a type from any crate
   above it.
 
-  => ErrorCode::Status(IMStatusCode) -- the
+  => ErrorCode::Status(ImStatusCode) -- the
   design agreed before the split -- is **not
   implementable here**. It is a Cargo cycle,
   which no Box or indirection fixes.
 
-  Open: move IMStatusCode down, or add a new
+  Open: move ImStatusCode down, or add a new
   L0 crate (rs-matter-error) holding Error,
-  ErrorCode and IMStatusCode together, since
+  ErrorCode and ImStatusCode together, since
   they are mutually referential by design.
 end note
 
@@ -87,7 +87,7 @@ end note
 
 package "L1  rs-matter-im-core  (<- utils, tlv)" #EFF6FF {
 
-  enum IMStatusCode <<spec>> {
+  enum ImStatusCode <<spec>> {
     Success = 0, Failure = 1
     0x7D .. 0xD1
     34 values
@@ -96,7 +96,7 @@ package "L1  rs-matter-im-core  (<- utils, tlv)" #EFF6FF {
   }
 
   class Status <<spec: StatusIB>> {
-    + status : IMStatusCode
+    + status : ImStatusCode
     + cluster_status : **Option<NonZeroU8>**
     ..
     narrowed from Option<u16> -- **DONE**
@@ -117,20 +117,20 @@ package "L1  rs-matter-im-core  (<- utils, tlv)" #EFF6FF {
     status
   }
 
-  Status *-- IMStatusCode
+  Status *-- ImStatusCode
   CmdStatus   *-- Status
   AttrStatus  *-- Status
   EventStatus *-- Status
 }
 
-ErrorCode -[#B91C1C]-> IMStatusCode : **From** — maps the status-like\nvariants, **collapses the rest**\nto Failure (_ => Failure)
-IMStatusCode ..> ErrorCode : to_error_code()\nNone for Success
+ErrorCode -[#B91C1C]-> ImStatusCode : **From** — maps the status-like\nvariants, **collapses the rest**\nto Failure (_ => Failure)
+ImStatusCode ..> ErrorCode : to_error_code()\nNone for Success
 
-note bottom of IMStatusCode
+note bottom of ImStatusCode
   Both conversions live HERE, in im-core --
   the only legal direction. im-core may name
   ErrorCode (below it); utils may never name
-  IMStatusCode.
+  ImStatusCode.
 
   The duplication these reconcile IS the
   defect: ~22 ErrorCode variants restate
@@ -148,7 +148,7 @@ package "L2  rs-matter-dm-core  (<- utils, tlv, crypto, im-core)" #ECFDF5 {
     --
     + set_cluster_status(Option<NonZeroU8>)
     + cluster_status() : Option<NonZeroU8>
-    + status(IMStatusCode) : Option<CmdStatus>
+    + status(ImStatusCode) : Option<CmdStatus>
   }
   class AttrDetails {
     + cluster_status : **Cell<Option<NonZeroU8>>**
@@ -194,7 +194,7 @@ package "L3  rs-matter-node-core" #F8FAFF {
 
   enum IMError <<failsafe.rs>> {
     Error(Error)
-    Status(IMStatusCode)
+    Status(ImStatusCode)
     ..
     subsumed once ErrorCode
     can hold a status
@@ -210,7 +210,7 @@ package "L3  rs-matter-node-core" #F8FAFF {
 }
 
 Error        --> IMError : From
-IMStatusCode --> IMError : From
+ImStatusCode --> IMError : From
 Error        --> NetworksError : From -> Other
 NetworksError *-- Error
 
@@ -276,7 +276,7 @@ package "L4  rs-matter-dm  (<- im, node, sc, transport, bdx, dm-clusters, etc)" 
   }
 
   enum "WebRtcError / PushAvError /\nZoneError / CamAvError /\nCamAvSettingsError" as Hooks <<5 types, app/star.rs>> {
-    IMStatusCode subsets,
+    ImStatusCode subsets,
     hand-rolled 5x
     ..
     **no fault channel at all** --
@@ -303,7 +303,7 @@ Hooks -[#B91C1C]-> Error : **From**, via ErrorCode\nall 5 target only ~7 codes,\
 
 note bottom of Hooks
   The **cross-cutting** case: subsets of the
-  GLOBAL IMStatusCode, not of any cluster
+  GLOBAL ImStatusCode, not of any cluster
   enum. Only PushAVStreamTransport has real
   spec-defined cluster codes (12, currently
   unreachable from a hook).
@@ -323,13 +323,13 @@ end note
 ' The blocked edge
 ' ======================================================================
 
-ErrorCode -[#B91C1C,dashed]-> IMStatusCode : **BLOCKED**\nErrorCode::Status(IMStatusCode)\nL0 cannot name L1
+ErrorCode -[#B91C1C,dashed]-> ImStatusCode : **BLOCKED**\nErrorCode::Status(ImStatusCode)\nL0 cannot name L1
 
 note as N_SIZE
   **Measured (rustc -O, size_of)**
 
   ErrorCode flat, today            1
-  + Status(IMStatusCode)           1   <- free, ONE payload variant
+  + Status(ImStatusCode)           1   <- free, ONE payload variant
   + Status(Status) w/ Option<u16>  6
   + Status(Status) w/ NonZeroU8    2
   + Status + Sc                    2   <- 2nd payload variant

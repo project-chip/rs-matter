@@ -378,7 +378,7 @@ impl<'a> ReadRespChunk<'a> {
             // Request next chunk.
             self.exchange
                 .send_with(|_, wb| {
-                    StatusResp::write(wb, IMStatusCode::Success)?;
+                    StatusResp::write(wb, ImStatusCode::Success)?;
                     Ok(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
@@ -391,7 +391,7 @@ impl<'a> ReadRespChunk<'a> {
             if !suppress_response {
                 self.exchange
                     .send_with(|_, wb| {
-                        StatusResp::write(wb, IMStatusCode::Success)?;
+                        StatusResp::write(wb, ImStatusCode::Success)?;
                         Ok(Some(OpCode::StatusResponse.into()))
                     })
                     .await?;
@@ -794,14 +794,15 @@ impl<'a> InvokeRespChunk<'a> {
                 let element = TLVElement::new(rx.payload());
                 StatusResp::from_tlv(&element)?.status
             };
-            if status == IMStatusCode::Success {
-                Ok(Self {
+            match status.result() {
+                Ok(()) => Ok(Self {
                     exchange,
                     status_only: true,
-                })
-            } else {
-                error!("Invoke reply: StatusResponse({:?})", status);
-                Err(status.to_error_code().unwrap_or(ErrorCode::Failure).into())
+                }),
+                Err(status) => {
+                    error!("Invoke reply: StatusResponse({:?})", status);
+                    Err(status.to_error_code().into())
+                }
             }
         } else {
             Err(ErrorCode::InvalidOpcode.into())
@@ -874,7 +875,7 @@ impl<'a> InvokeRespChunk<'a> {
             // Per the spec — flow-control ACK between chunks.
             self.exchange
                 .send_with(|_, wb| {
-                    StatusResp::write(wb, IMStatusCode::Success)?;
+                    StatusResp::write(wb, ImStatusCode::Success)?;
                     Ok(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
@@ -1102,7 +1103,7 @@ impl<'a> SubscribePrimingChunk<'a> {
             // ACK with StatusResponse(Success), fetch next ReportData.
             self.exchange
                 .send_with(|_, wb| {
-                    StatusResp::write(wb, IMStatusCode::Success)?;
+                    StatusResp::write(wb, ImStatusCode::Success)?;
                     Ok(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
@@ -1119,7 +1120,7 @@ impl<'a> SubscribePrimingChunk<'a> {
             if !suppress_response {
                 self.exchange
                     .send_with(|_, wb| {
-                        StatusResp::write(wb, IMStatusCode::Success)?;
+                        StatusResp::write(wb, ImStatusCode::Success)?;
                         Ok(Some(OpCode::StatusResponse.into()))
                     })
                     .await?;
@@ -1341,13 +1342,9 @@ async fn send_timed_request(exchange: &mut Exchange<'_>, timeout_ms: u16) -> Res
     check_opcode(rx.meta().proto_opcode, OpCode::StatusResponse)?;
 
     let status_resp = StatusResp::from_tlv(&TLVElement::new(rx.payload()))?;
-    if status_resp.status != IMStatusCode::Success {
-        error!("TimedRequest failed with status: {:?}", status_resp.status);
-        return Err(status_resp
-            .status
-            .to_error_code()
-            .unwrap_or(ErrorCode::Failure)
-            .into());
+    if let Err(status) = status_resp.status.result() {
+        error!("TimedRequest failed with status: {:?}", status);
+        return Err(status.to_error_code().into());
     }
 
     Ok(())
@@ -1360,7 +1357,7 @@ async fn send_timed_request(exchange: &mut Exchange<'_>, timeout_ms: u16) -> Res
 async fn send_abort(exchange: &mut Exchange<'_>) -> Result<(), Error> {
     exchange
         .send_with(|_, wb| {
-            StatusResp::write(wb, IMStatusCode::Failure)?;
+            StatusResp::write(wb, ImStatusErrorCode::Failure.into())?;
             Ok(Some(OpCode::StatusResponse.into()))
         })
         .await

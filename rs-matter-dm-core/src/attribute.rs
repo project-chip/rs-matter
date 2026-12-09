@@ -23,7 +23,7 @@ use core::num::NonZeroU8;
 use strum::FromRepr;
 
 use crate::attribute_enum;
-use crate::im::{AttrPath, AttrStatus, IMStatusCode};
+use crate::im::{AttrPath, AttrStatus, ImStatusCode, ImStatusErrorCode};
 use crate::tlv::{
     AsNullable, FromTLV, Nullable, TLVBuilder, TLVBuilderParent, TLVElement, TLVTag, TlvError,
 };
@@ -159,7 +159,8 @@ macro_rules! attribute_enum {
 
             fn try_from(id: $crate::AttrId) -> Result<Self, Self::Error> {
                 <$en>::from_repr(id).ok_or_else(|| {
-                    $crate::DmErrorCode::Status($crate::IMStatusCode::UnsupportedAttribute).into()
+                    $crate::DmErrorCode::Status($crate::ImStatusErrorCode::UnsupportedAttribute)
+                        .into()
                 })
             }
         }
@@ -235,7 +236,7 @@ impl<T, E> ArrayAttributeWrite<T, E> {
                 //     Ok(Self::Update(index, FromTLV::from_tlv(data)?))
                 // }
 
-                Err(DmErrorCode::Status(IMStatusCode::InvalidAction).into())
+                Err(DmErrorCode::Status(ImStatusErrorCode::InvalidAction).into())
             }
             Some(None) => {
                 // Index is present but null => item addition
@@ -336,7 +337,7 @@ impl AttrDetails {
                 .and_then(|endpoint| endpoint.cluster(self.cluster_id))
                 .ok_or_else(|| {
                     error!("Cluster not found");
-                    DmError::new(DmErrorCode::Status(IMStatusCode::UnsupportedCluster))
+                    DmError::new(DmErrorCode::Status(ImStatusErrorCode::UnsupportedCluster))
                 })?;
 
             f(cluster)
@@ -360,7 +361,7 @@ impl AttrDetails {
         self.cluster_status.lock(Cell::get)
     }
 
-    pub fn status(&self, status: IMStatusCode) -> Option<AttrStatus> {
+    pub fn status(&self, status: ImStatusCode) -> Option<AttrStatus> {
         if self.should_report(status) {
             Some(AttrStatus::new(
                 self.reply_path(),
@@ -379,25 +380,27 @@ impl AttrDetails {
     pub fn check_dataver(&self, dataver: u32) -> Result<(), DmError> {
         if let Some(req_dataver) = self.dataver {
             if req_dataver != dataver {
-                Err(DmErrorCode::Status(IMStatusCode::DataVersionMismatch))?;
+                Err(DmErrorCode::Status(ImStatusErrorCode::DataVersionMismatch))?;
             }
         }
 
         Ok(())
     }
 
-    const fn should_report(&self, status: IMStatusCode) -> bool {
+    const fn should_report(&self, status: ImStatusCode) -> bool {
         !self.wildcard
             || !matches!(
                 status,
-                IMStatusCode::UnsupportedEndpoint
-                    | IMStatusCode::UnsupportedCluster
-                    | IMStatusCode::UnsupportedAttribute
-                    | IMStatusCode::UnsupportedCommand
-                    | IMStatusCode::UnsupportedAccess
-                    | IMStatusCode::UnsupportedRead
-                    | IMStatusCode::UnsupportedWrite
-                    | IMStatusCode::DataVersionMismatch
+                ImStatusCode::Error(
+                    ImStatusErrorCode::UnsupportedEndpoint
+                        | ImStatusErrorCode::UnsupportedCluster
+                        | ImStatusErrorCode::UnsupportedAttribute
+                        | ImStatusErrorCode::UnsupportedCommand
+                        | ImStatusErrorCode::UnsupportedAccess
+                        | ImStatusErrorCode::UnsupportedRead
+                        | ImStatusErrorCode::UnsupportedWrite
+                        | ImStatusErrorCode::DataVersionMismatch
+                )
             )
     }
 }

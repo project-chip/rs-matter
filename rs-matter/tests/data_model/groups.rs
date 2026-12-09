@@ -26,7 +26,9 @@ use rs_matter::dm::clusters::grp_key_mgmt::{self, ClusterHandler as _, GrpKeyMgm
 use rs_matter::dm::clusters::identify::{self, IdentifyHandler};
 use rs_matter::dm::devices::{DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::{Async, ChainedHandler, Cluster, Dataver, EmptyHandler, Endpoint, Node};
-use rs_matter::im::{AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, IMStatusCode};
+use rs_matter::im::{
+    AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, ImStatusCode, ImStatusErrorCode,
+};
 use rs_matter::tlv::{Nullable, ToTLV};
 
 use crate::common::e2e::im::attributes::TestAttrData;
@@ -158,7 +160,7 @@ fn test_add_group_if_identifying() {
             AttrPath::from_gp(&map_path),
             &map as _,
         )],
-        &[AttrStatus::from_gp(&map_path, IMStatusCode::Success, None)],
+        &[AttrStatus::from_gp(&map_path, ImStatusCode::Success, None)],
     );
 
     // Not identifying: the command is accepted (SUCCESS)...
@@ -174,7 +176,7 @@ fn test_add_group_if_identifying() {
         )],
         &[TestCmdResp::Status(CmdStatus::new(
             groups_cmd(groups::CommandId::AddGroupIfIdentifying),
-            IMStatusCode::Success,
+            ImStatusCode::Success,
             None,
             None,
         ))],
@@ -196,7 +198,7 @@ fn test_add_group_if_identifying() {
             AttrPath::from_gp(&time_path),
             &60u16 as _,
         )],
-        &[AttrStatus::from_gp(&time_path, IMStatusCode::Success, None)],
+        &[AttrStatus::from_gp(&time_path, ImStatusCode::Success, None)],
     );
 
     // Identifying: constraint validation applies (group ID 0 is invalid)
@@ -211,7 +213,7 @@ fn test_add_group_if_identifying() {
         )],
         &[TestCmdResp::Status(CmdStatus::new(
             groups_cmd(groups::CommandId::AddGroupIfIdentifying),
-            IMStatusCode::ConstraintError,
+            ImStatusErrorCode::ConstraintError.into(),
             None,
             None,
         ))],
@@ -229,7 +231,7 @@ fn test_add_group_if_identifying() {
         )],
         &[TestCmdResp::Status(CmdStatus::new(
             groups_cmd(groups::CommandId::AddGroupIfIdentifying),
-            IMStatusCode::UnsupportedAccess,
+            ImStatusErrorCode::UnsupportedAccess.into(),
             None,
             None,
         ))],
@@ -244,7 +246,7 @@ fn test_add_group_if_identifying() {
         )],
         &[TestCmdResp::Status(CmdStatus::new(
             groups_cmd(groups::CommandId::AddGroupIfIdentifying),
-            IMStatusCode::Success,
+            ImStatusCode::Success,
             None,
             None,
         ))],

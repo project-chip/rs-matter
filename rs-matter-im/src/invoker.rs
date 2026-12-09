@@ -28,7 +28,7 @@ use crate::context::{InvokeContextInstance, ReadContextInstance, WriteContextIns
 use crate::dm::{
     AsyncHandler, AttrDetails, CmdDetails, HandlerContext, InvokeReplyInstance, ReadReplyInstance,
 };
-use crate::encoding::{AttrResp, AttrStatus, CmdResp, CmdStatus, IMStatusCode};
+use crate::encoding::{AttrResp, AttrStatus, CmdResp, CmdStatus, ImStatusCode, ImStatusErrorCode};
 use crate::error::{Error, ErrorCode};
 use crate::tlv::{TLVElement, TLVWrite, TagType, ToTLV};
 use crate::transport::exchange::Exchange;
@@ -86,7 +86,7 @@ where
 
                         tw.rewind_to(pos);
 
-                        Ok(attr.status(status))
+                        Ok(attr.status(status.into()))
                     }
                     Err(e) => Err(e),
                 }
@@ -159,14 +159,14 @@ where
                             attr.cluster_id,
                             attr.attr_id,
                         );
-                        Ok(attr.status(IMStatusCode::Success))
+                        Ok(attr.status(ImStatusCode::Success))
                     }
                     Err(err) if err.code() != ErrorCode::NoSpace => {
                         let status = path_status("Writing an attribute", &err);
 
                         tw.rewind_to(pos);
 
-                        Ok(attr.status(status))
+                        Ok(attr.status(status.into()))
                     }
                     Err(err) => Err(err),
                 }
@@ -234,7 +234,7 @@ where
                 match result {
                     Ok(()) => {
                         if pos == tw.get_tail() {
-                            (Ok(cmd.status(IMStatusCode::Success)), true)
+                            (Ok(cmd.status(ImStatusCode::Success)), true)
                         } else {
                             (Ok(None), true)
                         }
@@ -244,7 +244,7 @@ where
 
                         tw.rewind_to(pos);
 
-                        (Ok(cmd.status(status)), false)
+                        (Ok(cmd.status(status.into())), false)
                     }
                     Err(err) => (Err(err), false),
                 }
@@ -293,10 +293,10 @@ where
 ///
 /// Only an error of the node itself is a warning: `NoMemory`, or `FAILURE`, which
 /// says that it could not tell more. Any other status is an ordinary answer.
-fn path_status(op: &str, err: &Error) -> IMStatusCode {
-    let status = IMStatusCode::from(err.code());
+fn path_status(op: &str, err: &Error) -> ImStatusErrorCode {
+    let status = ImStatusErrorCode::from(err.code());
 
-    if matches!(status, IMStatusCode::Failure) || matches!(err.code(), ErrorCode::NoMemory) {
+    if matches!(status, ImStatusErrorCode::Failure) || matches!(err.code(), ErrorCode::NoMemory) {
         warn!("{} failed: {:?}", op, err);
     } else {
         debug!("{} failed: {:?}", op, err);

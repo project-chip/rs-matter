@@ -534,7 +534,7 @@ async fn provision_group_keys<C: Crypto>(
         let status = status?;
         assert_eq!(
             status.status.status,
-            rs_matter::im::IMStatusCode::Success,
+            rs_matter::im::ImStatusCode::Success,
             "GroupKeyMap write failed"
         );
     }
@@ -599,7 +599,7 @@ async fn write_switch_group_binding<C: Crypto>(
         let status = status?;
         assert_eq!(
             status.status.status,
-            rs_matter::im::IMStatusCode::Success,
+            rs_matter::im::ImStatusCode::Success,
             "Group binding write on the switch failed"
         );
     }
@@ -806,7 +806,7 @@ async fn write_light_acl<C: Crypto>(
         let status = status?;
         assert_eq!(
             status.status.status,
-            rs_matter::im::IMStatusCode::Success,
+            rs_matter::im::ImStatusCode::Success,
             "ACL write on the light failed"
         );
     }
@@ -848,7 +848,7 @@ async fn write_switch_binding<C: Crypto>(
         let status = status?;
         assert_eq!(
             status.status.status,
-            rs_matter::im::IMStatusCode::Success,
+            rs_matter::im::ImStatusCode::Success,
             "Binding write on the switch failed"
         );
     }

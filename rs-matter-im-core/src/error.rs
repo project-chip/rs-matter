@@ -18,7 +18,7 @@
 //! The errors of `rs-matter-im-core`, and the bridge to the legacy `Error`.
 
 use crate::tlv::{TlvError, TlvErrorCode};
-use crate::IMStatusCode;
+use crate::{ImStatusCode, ImStatusErrorCode};
 
 // Only for the bridge to the legacy `Error` below
 use rs_matter_utils::error::ErrorCode;
@@ -41,8 +41,8 @@ rs_matter_utils::error_type!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ImErrorCode {
-    /// The peer answered with this status. Never `Success`, which is not an error.
-    Status(IMStatusCode),
+    /// The peer answered with this status.
+    Status(ImStatusErrorCode),
     /// The response cannot be decoded, or lacks what was asked for.
     InvalidResponse,
 }
@@ -54,10 +54,10 @@ impl ImError {
     /// `Status`: answering with it in place of data leaves out the data, which
     /// is an `InvalidResponse`. Where `Success` is a valid answer, e.g. for a
     /// write, the caller handles it before calling this.
-    pub(crate) fn for_status(status: IMStatusCode) -> Self {
-        match status {
-            IMStatusCode::Success => ImErrorCode::InvalidResponse.into(),
-            status => ImErrorCode::Status(status).into(),
+    pub(crate) fn for_status(status: ImStatusCode) -> Self {
+        match status.error() {
+            None => ImErrorCode::InvalidResponse.into(),
+            Some(status) => ImErrorCode::Status(status).into(),
         }
     }
 }
@@ -85,85 +85,104 @@ rs_matter_utils::error_from!(
     }
 );
 
+rs_matter_utils::error_from!(
+    /// A failure status the peer answered with becomes `Status`.
+    ///
+    /// With `error-location`, the place of the conversion is recorded. Pass
+    /// a closure to `map_err`, e.g. `map_err(|status| status.into())`, not
+    /// `map_err(ImError::from)`: through a function path, the place recorded
+    /// is inside `map_err`.
+    ImStatusErrorCode => ImError, |status| ImErrorCode::Status(status).into()
+);
+
 // TODO: Remove this bridge once all dependent crates have been refactored to
 // explicitly handle `ImError`.
 impl From<ImErrorCode> for ErrorCode {
     fn from(value: ImErrorCode) -> Self {
         match value {
-            ImErrorCode::Status(status) => status.to_error_code().unwrap_or(ErrorCode::Failure),
+            ImErrorCode::Status(status) => status.to_error_code(),
             ImErrorCode::InvalidResponse => ErrorCode::InvalidData,
         }
     }
 }
 
-impl From<ErrorCode> for IMStatusCode {
+impl From<ErrorCode> for ImStatusErrorCode {
+    // Not inlined, to save flash. The `match` below compiles to a jump table
+    // of about 140 bytes, and the compiler would copy it into each caller
+    // where it inlines this function. The callers handle errors, so the cost
+    // of a call does not matter.
+    #[inline(never)]
     fn from(e: ErrorCode) -> Self {
         match e {
-            ErrorCode::NodeNotFound => IMStatusCode::UnsupportedNode,
-            ErrorCode::EndpointNotFound => IMStatusCode::UnsupportedEndpoint,
-            ErrorCode::ClusterNotFound => IMStatusCode::UnsupportedCluster,
-            ErrorCode::AttributeNotFound => IMStatusCode::UnsupportedAttribute,
-            ErrorCode::CommandNotFound => IMStatusCode::UnsupportedCommand,
-            ErrorCode::EventNotFound => IMStatusCode::UnsupportedEvent,
-            ErrorCode::InvalidAction => IMStatusCode::InvalidAction,
-            ErrorCode::InvalidCommand => IMStatusCode::InvalidCommand,
-            ErrorCode::InvalidDataType => IMStatusCode::InvalidDataType,
-            ErrorCode::UnsupportedAccess => IMStatusCode::UnsupportedAccess,
-            ErrorCode::Busy => IMStatusCode::Busy,
-            ErrorCode::DataVersionMismatch => IMStatusCode::DataVersionMismatch,
-            ErrorCode::ResourceExhausted | ErrorCode::NoMemory => IMStatusCode::ResourceExhausted,
-            ErrorCode::FailSafeRequired => IMStatusCode::FailSafeRequired,
-            ErrorCode::NeedsTimedInteraction => IMStatusCode::NeedsTimedInteraction,
-            ErrorCode::ConstraintError | ErrorCode::TLVUnexpectedNull => {
-                IMStatusCode::ConstraintError
+            ErrorCode::NodeNotFound => ImStatusErrorCode::UnsupportedNode,
+            ErrorCode::EndpointNotFound => ImStatusErrorCode::UnsupportedEndpoint,
+            ErrorCode::ClusterNotFound => ImStatusErrorCode::UnsupportedCluster,
+            ErrorCode::AttributeNotFound => ImStatusErrorCode::UnsupportedAttribute,
+            ErrorCode::CommandNotFound => ImStatusErrorCode::UnsupportedCommand,
+            ErrorCode::EventNotFound => ImStatusErrorCode::UnsupportedEvent,
+            ErrorCode::InvalidAction => ImStatusErrorCode::InvalidAction,
+            ErrorCode::InvalidCommand => ImStatusErrorCode::InvalidCommand,
+            ErrorCode::InvalidDataType => ImStatusErrorCode::InvalidDataType,
+            ErrorCode::UnsupportedAccess => ImStatusErrorCode::UnsupportedAccess,
+            ErrorCode::Busy => ImStatusErrorCode::Busy,
+            ErrorCode::DataVersionMismatch => ImStatusErrorCode::DataVersionMismatch,
+            ErrorCode::ResourceExhausted | ErrorCode::NoMemory => {
+                ImStatusErrorCode::ResourceExhausted
             }
-            ErrorCode::DynamicConstraintError => IMStatusCode::DynamicConstraintError,
-            ErrorCode::NotFound => IMStatusCode::NotFound,
-            ErrorCode::AlreadyExists => IMStatusCode::AlreadyExists,
-            ErrorCode::InvalidTransportType => IMStatusCode::InvalidTransportType,
-            ErrorCode::InvalidInState => IMStatusCode::InvalidInState,
-            ErrorCode::Failure => IMStatusCode::Failure,
-            _ => IMStatusCode::Failure,
+            ErrorCode::FailSafeRequired => ImStatusErrorCode::FailSafeRequired,
+            ErrorCode::NeedsTimedInteraction => ImStatusErrorCode::NeedsTimedInteraction,
+            ErrorCode::ConstraintError | ErrorCode::TLVUnexpectedNull => {
+                ImStatusErrorCode::ConstraintError
+            }
+            ErrorCode::DynamicConstraintError => ImStatusErrorCode::DynamicConstraintError,
+            ErrorCode::NotFound => ImStatusErrorCode::NotFound,
+            ErrorCode::AlreadyExists => ImStatusErrorCode::AlreadyExists,
+            ErrorCode::InvalidTransportType => ImStatusErrorCode::InvalidTransportType,
+            ErrorCode::InvalidInState => ImStatusErrorCode::InvalidInState,
+            ErrorCode::Failure => ImStatusErrorCode::Failure,
+            _ => ImStatusErrorCode::Failure,
         }
     }
 }
 
-impl From<Error> for IMStatusCode {
-    fn from(value: Error) -> Self {
-        Self::from(value.code())
+impl ImStatusErrorCode {
+    /// Convert a failure status to the legacy `ErrorCode`.
+    ///
+    /// A status without a legacy code of its own becomes `Failure`.
+    pub fn to_error_code(self) -> ErrorCode {
+        match self {
+            Self::UnsupportedAccess => ErrorCode::UnsupportedAccess,
+            Self::InvalidAction => ErrorCode::InvalidAction,
+            Self::UnsupportedCommand => ErrorCode::CommandNotFound,
+            Self::InvalidCommand => ErrorCode::InvalidCommand,
+            Self::UnsupportedAttribute => ErrorCode::AttributeNotFound,
+            Self::ConstraintError => ErrorCode::ConstraintError,
+            Self::DynamicConstraintError => ErrorCode::DynamicConstraintError,
+            Self::ResourceExhausted => ErrorCode::ResourceExhausted,
+            Self::NotFound => ErrorCode::NotFound,
+            Self::AlreadyExists => ErrorCode::AlreadyExists,
+            Self::InvalidDataType => ErrorCode::InvalidDataType,
+            Self::DataVersionMismatch => ErrorCode::DataVersionMismatch,
+            Self::Busy => ErrorCode::Busy,
+            Self::UnsupportedNode => ErrorCode::NodeNotFound,
+            Self::UnsupportedEndpoint => ErrorCode::EndpointNotFound,
+            Self::UnsupportedCluster => ErrorCode::ClusterNotFound,
+            Self::UnsupportedEvent => ErrorCode::EventNotFound,
+            Self::NeedsTimedInteraction => ErrorCode::NeedsTimedInteraction,
+            Self::FailSafeRequired => ErrorCode::FailSafeRequired,
+            Self::InvalidTransportType => ErrorCode::InvalidTransportType,
+            Self::InvalidInState => ErrorCode::InvalidInState,
+            _ => ErrorCode::Failure,
+        }
     }
 }
 
-impl IMStatusCode {
-    /// Convert a non-success IM status code to an `ErrorCode`.
+impl ImStatusCode {
+    /// Convert a status to the legacy `ErrorCode`.
     ///
     /// Returns `None` for `Success`, since success is not an error.
     pub fn to_error_code(self) -> Option<ErrorCode> {
-        match self {
-            Self::Success => None,
-            Self::UnsupportedAccess => Some(ErrorCode::UnsupportedAccess),
-            Self::InvalidAction => Some(ErrorCode::InvalidAction),
-            Self::UnsupportedCommand => Some(ErrorCode::CommandNotFound),
-            Self::InvalidCommand => Some(ErrorCode::InvalidCommand),
-            Self::UnsupportedAttribute => Some(ErrorCode::AttributeNotFound),
-            Self::ConstraintError => Some(ErrorCode::ConstraintError),
-            Self::DynamicConstraintError => Some(ErrorCode::DynamicConstraintError),
-            Self::ResourceExhausted => Some(ErrorCode::ResourceExhausted),
-            Self::NotFound => Some(ErrorCode::NotFound),
-            Self::AlreadyExists => Some(ErrorCode::AlreadyExists),
-            Self::InvalidDataType => Some(ErrorCode::InvalidDataType),
-            Self::DataVersionMismatch => Some(ErrorCode::DataVersionMismatch),
-            Self::Busy => Some(ErrorCode::Busy),
-            Self::UnsupportedNode => Some(ErrorCode::NodeNotFound),
-            Self::UnsupportedEndpoint => Some(ErrorCode::EndpointNotFound),
-            Self::UnsupportedCluster => Some(ErrorCode::ClusterNotFound),
-            Self::UnsupportedEvent => Some(ErrorCode::EventNotFound),
-            Self::NeedsTimedInteraction => Some(ErrorCode::NeedsTimedInteraction),
-            Self::FailSafeRequired => Some(ErrorCode::FailSafeRequired),
-            Self::InvalidTransportType => Some(ErrorCode::InvalidTransportType),
-            Self::InvalidInState => Some(ErrorCode::InvalidInState),
-            _ => Some(ErrorCode::Failure),
-        }
+        self.error().map(ImStatusErrorCode::to_error_code)
     }
 }
 
@@ -174,7 +193,7 @@ mod tests {
 
     #[test]
     fn code_is_one_byte() {
-        // `InvalidResponse` takes one of the values that `IMStatusCode` leaves unused
+        // `InvalidResponse` takes one of the values that `ImStatusCode` leaves unused
         assert_eq!(core::mem::size_of::<ImErrorCode>(), 1);
     }
 
@@ -205,12 +224,12 @@ mod tests {
     #[test]
     fn statuses_in_place_of_data() {
         assert_eq!(
-            ImError::for_status(IMStatusCode::UnsupportedAttribute).code(),
-            ImErrorCode::Status(IMStatusCode::UnsupportedAttribute)
+            ImError::for_status(ImStatusErrorCode::UnsupportedAttribute.into()).code(),
+            ImErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)
         );
         // `Success` carries no data
         assert_eq!(
-            ImError::for_status(IMStatusCode::Success).code(),
+            ImError::for_status(ImStatusCode::Success).code(),
             ImErrorCode::InvalidResponse
         );
     }
@@ -222,39 +241,39 @@ mod tests {
         // rely on this: an error that goes from the legacy `Error` to a status
         // and back must keep its status.
         for code in [
-            IMStatusCode::Failure,
-            IMStatusCode::UnsupportedNode,
-            IMStatusCode::UnsupportedEndpoint,
-            IMStatusCode::UnsupportedCluster,
-            IMStatusCode::UnsupportedAttribute,
-            IMStatusCode::UnsupportedCommand,
-            IMStatusCode::UnsupportedEvent,
-            IMStatusCode::InvalidAction,
-            IMStatusCode::InvalidCommand,
-            IMStatusCode::InvalidDataType,
-            IMStatusCode::UnsupportedAccess,
-            IMStatusCode::Busy,
-            IMStatusCode::DataVersionMismatch,
-            IMStatusCode::ResourceExhausted,
-            IMStatusCode::FailSafeRequired,
-            IMStatusCode::NeedsTimedInteraction,
-            IMStatusCode::ConstraintError,
-            IMStatusCode::DynamicConstraintError,
-            IMStatusCode::NotFound,
-            IMStatusCode::AlreadyExists,
-            IMStatusCode::InvalidTransportType,
-            IMStatusCode::InvalidInState,
+            ImStatusErrorCode::Failure,
+            ImStatusErrorCode::UnsupportedNode,
+            ImStatusErrorCode::UnsupportedEndpoint,
+            ImStatusErrorCode::UnsupportedCluster,
+            ImStatusErrorCode::UnsupportedAttribute,
+            ImStatusErrorCode::UnsupportedCommand,
+            ImStatusErrorCode::UnsupportedEvent,
+            ImStatusErrorCode::InvalidAction,
+            ImStatusErrorCode::InvalidCommand,
+            ImStatusErrorCode::InvalidDataType,
+            ImStatusErrorCode::UnsupportedAccess,
+            ImStatusErrorCode::Busy,
+            ImStatusErrorCode::DataVersionMismatch,
+            ImStatusErrorCode::ResourceExhausted,
+            ImStatusErrorCode::FailSafeRequired,
+            ImStatusErrorCode::NeedsTimedInteraction,
+            ImStatusErrorCode::ConstraintError,
+            ImStatusErrorCode::DynamicConstraintError,
+            ImStatusErrorCode::NotFound,
+            ImStatusErrorCode::AlreadyExists,
+            ImStatusErrorCode::InvalidTransportType,
+            ImStatusErrorCode::InvalidInState,
         ] {
-            assert_eq!(IMStatusCode::from(code.to_error_code().unwrap()), code);
+            assert_eq!(ImStatusErrorCode::from(code.to_error_code()), code);
         }
-        assert_eq!(IMStatusCode::Success.to_error_code(), None);
+        assert_eq!(ImStatusCode::Success.to_error_code(), None);
         assert_eq!(
-            IMStatusCode::Timeout.to_error_code(),
-            Some(ErrorCode::Failure)
+            ImStatusErrorCode::Timeout.to_error_code(),
+            ErrorCode::Failure
         );
         assert_eq!(
-            IMStatusCode::from(ErrorCode::NoSpace),
-            IMStatusCode::Failure
+            ImStatusErrorCode::from(ErrorCode::NoSpace),
+            ImStatusErrorCode::Failure
         );
     }
 
@@ -263,16 +282,16 @@ mod tests {
         let legacy = |code: ImErrorCode| Error::from(ImError::new(code)).code();
 
         assert_eq!(
-            legacy(ImErrorCode::Status(IMStatusCode::UnsupportedAttribute)),
+            legacy(ImErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)),
             ErrorCode::AttributeNotFound
         );
         assert_eq!(
-            legacy(ImErrorCode::Status(IMStatusCode::Busy)),
+            legacy(ImErrorCode::Status(ImStatusErrorCode::Busy)),
             ErrorCode::Busy
         );
         // A status without a legacy code of its own
         assert_eq!(
-            legacy(ImErrorCode::Status(IMStatusCode::Timeout)),
+            legacy(ImErrorCode::Status(ImStatusErrorCode::Timeout)),
             ErrorCode::Failure
         );
         assert_eq!(legacy(ImErrorCode::InvalidResponse), ErrorCode::InvalidData);

@@ -26,7 +26,7 @@ use rs_matter::utils::storage::WriteBuf;
 use crate::common::e2e::tlv::{TLVTest, TestToTLV};
 use crate::common::e2e::{new_default_runner, E2eRunner};
 
-/// A macro for creating an `AttrStatus` instance for the provided generic path and `IMStatusCode``
+/// A macro for creating an `AttrStatus` instance for the provided generic path and `ImStatusCode``
 #[macro_export]
 macro_rules! attr_status {
     ($path:expr, $status:expr) => {
@@ -34,7 +34,7 @@ macro_rules! attr_status {
     };
 }
 
-/// A macro for creating an `AttrStatus` instance for the provided generic path and `IMStatusCode``,
+/// A macro for creating an `AttrStatus` instance for the provided generic path and `ImStatusCode``,
 /// where the path is for one concrete array element in an array attribute
 #[macro_export]
 macro_rules! attr_status_lel {

@@ -95,12 +95,14 @@ pub const IM_REVISION_TAG: u8 = 0xFF;
 /// A Matter global element tag.
 pub const FABRIC_INDEX_TAG: u8 = 0xFE;
 
-/// An enumeration of all possible error codes that can be returned by the Interaction Model.
+/// Every status of the Interaction Model except `Success`: the statuses that
+/// say a request failed.
+///
+/// The value of each variant is its value on the wire.
 #[derive(FromPrimitive, Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
-pub enum IMStatusCode {
-    Success = 0,
+pub enum ImStatusErrorCode {
     Failure = 1,
     InvalidSubscription = 0x7D,
     UnsupportedAccess = 0x7E,
@@ -137,19 +139,89 @@ pub enum IMStatusCode {
     InvalidTransportType = 0xd1,
 }
 
-impl FromTLV<'_> for IMStatusCode {
-    fn from_tlv(t: &TLVElement) -> Result<Self, TlvError> {
-        FromPrimitive::from_u16(t.u16()?).ok_or_else(|| TlvErrorCode::InvalidValue.into())
+/// A status of the Interaction Model, as sent in a reply: `Success`, or the
+/// failure in `Error`.
+///
+/// Unlike [`ImStatusErrorCode`], this enum has no `#[repr(u8)]`, as it would
+/// make the enum two bytes. So the compiler picks the byte of `Success` in
+/// memory, and it is not the wire value `0`. Use [`ImStatusCode::to_u8`] or
+/// the TLV impls for the wire value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ImStatusCode {
+    /// The request succeeded.
+    Success,
+    /// The request failed with this status.
+    Error(ImStatusErrorCode),
+}
+
+impl ImStatusCode {
+    /// The value of this status on the wire.
+    #[inline]
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Success => 0,
+            Self::Error(e) => e as u8,
+        }
+    }
+
+    /// The failure, or `None` for `Success`.
+    #[inline]
+    pub const fn error(self) -> Option<ImStatusErrorCode> {
+        match self {
+            Self::Success => None,
+            Self::Error(e) => Some(e),
+        }
+    }
+
+    /// `Ok(())` for `Success`, and `Err` with the failure otherwise.
+    ///
+    /// For code that wants `?` or the other methods of `Result`.
+    #[inline]
+    pub const fn result(self) -> Result<(), ImStatusErrorCode> {
+        match self {
+            Self::Success => Ok(()),
+            Self::Error(e) => Err(e),
+        }
     }
 }
 
-impl ToTLV for IMStatusCode {
+impl From<ImStatusErrorCode> for ImStatusCode {
+    fn from(e: ImStatusErrorCode) -> Self {
+        Self::Error(e)
+    }
+}
+
+/// `Success` for `Ok(())`, and the failure for `Err`.
+impl From<Result<(), ImStatusErrorCode>> for ImStatusCode {
+    fn from(result: Result<(), ImStatusErrorCode>) -> Self {
+        match result {
+            Ok(()) => Self::Success,
+            Err(e) => Self::Error(e),
+        }
+    }
+}
+
+/// Reads `0` as `Success`, and any other value as the `ImStatusErrorCode` with
+/// that value.
+impl FromTLV<'_> for ImStatusCode {
+    fn from_tlv(t: &TLVElement) -> Result<Self, TlvError> {
+        match t.u16()? {
+            0 => Ok(Self::Success),
+            v => FromPrimitive::from_u16(v)
+                .map(Self::Error)
+                .ok_or_else(|| TlvErrorCode::InvalidValue.into()),
+        }
+    }
+}
+
+impl ToTLV for ImStatusCode {
     fn to_tlv<W: TLVWrite>(&self, tag: &TLVTag, mut tw: W) -> Result<(), TlvError> {
-        tw.u16(tag, *self as _)
+        tw.u16(tag, self.to_u8() as _)
     }
 
     fn tlv_iter(&self, tag: TLVTag) -> impl Iterator<Item = Result<TLV<'_>, TlvError>> {
-        TLV::u16(tag, *self as _).into_tlv_iter()
+        TLV::u16(tag, self.to_u8() as _).into_tlv_iter()
     }
 }
 
@@ -246,7 +318,21 @@ mod tests {
     use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
     use crate::utils::storage::WriteBuf;
 
-    use super::{GenericPath, IMStatusCode, OpCode};
+    use super::{GenericPath, ImStatusCode, ImStatusErrorCode, OpCode};
+
+    #[test]
+    fn status_result_round_trip() {
+        assert_eq!(ImStatusCode::Success.result(), Ok(()));
+        assert_eq!(
+            ImStatusCode::Error(ImStatusErrorCode::Busy).result(),
+            Err(ImStatusErrorCode::Busy)
+        );
+        assert_eq!(ImStatusCode::from(Ok(())), ImStatusCode::Success);
+        assert_eq!(
+            ImStatusCode::from(Err(ImStatusErrorCode::Busy)),
+            ImStatusCode::Error(ImStatusErrorCode::Busy)
+        );
+    }
 
     #[test]
     fn generic_path_wildcard_helpers() {
@@ -270,17 +356,17 @@ mod tests {
         let mut buf = [0; 8];
         let mut wb = WriteBuf::new(&mut buf);
 
-        IMStatusCode::UnsupportedCluster
+        ImStatusCode::Error(ImStatusErrorCode::UnsupportedCluster)
             .to_tlv(&TLVTag::Context(0), &mut wb)
             .unwrap();
         assert_eq!(wb.as_slice(), &[0x24, 0, 0xC3]);
         assert_eq!(
-            IMStatusCode::from_tlv(&TLVElement::new(wb.as_slice())).unwrap(),
-            IMStatusCode::UnsupportedCluster
+            ImStatusCode::from_tlv(&TLVElement::new(wb.as_slice())).unwrap(),
+            ImStatusCode::Error(ImStatusErrorCode::UnsupportedCluster)
         );
 
         // Unknown numeric values are rejected
-        assert!(IMStatusCode::from_tlv(&TLVElement::new(&[0x24, 0, 0x02])).is_err());
+        assert!(ImStatusCode::from_tlv(&TLVElement::new(&[0x24, 0, 0x02])).is_err());
 
         assert!(OpCode::ReadRequest.is_tlv());
         assert!(!OpCode::Reserved.is_tlv());

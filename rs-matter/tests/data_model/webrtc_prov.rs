@@ -32,7 +32,7 @@ use rs_matter::dm::{
     Async, ChainedHandler, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node,
 };
 use rs_matter::error::Error;
-use rs_matter::im::{CmdPath, CmdStatus, IMStatusCode, InvReq, OpCode, PROTO_ID_INTERACTION_MODEL};
+use rs_matter::im::{CmdPath, CmdStatus, ImStatusCode, InvReq, OpCode, PROTO_ID_INTERACTION_MODEL};
 use rs_matter::tlv::{FromTLV, Nullable, TLVArray, TLVElement, TLVTag};
 use rs_matter::transport::exchange::{Exchange, MessageMeta};
 use rs_matter::utils::futures::{block_on, select, Coalesce};
@@ -227,7 +227,7 @@ async fn accept_end(runner: &E2eRunner<impl Crypto>) -> Result<u16, Error> {
 
     let resp = [TestCmdResp::Status(CmdStatus::new(
         path,
-        IMStatusCode::Success,
+        ImStatusCode::Success,
         None,
         None,
     ))];

@@ -24,7 +24,7 @@ use rs_matter::utils::storage::WriteBuf;
 
 use crate::common::e2e::tlv::TestToTLV;
 
-/// A macro for creating an `EventStatus` instance for the provided generic path and `IMStatusCode``
+/// A macro for creating an `EventStatus` instance for the provided generic path and `ImStatusCode``
 #[macro_export]
 macro_rules! event_status {
     ($path:expr, $status:expr) => {

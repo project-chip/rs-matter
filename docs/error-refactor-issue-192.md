@@ -6,7 +6,7 @@ hence, if the work stops half way, this document shall help any future implement
 to finish this work.
 
 Firstly, the current error systems relies on having one global errors used across
-the system, mainly `ErrorCode` and `IMStatusCode` (see image below). While this is
+the system, mainly `ErrorCode` and `ImStatusCode` (see image below). While this is
 cheap to implement it pollutes APIs and makes it difficult to distinguish errors.
 
 ![](assets/rs-matter-microcrates-errors-current.svg)
@@ -61,7 +61,7 @@ A step is one PR made of small commits, each reviewed on its own.
   change; when a change turns out to spread into other crates, measure it first
   (make it, count the errors per crate and file) and decide before fixing them.
   A step may have to leave something for a later one; the record says what and
-  where (e.g. "Left for step 7b" in the `im-core` record).
+  where (e.g. "Left for step 7c" in the `im-core` record).
 - The checks for each commit:
   - `cargo check --workspace --all-targets` and
     `cargo clippy --workspace --all-targets -- -D warnings`
@@ -118,7 +118,7 @@ Each step changes one crate. Other crates change only as far as they must to
 compile, e.g. the callers of a function whose signature changed. Work that does
 not depend on the crate of a step, and especially mechanical work that touches
 many files, goes into a step of its own, so that it does not hide the changes
-that matter. Step 7b is an example: it was first planned as part of step 7.
+that matter. Step 7c is an example: it was first planned as part of step 7.
 
 | # | crate / unit | distinct vars | `ErrorCode` mentions | `pub fn` | `pub(crate) fn` | notes |
 |---|---|---|---|---|---|---|
@@ -127,9 +127,10 @@ that matter. Step 7b is an example: it was first planned as part of step 7.
 | 3 | `crypto` | 4 | 37 | 7 | 0 |  |
 | 4 | `pairing` | 4 | 30 | 10 | 0 |  |
 | 5 | `cert` | 16 | 98 | 36 | 0 |  |
-| 6 | `im-core` | 24 | 59 | 140 | 0 | widest boundary; `Status(IMStatusCode)` becomes available |
+| 6 | `im-core` | 24 | 59 | 140 | 0 | widest boundary; `Status(ImStatusCode)` becomes available |
 | 7 | `dm-core` | 12 | 49 | 30 | 0 | + the `codegen` templates that emit against `dm-core`'s traits; `dm-clusters` recompiles as the check |
-| 7b | the struct builders (`codegen`) | | | | | the `ImClient` closures left by `im-core`; mostly mechanical |
+| 7b | `ImStatusErrorCode` (`im-core`) | | | | | the `Status` of `ImError` and `DmError` can no longer hold `Success` |
+| 7c | the struct builders (`codegen`) | | | | | the `ImClient` closures left by `im-core`; mostly mechanical |
 | 8 | `node-core` | 21 | 74 | 67 | 0 |  |
 | 9 | `transport` | 21 | 167 | 116 | 19 |  |
 | 10 | `bdx` | 4 | 8 | 22 | 7 |  |
@@ -181,7 +182,7 @@ step of the crate whose types it emits:
 
 | Template | Emits against | Step |
 |---|---|---|
-| Struct builders (`struct_out.rs`) | TLV, and the `ImClient` closures of `im-core` | 7b |
+| Struct builders (`struct_out.rs`) | TLV, and the `ImClient` closures of `im-core` | 7c |
 | `HandlerAdaptor` and the id lookups (`handler.rs`, `cluster.rs`) | `dm-core`'s `Handler` trait and lookups | 7 |
 | Per-cluster handler traits (`handler.rs`) | the cluster handlers in `rs-matter-dm` | 16 (`dm`) |
 | Event helpers (`event.rs`) | the event emitter of `dm-core`, implemented in `rs-matter-im` | to decide, with `im` (14) |
@@ -200,8 +201,8 @@ turn. The same holds for `dm-core`: a bridge from the legacy `Error` into
 
 **`im-core` has the widest boundary**: 140 `pub fn` returning `Result<_, Error>`,
 against 59 mentions and 24 distinct variants. The vocabulary is modest; the
-signature churn is not. It is also the home of `IMStatusCode`, so this is where
-`Status(IMStatusCode)` first becomes available as a payload variant.
+signature churn is not. It is also the home of `ImStatusCode`, so this is where
+`Status(ImStatusCode)` first becomes available as a payload variant.
 
 **`dm` is the largest single step**: 624 mentions, 31 distinct variants, 62
 signatures — but only 2 dependents (`rs-matter`, `stack`), so it ripples almost
@@ -211,7 +212,7 @@ nowhere. It lands at #16 because it depends on nearly everything.
 
 Variant *names* are crate-local and constrain nobody: the only cross-crate
 obligations are the `From` impls and, where relevant, the conversion to
-`IMStatusCode`. Nothing `dm` calls its variants affects what `cert` or `tlv` call
+`ImStatusCode`. Nothing `dm` calls its variants affects what `cert` or `tlv` call
 theirs, and there is no failure mode available to `dm` that is not also available
 to `crypto` — it is simply larger.
 
@@ -291,7 +292,7 @@ code. If the values differ, every `?` gets a few extra instructions. So for
 2. are the same in `TlvErrorCode` and in `DmErrorCode`.
 
 `DmErrorCode` cannot write these values down itself: it holds a whole
-`IMStatusCode` in its `Status` variant, and an enum like that stays one byte only
+`ImStatusErrorCode` in its `Status` variant, and an enum like that stays one byte only
 if the compiler picks the values of its other variants. Instead it gets the
 right values from the order of its variants. See "How `DmErrorCode` gets the same
 values" below.
@@ -303,11 +304,16 @@ values here.
 
 | Range | Used by |
 |---|---|
-| `0x00`, `0x01` | `IMStatusCode::Success`, `IMStatusCode::Failure` |
+| `0x00` | Nothing in `DmErrorCode`. It is the wire value of `Success`, which is not an `ImStatusErrorCode` |
+| `0x01` | `ImStatusErrorCode::Failure` |
 | `0x02`-`0x0F` | `TlvErrorCode` (7 used, the rest free for new TLV codes) |
 | `0x10`-`0x7C` | Nothing |
-| `0x7D`-`0xD1` | `IMStatusCode` |
+| `0x7D`-`0xD1` | `ImStatusErrorCode` |
 | `0xD2`-`0xFF` | Nothing. Kept free because the spec adds new status codes here |
+
+`ImStatusCode`, which adds `Success` to the failures, is not in this table: it
+is not part of any error code. In memory its `Success` is `0x02`, which the
+compiler picks (see "A status that is not `Success`" in Appendix B).
 
 ### `TlvErrorCode`
 
@@ -332,7 +338,7 @@ and the bridge stays free.
 lists `NoSpace` before `UnexpectedNull`, so those two swap places in the
 declaration. The next section explains why the order matters.
 
-### `IMStatusCode`
+### `ImStatusCode`
 
 These are the values from the Matter spec:
 
@@ -367,21 +373,21 @@ pub enum DmErrorCode {
     TlvMalformed,
     TlvTypeMismatch,
     // ... the other TLV codes
-    Status(IMStatusCode),
+    Status(ImStatusErrorCode),
 }
 ```
 
 We cannot write `TlvMalformed = 0x02` here. Rust allows an explicit value only
 when the enum has `#[repr(u8)]`, and with `#[repr(u8)]` the `Status` variant
 needs a second byte: one byte to say which variant it is, and one for the
-`IMStatusCode`. Without `#[repr(u8)]`, the whole enum fits in one byte, but the
+`ImStatusErrorCode`. Without `#[repr(u8)]`, the whole enum fits in one byte, but the
 compiler chooses the values of `TlvMalformed`, `TlvTypeMismatch` and the rest.
 
-The compiler always chooses values that no `IMStatusCode` uses, so these
-variants never clash with a status. With `#[repr(u8)]` on `IMStatusCode`, both
-the MSRV (1.92) and current compilers give them `0x02`, `0x03`, `0x04` and on,
-in the order they are written in the enum. Without it, 1.97 and older give them
-`0xD2` and on.
+The compiler always chooses values that no `ImStatusErrorCode` uses, so these
+variants never clash with a status. With `#[repr(u8)]` on `ImStatusErrorCode`,
+both the MSRV (1.92) and current compilers give them `0x02`, `0x03`, `0x04` and
+on, in the order they are written in the enum. Without it, 1.97 and older give
+them `0xD2` and on.
 
 That is why the order matters. Example:
 
@@ -654,7 +660,7 @@ items of a list one by one (`rs-matter-im/src/lib.rs`): a handler such as
 end of the list. Every other error becomes a status, picked by where it happened.
 
 So apart from the statuses, the handler error needs only `NoSpace`. A first
-proposal was `{ NoSpace, Tlv, Status(IMStatusCode) }`, with every other TLV code
+proposal was `{ NoSpace, Tlv, Status(ImStatusCode) }`, with every other TLV code
 collapsed into `Tlv`. It is not the target: a collapse is a compare at every `?`
 between the TLV calls and the handlers, and these are many. The target keeps
 every TLV code at the value it has in `TlvErrorCode`, so the conversion compiles
@@ -690,29 +696,29 @@ value of the tail. Trying it showed 214 such places in `rs-matter-dm` and 4 in
   Not workable.
 - Have the builders return `DmError`, which holds every TLV code (see "The
   codes" in the `dm-core` record of Appendix B). But the builders also build the requests of `ImClient`, whose
-  closures should return `TlvError` (see "Left for step 7b" in the `im-core`
+  closures should return `TlvError` (see "Left for step 7c" in the `im-core`
   record). A handler error has no meaning in a request.
 
 So the wraps are the way, with their cost measured on thumbv7em for a realistic
 set of clusters.
 
-This is step 7b, after `dm-core`, not part of it. The builders are not part of
+This is step 7c, after `dm-core`, not part of it. The builders are not part of
 `dm-core`, and nothing in the `dm-core` step depends on them. Each wrap is in its
 final form whenever it is made: when the handlers in `rs-matter-dm` move to
 `DmError` (step 16), a tail that ends on a builder needs a wrap either way,
 `TlvError` into `DmError` if the builders have changed, or the legacy `Error`
 into `DmError` if they have not. Once the struct builders return `TlvError`, the
 build closures of `ImClient` can return `TlvError` too, which finishes what the
-`im-core` step left (see "Left for step 7b" in its record).
+`im-core` step left (see "Left for step 7c" in its record).
 
 ---
 
-# Appendix A - ErrorCode / IMStatusCode usage by crate (production code only)
+# Appendix A - ErrorCode / ImStatusCode usage by crate (production code only)
 
 These counts are from before the `tlv` step and are not updated as the crates are
 converted.
 
-Generated from source. Counts qualified-path mentions (`ErrorCode::X`, `IMStatusCode::X`) in each crate's `src/`, with **line comments and every `#[cfg(test)]` item removed**, and the `tests/` and `examples/` workspace members excluded. Blank cells are zero.
+Generated from source. Counts qualified-path mentions (`ErrorCode::X`, `ImStatusCode::X`) in each crate's `src/`, with **line comments and every `#[cfg(test)]` item removed**, and the `tests/` and `examples/` workspace members excluded. Blank cells are zero.
 
 Rows are sorted by **number of crates** that use the variant, then by total mentions — so the variants at the top are the ones hardest to confine to a single layer, and those at the bottom are the easiest.
 
@@ -809,7 +815,7 @@ Candidates for deletion — referenced only in tests, comments, or not at all.
 
 `AttributeIsCustom`, `InvalidAAD`, `InvalidKeyLength`, `InvalidPeerAddr`, `NoCommand`, `NoEndpoint`, `NoHandler`, `NoTagFound`, `PacketPoolExhaust`, `TLVNotFound`
 
-## IMStatusCode (35 variants)
+## ImStatusCode (35 variants)
 
 | variant | dm | dm-core | im | im-core | transport | TOT | crates |
 |---|---|---|---|---|---|---|---|
@@ -1140,10 +1146,10 @@ codes:
 
 | Code | Means | Legacy code |
 |---|---|---|
-| `Status(IMStatusCode)` | The peer answered with this status. Never `Success`, which is not an error. | `to_error_code()` of the status, or `Failure` |
+| `Status(ImStatusCode)` | The peer answered with this status. Never `Success`, which is not an error. | `to_error_code()` of the status, or `Failure` |
 | `InvalidResponse` | The response cannot be decoded, or lacks what was asked for. | `InvalidData` |
 
-`InvalidResponse` fits in a value that `IMStatusCode` leaves unused, so the code
+`InvalidResponse` fits in a value that `ImStatusCode` leaves unused, so the code
 is one byte; a test checks this. As `Status` carries a payload, the codes cannot
 take the values of the legacy codes, so unlike the crates below, the bridge to
 `Error` does not compile to nothing. It is not on a hot path.
@@ -1205,27 +1211,27 @@ request is the implementor's to handle, and the implementor knows its own error
 type.
 
 For the `transport` step: `From<ImError> for TransportError` must keep
-`Status(IMStatusCode)`. Generic code only passes the error along, and the
+`Status(ImStatusCode)`. Generic code only passes the error along, and the
 application, which knows the concrete type, is the one that branches on e.g.
 `UnsupportedAttribute`.
 
 ### The bridge
 
 `src/error.rs` holds everything that names the legacy `Error` or `ErrorCode`:
-`From<ErrorCode> for IMStatusCode`, `From<Error> for IMStatusCode` (how `im` and
-`dm` turn a handler's error into a status), `IMStatusCode::to_error_code()`
+`From<ErrorCode> for ImStatusErrorCode` (how `im` and `dm` turn a handler's
+error into a status), `ImStatusCode::to_error_code()`
 (still used by `transport` and `dm`), and `From<ImErrorCode> for ErrorCode`, from
 which `error_type!` makes `From<ImError> for Error`. They have to live here, as
-`rs-matter-utils` cannot see `IMStatusCode`.
+`rs-matter-utils` cannot see `ImStatusCode`.
 
 The module is private: `rs-matter-im` glob-re-exports this crate, and a public
 `error` module would clash with its own `error` import. `ImError` and
 `ImErrorCode` are re-exported at the root.
 
-### Left for step 7b
+### Left for step 7c
 
 This was first left for the `dm-core` step. It does not depend on `dm-core`, so
-it became a step of its own, 7b, after `dm-core`.
+it became a step of its own, 7c, after `dm-core`.
 
 The build closures of `ImClient` (and of `Exchange::group_invoke_with` in
 `transport`) still return the legacy `Error`, the one use of it in `im-core`
@@ -1267,7 +1273,7 @@ pub enum DmErrorCode {
     /// The TLV writer ran out of room: the IM splits the reply into chunks.
     TlvNoSpace,
     /// A failure to report to the peer as this status. Never `Success`.
-    Status(IMStatusCode),
+    Status(ImStatusCode),
     // Codes of `DmError`'s own, if it ever needs any, go here
 }
 ```
@@ -1296,10 +1302,10 @@ error while a list item is read ends the list early. The IM fixes this when it
 acts on `DmError` itself (see "Left for later").
 
 The module is `src/error.rs`, and it is private, like the one of
-`rs-matter-im-core`. `DmError`, `DmErrorCode` and `IMStatusCode` are
-re-exported at the root. `IMStatusCode` is there for the macros that `dm-core`
-exports, which are expanded in other crates, and for any code that creates a
-`DmErrorCode::Status`.
+`rs-matter-im-core`. `DmError`, `DmErrorCode`, `ImStatusCode` and
+`ImStatusErrorCode` are re-exported at the root. The two status types are there
+for the macros that `dm-core` exports, which are expanded in other crates, and
+for any code that creates a `DmErrorCode::Status`.
 
 ### What returns what
 
@@ -1471,7 +1477,7 @@ in `unit_testing.rs` has to give it.
 - `From<Error> for DmError`, for the handlers in `rs-matter-dm` until the `dm`
   step: the legacy `NoSpace` gives `TlvNoSpace`, so that the IM still splits the
   reply into chunks, and every other legacy code the status it is reported as
-  (`From<ErrorCode> for IMStatusCode`). It uses `Error::convert`, which
+  (`From<ErrorCode> for ImStatusErrorCode`). It uses `Error::convert`, which
   `rs-matter-utils` got for this: like `Error2::convert`, it keeps the legacy
   error as the source with `alloc` and `backtrace`, and its places with
   `error-location`.
@@ -1494,7 +1500,7 @@ code that the bridges add is small, and goes with them:
 ### Left for later
 
 - The struct builders that `codegen` generates, and the build closures of
-  `ImClient`, return the legacy `Error`: step 7b.
+  `ImClient`, return the legacy `Error`: step 7c.
 - The IM acts on `DmError` in the `im` step (14). It splits a reply into chunks
   on `TlvNoSpace`, takes only `Status(ConstraintError)` as the end of a list,
   and picks the status of a TLV error as in "Which status, for the IM". After
@@ -1524,10 +1530,125 @@ code that the bridges add is small, and goes with them:
   `handle_test_enums_request` has to return `FAILURE` itself (see "Which
   status, for the IM"); until then it gets it through the bridge.
 
-## The struct builders and the `ImClient` closures (step 7b, planned)
+## A status that is not `Success` (step 7b)
 
-This step comes right after `dm-core`. It finishes what the `im-core` step left
-(see "Left for step 7b" in its record): the build closures of `ImClient` should
+Before this step, `ImErrorCode::Status` and `DmErrorCode::Status` held an
+`ImStatusCode`, and their docs said "never `Success`". Nothing checked this:
+code could create `DmErrorCode::Status(ImStatusCode::Success)`, an error that
+says nothing failed. The step split the failures out of `ImStatusCode`, so that
+the errors can only hold a failure.
+
+### The types
+
+```rust
+/// Every status except `Success`. Each value is the status's wire value.
+#[repr(u8)]
+pub enum ImStatusErrorCode {
+    Failure = 1,
+    InvalidSubscription = 0x7D,
+    // ... every other status
+}
+
+/// A status, as sent in a reply.
+pub enum ImStatusCode {
+    Success,
+    Error(ImStatusErrorCode),
+}
+```
+
+- The codes are listed once, in `ImStatusErrorCode`.
+- `ImErrorCode::Status` and `DmErrorCode::Status` hold an `ImStatusErrorCode`.
+  So do all the other places that only ever hold a failure, e.g. the `Err` of
+  the access checks and of the path expansion in `rs-matter-im`, and the `Err`
+  of the public `ReportDataHandler::handle_report`.
+- `ImStatusCode` is used only where a status may be `Success`: the structs
+  that are sent or received (`Status`, `StatusResp`, `AttrStatus`,
+  `CmdStatus`, `EventStatus`) and the functions that fill them, such as
+  `send_status` and `AttrDetails::status`. A failure becomes an
+  `ImStatusCode` with `.into()` where it is sent.
+- The conversions between the two:
+  - `From<ImStatusErrorCode> for ImStatusCode`;
+  - `ImStatusCode::error()`, which returns `None` for `Success`;
+  - `ImStatusCode::result()` and `From<Result<(), ImStatusErrorCode>>`, for
+    code that wants `?` or `map_err`;
+  - `ImStatusCode::to_u8()`, the wire value.
+- `From<ImStatusErrorCode> for ImError` (made with `error_from!`) turns a
+  peer's failure into an `ImError`. `ImError::for_status` stays, for a status
+  that comes in place of data, where `Success` is an `InvalidResponse`.
+- The bridges to and from the legacy `ErrorCode` moved to
+  `ImStatusErrorCode`: `From<ErrorCode> for ImStatusErrorCode` and
+  `ImStatusErrorCode::to_error_code()`, which returns an `ErrorCode` for every
+  failure. `From<ErrorCode> for ImStatusCode` and `From<Error> for
+  ImStatusCode` were removed, as nothing used them after the move.
+
+`Result<(), ImStatusErrorCode>` was considered in place of `ImStatusCode`, and
+not used. `ToTLV` and `FromTLV` are defined in `rs-matter-tlv`, and `Result`
+in `core`, so `im-core` cannot implement the TLV traits for that `Result` (the
+orphan rule). `result()` gives the same methods where code needs them.
+
+### `Success` has no fixed byte in memory
+
+`ImStatusCode` cannot have `#[repr(u8)]`: with it, the `Error` variant needs a
+second byte. Without it, the compiler picks the byte of `Success`, and today it
+picks `0x02`, the first byte after `Failure` that no `ImStatusErrorCode` uses.
+So `ToTLV` writes `Success` as `0`, and `FromTLV` reads `0` as `Success`. Safe
+code cannot see the `0x02`: `ImStatusCode` has no `as u8` cast, as it has a
+variant with data, so the only way to the number is `to_u8()` or the TLV impls.
+
+This is also why `DmErrorCode` holds `ImStatusErrorCode` and not
+`ImStatusCode`: the byte `0x02` of `Success` would push the TLV codes of
+`DmErrorCode` to other values, and converting a `TlvError` into a `DmError`
+would then cost code at every `?` (see "Code values").
+
+### Pass a closure to `map_err`
+
+With `error-location`, a `From` made by `error_type!` or `error_from!` records
+the place it is called from. Passed as `map_err(ImError::from)` or
+`map_err(Into::into)`, that place is inside `map_err` in `core`, not the
+caller's line. In a closure, `map_err(|err| -> ImError { err.into() })`, or
+with `?`, it is the caller's line. A closure that calls `ImError::from(err)`
+does not work: clippy's `redundant_closure` asks to replace it with
+`ImError::from`. Three such calls in `im-core/src/client.rs` were fixed in this
+step.
+
+### Flash
+
+`bloat-check`, against the commit before the step: thumbv7em `.text` -488
+bytes (286,480 to 285,992), `.rodata` -56; x86_64 `.text` -96, `.rodata` -280.
+
+The new shape itself costs nothing: most statuses that are sent are constants,
+so the compiler maps `Success` to `0` at compile time. Almost all of the
+saving comes from `#[inline(never)]` on `From<ErrorCode> for
+ImStatusErrorCode`. The compiler had copied its `match`, a jump table of about
+140 bytes, into some of its callers (`path_status` and `HandlerInvoker`) while
+keeping the function for the others. Its callers handle errors, so the cost of
+the call does not matter. Putting `#[inline(never)]` on every conversion that
+`error_from!` makes was also measured, and saved only 20 bytes: the
+conversions at the `?` of a handler only return their input, and the compiler
+removes those calls anyway.
+
+### How it was done
+
+The step changed every crate that names a status: 126 uses of a failure in
+the library code and 130 in the tests. So that each commit builds and passes
+the tests, the first commit added temporary consts such as
+`ImStatusCode::Busy` (`ImStatusCode::Error(ImStatusErrorCode::Busy)`), one
+commit per crate moved its uses to `ImStatusErrorCode`, and the last commit
+removed the consts.
+
+### Left for later
+
+- `IMError` in `node-core/src/failsafe.rs` holds an `ImStatusErrorCode`, but
+  nothing in the workspace uses it: the `node-core` step can remove it.
+- `transport/src/proto/im.rs` turns a peer's status into the legacy `Error`
+  with `to_error_code().unwrap_or(..)` in three places: the `transport` step.
+- The `responses` iterators in `im-core` (`attr.rs` and `invoke.rs`) still
+  pass `ImError::from` to `map_err` (see "Pass a closure to `map_err`").
+
+## The struct builders and the `ImClient` closures (step 7c, planned)
+
+This step comes after step 7b. It finishes what the `im-core` step left
+(see "Left for step 7c" in its record): the build closures of `ImClient` should
 return `TlvError`, as they only build a request. They cannot while the builders
 that `codegen` generates for the cluster structs return the legacy `Error`,
 because a closure that fills the fields of a command calls those builders. So

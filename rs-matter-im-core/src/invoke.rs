@@ -23,7 +23,7 @@ use core::num::NonZeroU8;
 use crate::tlv::{FromTLV, TLVArray, TLVElement, TlvError, ToTLV};
 use crate::ImError;
 
-use super::{ClusterId, CmdId, EndptId, GenericPath, IMStatusCode, Status};
+use super::{ClusterId, CmdId, EndptId, GenericPath, ImStatusCode, Status};
 
 /// A path to a command in the Interaction Model.
 ///
@@ -110,7 +110,7 @@ impl CmdStatus {
     /// and optional CommandRef (echoed from the request when batched).
     pub const fn new(
         path: CmdPath,
-        status: IMStatusCode,
+        status: ImStatusCode,
         cluster_status: Option<NonZeroU8>,
         command_ref: Option<u16>,
     ) -> Self {
@@ -176,7 +176,7 @@ impl CmdResp<'_> {
     /// with the given command path, status code, optional cluster status, and optional CommandRef.
     pub const fn status_new(
         cmd_path: CmdPath,
-        status: IMStatusCode,
+        status: ImStatusCode,
         cluster_status: Option<NonZeroU8>,
         command_ref: Option<u16>,
     ) -> Self {
@@ -326,7 +326,7 @@ impl<'a> InvokeResp<'a> {
     ///
     /// - **`Ok(R)`** — `CmdResp::Cmd` entry; the embedded `data` is
     ///   decoded via `FromTLV` into `R`.
-    /// - **`Err(_)`** — `CmdResp::Status` entry; the `IMStatusCode` is
+    /// - **`Err(_)`** — `CmdResp::Status` entry; the `ImStatusCode` is
     ///   converted to an [`ImErrorCode::Status`](crate::ImErrorCode::Status).
     ///   This covers access-check failures (`UnsupportedAccess` etc.) and all
     ///   `Unsupported*` cases (`UnsupportedEndpoint`, `UnsupportedCluster`,
@@ -374,7 +374,7 @@ impl<'a> InvokeResp<'a> {
     ///   given path (this is what a batched DefaultSuccess command
     ///   produces on the wire).
     /// - **`Err(_)`** — a non-`Success` `CmdResp::Status`, with the
-    ///   same `IMStatusCode`-to-[`ImError`] mapping as
+    ///   same `ImStatusCode`-to-[`ImError`] mapping as
     ///   [`Self::responses`].
     /// - `CmdResp::Cmd` entries (which would indicate the peer
     ///   replied with payload data for a command we asked to be
@@ -405,10 +405,7 @@ impl<'a> InvokeResp<'a> {
                         return None;
                     }
                     let endpoint = s.path.endpoint?;
-                    let result = match s.status.status {
-                        IMStatusCode::Success => Ok(()),
-                        status => Err(ImError::for_status(status)),
-                    };
+                    let result = s.status.status.result().map_err(|status| status.into());
                     Some((endpoint, result))
                 }
                 CmdResp::Cmd(_) => None,
@@ -452,11 +449,11 @@ mod tests {
 
     use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, ToTLV};
     use crate::utils::storage::WriteBuf;
-    use crate::ImErrorCode;
     use crate::IM_REVISION;
+    use crate::{ImErrorCode, ImStatusErrorCode};
 
     use super::{
-        CmdData, CmdPath, CmdResp, CmdStatus, GenericPath, IMStatusCode, InvRespTag, InvokeResp,
+        CmdData, CmdPath, CmdResp, CmdStatus, GenericPath, ImStatusCode, InvRespTag, InvokeResp,
     };
 
     fn cmd_path(endpoint: u16, cluster: u32, cmd: u32) -> CmdPath {
@@ -479,7 +476,7 @@ mod tests {
 
         let status = CmdResp::status_new(
             cmd_path(1, 6, 2),
-            IMStatusCode::InvalidCommand,
+            ImStatusErrorCode::InvalidCommand.into(),
             NonZeroU8::new(0x10),
             Some(7),
         );
@@ -503,7 +500,7 @@ mod tests {
             decoded,
             CmdStatus::new(
                 cmd_path(1, 6, 2),
-                IMStatusCode::InvalidCommand,
+                ImStatusErrorCode::InvalidCommand.into(),
                 NonZeroU8::new(0x10),
                 Some(7)
             )
@@ -564,10 +561,20 @@ mod tests {
                 TLVElement::new(&payload),
                 Some(1),
             )),
-            CmdResp::status_new(cmd_path(1, 6, 2), IMStatusCode::Success, None, Some(2)),
-            CmdResp::status_new(cmd_path(2, 6, 2), IMStatusCode::Busy, None, Some(3)),
+            CmdResp::status_new(cmd_path(1, 6, 2), ImStatusCode::Success, None, Some(2)),
+            CmdResp::status_new(
+                cmd_path(2, 6, 2),
+                ImStatusErrorCode::Busy.into(),
+                None,
+                Some(3),
+            ),
             // Other command: filtered out of both iterators
-            CmdResp::status_new(cmd_path(1, 6, 9), IMStatusCode::Failure, None, None),
+            CmdResp::status_new(
+                cmd_path(1, 6, 9),
+                ImStatusErrorCode::Failure.into(),
+                None,
+                None,
+            ),
             // No endpoint: filtered out
             CmdResp::from(CmdData::new(
                 CmdPath::new(None, Some(6), Some(1)),
@@ -577,7 +584,7 @@ mod tests {
             // A status for the data-bearing command: an error in `responses`
             CmdResp::status_new(
                 cmd_path(3, 6, 1),
-                IMStatusCode::UnsupportedEndpoint,
+                ImStatusErrorCode::UnsupportedEndpoint.into(),
                 None,
                 None,
             ),
@@ -612,7 +619,7 @@ mod tests {
         assert_eq!(endpoint, 3);
         assert_eq!(
             data.unwrap_err().code(),
-            ImErrorCode::Status(IMStatusCode::UnsupportedEndpoint)
+            ImErrorCode::Status(ImStatusErrorCode::UnsupportedEndpoint)
         );
         assert!(responses.next().is_none());
 
@@ -624,7 +631,7 @@ mod tests {
         assert_eq!(endpoint, 2);
         assert_eq!(
             result.unwrap_err().code(),
-            ImErrorCode::Status(IMStatusCode::Busy)
+            ImErrorCode::Status(ImStatusErrorCode::Busy)
         );
         assert!(statuses.next().is_none());
 

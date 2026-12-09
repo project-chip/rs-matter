@@ -17,7 +17,7 @@
 
 //! Client-side write tests exercising the `WriteSender` API.
 
-use rs_matter::im::{AttrDataTag, IMStatusCode};
+use rs_matter::im::{AttrDataTag, ImStatusCode};
 use rs_matter::im::{ImClient, TxOutcome};
 use rs_matter::tlv::{TLVElement, TLVTag, ToTLV};
 use rs_matter::utils::futures::{block_on, select, Coalesce};
@@ -75,7 +75,7 @@ fn test_client_write_sender() {
                     let status = status.unwrap();
                     assert_eq!(
                         status.status.status,
-                        IMStatusCode::Success,
+                        ImStatusCode::Success,
                         "Write should succeed"
                     );
                     status_count += 1;
