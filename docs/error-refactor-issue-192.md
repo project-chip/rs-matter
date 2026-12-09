@@ -1529,14 +1529,15 @@ code that the bridges add is small, and goes with them:
   `handle_test_enums_request` has to return `FAILURE` itself (see "Which
   status, for the IM"); until then it gets it through the bridge.
 
-## A status that is not `Success` (step 7b, in progress)
+## A status that is not `Success` (step 7b)
 
-`ImErrorCode::Status` and `DmErrorCode::Status` hold an `ImStatusCode`, and
-their docs say "never `Success`". Nothing checks this: any code can create
-`DmErrorCode::Status(ImStatusCode::Success)`, which is an error that says
-nothing failed. This step makes that impossible to write.
+Before this step, `ImErrorCode::Status` and `DmErrorCode::Status` held an
+`ImStatusCode`, and their docs said "never `Success`". Nothing checked this:
+code could create `DmErrorCode::Status(ImStatusCode::Success)`, an error that
+says nothing failed. The step split the failures out of `ImStatusCode`, so that
+the errors can only hold a failure.
 
-### The shape
+### The types
 
 ```rust
 /// Every status except `Success`. Each value is the status's wire value.
@@ -1544,7 +1545,7 @@ nothing failed. This step makes that impossible to write.
 pub enum ImStatusErrorCode {
     Failure = 1,
     InvalidSubscription = 0x7D,
-    // ... every other status, as in `ImStatusCode` today
+    // ... every other status
 }
 
 /// A status, as sent in a reply.
@@ -1554,155 +1555,95 @@ pub enum ImStatusCode {
 }
 ```
 
-- `ImErrorCode::Status` and `DmErrorCode::Status` hold an `ImStatusErrorCode`.
-- `ImStatusCode` is only needed where a status may be `Success`: the structs
-  that are sent or received (`Status`, `StatusResp`, `AttrStatus`,
-  `CmdStatus`, `EventStatus`) and the functions that fill them. Every other use
-  holds a failure, e.g. the `Err` of the access checks in `rs-matter-im`, so it
-  becomes an `ImStatusErrorCode`.
-- `From<ImStatusErrorCode> for ImStatusCode` turns a failure into a status.
-  `ImStatusCode::error()` goes the other way: it returns `None` for `Success`.
-  `ImStatusCode::to_u8()` returns the wire value.
 - The codes are listed once, in `ImStatusErrorCode`.
+- `ImErrorCode::Status` and `DmErrorCode::Status` hold an `ImStatusErrorCode`.
+  So do all the other places that only ever hold a failure, e.g. the `Err` of
+  the access checks and of the path expansion in `rs-matter-im`, and the `Err`
+  of the public `ReportDataHandler::handle_report`.
+- `ImStatusCode` is used only where a status may be `Success`: the structs
+  that are sent or received (`Status`, `StatusResp`, `AttrStatus`,
+  `CmdStatus`, `EventStatus`) and the functions that fill them, such as
+  `send_status` and `AttrDetails::status`. A failure becomes an
+  `ImStatusCode` with `.into()` where it is sent.
+- The conversions between the two:
+  - `From<ImStatusErrorCode> for ImStatusCode`;
+  - `ImStatusCode::error()`, which returns `None` for `Success`;
+  - `ImStatusCode::result()` and `From<Result<(), ImStatusErrorCode>>`, for
+    code that wants `?` or `map_err`;
+  - `ImStatusCode::to_u8()`, the wire value.
+- `From<ImStatusErrorCode> for ImError` (made with `error_from!`) turns a
+  peer's failure into an `ImError`. `ImError::for_status` stays, for a status
+  that comes in place of data, where `Success` is an `InvalidResponse`.
+- The bridges to and from the legacy `ErrorCode` moved to
+  `ImStatusErrorCode`: `From<ErrorCode> for ImStatusErrorCode` and
+  `ImStatusErrorCode::to_error_code()`, which returns an `ErrorCode` for every
+  failure.
 
-**`Success` has no fixed byte in memory.** `ImStatusCode` cannot have
-`#[repr(u8)]`: with it, the `Error` variant would need a second byte. Without
-it, the compiler picks the byte of `Success`, and today it picks `0x02`, the
-first byte after `Failure` that no `ImStatusErrorCode` uses. So `ToTLV` writes
-`Success` as `0`, and `FromTLV` reads `0` as `Success`. Safe code cannot see
-the `0x02`: `ImStatusCode` has no `as u8` cast, as it has a variant with data,
-so the only way to the number is `to_u8()` or the TLV impls.
+`Result<(), ImStatusErrorCode>` was considered in place of `ImStatusCode`, and
+not used. `ToTLV` and `FromTLV` are defined in `rs-matter-tlv`, and `Result`
+in `core`, so `im-core` cannot implement the TLV traits for that `Result` (the
+orphan rule). `result()` gives the same methods where code needs them.
 
-**The cost in flash.** A prototype of this shape, with `ImErrorCode` and
-`DmErrorCode` holding `ImStatusErrorCode`, changed `bloat-check` `.text` by -28
-bytes on thumbv7em and 0 bytes on x86_64. Most statuses that are sent are
-constants, so the compiler maps `Success` to `0` at compile time. `DmErrorCode`
-stays one byte, and its TLV codes keep `0x02` to `0x08`, as no
-`ImStatusErrorCode` uses those bytes either.
+### `Success` has no fixed byte in memory
 
-**Why not `Result<(), ImStatusErrorCode>`.** `ToTLV` and `FromTLV` are defined
-in `rs-matter-tlv` and `Result` in `core`, so `im-core` cannot implement the
-TLV traits for that `Result` (the orphan rule). A wrapper struct around the
-`Result` loses the free methods. A generic impl in `rs-matter-tlv` would teach
-the TLV crate that `Ok` is the status `0`. Instead, `ImStatusCode::result()`
-returns that `Result`, for code that wants `?` or `map_err`, and
-`From<Result<(), ImStatusErrorCode>> for ImStatusCode` goes the other way.
+`ImStatusCode` cannot have `#[repr(u8)]`: with it, the `Error` variant needs a
+second byte. Without it, the compiler picks the byte of `Success`, and today it
+picks `0x02`, the first byte after `Failure` that no `ImStatusErrorCode` uses.
+So `ToTLV` writes `Success` as `0`, and `FromTLV` reads `0` as `Success`. Safe
+code cannot see the `0x02`: `ImStatusCode` has no `as u8` cast, as it has a
+variant with data, so the only way to the number is `to_u8()` or the TLV impls.
 
-### Plan
+This is also why `DmErrorCode` holds `ImStatusErrorCode` and not
+`ImStatusCode`: the byte `0x02` of `Success` would push the TLV codes of
+`DmErrorCode` to other values, and converting a `TlvError` into a `DmError`
+would then cost code at every `?` (see "Code values").
 
-The work is spread over every crate that names a status: 126 uses of a failure
-status in the library code and 130 in the tests. So that each commit builds and
-passes the tests, commit 1 adds temporary associated consts, e.g.
-`ImStatusCode::Busy`, which is `ImStatusCode::Error(ImStatusErrorCode::Busy)`.
-With them, a use like `ImStatusCode::Busy` keeps compiling until its crate's
-commit moves it to `ImStatusErrorCode`. The last commit removes the consts.
+### Pass a closure to `map_err`
 
-1. **The new shape.** In `im-core`: `ImStatusErrorCode`, the new
-   `ImStatusCode`, its TLV impls, `From`, `error()`, `to_u8()` and the
-   temporary consts (marked `TODO`). `ImErrorCode::Status` and
-   `DmErrorCode::Status` hold `ImStatusErrorCode`. These three have to change
-   in one commit: if `DmErrorCode::Status` held the new `ImStatusCode`, the
-   byte `0x02` of `Success` would push the TLV codes of `DmErrorCode` to other
-   bytes, and converting a `TlvError` into a `DmError` would cost code at every
-   `?`. `From<ErrorCode>` (the bridge from the legacy codes) returns
-   `ImStatusErrorCode`. Outside `im-core`, only what has to change to compile:
-   - Each `Status(ImStatusCode::X)` becomes `Status(ImStatusErrorCode::X)`:
-     about 40 in `dm-core`, the `codegen` templates and their snapshots, the
-     examples and the integration tests. These are all the same edit.
-   - Each `status as u8` becomes `status.to_u8()` (`rs-matter-dm`'s
-     `groups.rs`).
+With `error-location`, a `From` made by `error_type!` or `error_from!` records
+the place it is called from. Passed as `map_err(ImError::from)` or
+`map_err(Into::into)`, that place is inside `map_err` in `core`, not the
+caller's line. In a closure, `map_err(|err| -> ImError { err.into() })`, or
+with `?`, it is the caller's line. A closure that calls `ImError::from(err)`
+does not work: clippy's `redundant_closure` asks to replace it with
+`ImError::from`. Three such calls in `im-core/src/client.rs` were fixed in this
+step.
 
-   Measure `bloat-check` on thumbv7em and x86_64.
+### Flash
 
-   **Done.** Different from the plan:
-   - `to_error_code()` moved to `ImStatusErrorCode` and returns an
-     `ErrorCode`, as every failure has one. So the bridges from `ImErrorCode`
-     and `DmErrorCode` to the legacy `ErrorCode` no longer go through
-     `ImStatusCode` and `unwrap_or(ErrorCode::Failure)`.
-     `ImStatusCode::to_error_code()` stays for its callers in `transport` and
-     `groups.rs`, and returns `None` for `Success` as before.
-   - Added `ImStatusCode::result()` and `From<Result<(), ImStatusErrorCode>>
-     for ImStatusCode`, which convert to and from `Result`.
-   - The `codegen` snapshot (`TOKEN_STREAM_OUTPUT`) had 8 of the same
-     `Status(ImStatusCode::X)`, so the same edit was made in it. The test
-     compares token streams, so its passing shows that the generated code
-     differs from the old snapshot only by this edit.
+`bloat-check`, against the commit before the step: thumbv7em `.text` -488
+bytes (286,480 to 285,992), `.rodata` -56; x86_64 `.text` -96, `.rodata` -280.
 
-   `bloat-check`, against the commit before: thumbv7em `.text` -28 bytes,
-   `.rodata` unchanged; x86_64 `.text` unchanged, `.rodata` -224 bytes.
-2. **`im-core`.** `ImError::for_status` and the client's checks of a peer's
-   status use `error()`. The tests use `ImStatusErrorCode`.
+The new shape itself costs nothing: most statuses that are sent are constants,
+so the compiler maps `Success` to `0` at compile time. Almost all of the
+saving comes from `#[inline(never)]` on `From<ErrorCode> for
+ImStatusErrorCode`. The compiler had copied its `match`, a jump table of about
+140 bytes, into some of its callers (`path_status` and `HandlerInvoker`) while
+keeping the function for the others. Its callers handle errors, so the cost of
+the call does not matter. Putting `#[inline(never)]` on every conversion that
+`error_from!` makes was also measured, and saved only 20 bytes: the
+conversions at the `?` of a handler only return their input, and the compiler
+removes those calls anyway.
 
-   **Done.** Different from the plan: where `Success` is a valid answer, the
-   code uses `result()`, not `error()`. These are the checks of a write's
-   statuses and of a command without a response (`client.rs`),
-   `InvokeResp::statuses` and `WriteResp::statuses`. Each one turns the
-   failure into an `ImError` with a new `From<ImStatusErrorCode> for ImError`,
-   made with `error_from!` so that it records where the error happened.
-   `ImError::for_status` stays as it was, for a status in place of data, where
-   `Success` is an `InvalidResponse`.
-3. **`dm-core`.** The `should_report` filters in `attribute.rs` and
-   `command.rs`, and the tests.
+### How it was done
 
-   **Done.** Smaller than planned: the tests had no uses left after commit 1.
-   The filters keep their `ImStatusCode` parameter, as `AttrDetails::status`
-   and `CmdDetails::status` pass on the status they are given, and the IM
-   gives them `Success` too (`invoker.rs`). The filters now match
-   `ImStatusCode::Error(..)` with the failures inside, in place of the
-   temporary consts.
-4. **`rs-matter-im`.** The access checks (`access.rs`), the path expansion
-   (`expand.rs`), `report.rs`, `busy.rs` and `invoker.rs` return or hold
-   `ImStatusErrorCode`. `send_status` and the `into_status` impls keep
-   `ImStatusCode`, as they also send `Success`.
+The step changed every crate that names a status: 126 uses of a failure in
+the library code and 130 in the tests. So that each commit builds and passes
+the tests, the first commit added temporary consts such as
+`ImStatusCode::Busy` (`ImStatusCode::Error(ImStatusErrorCode::Busy)`), one
+commit per crate moved its uses to `ImStatusErrorCode`, and the last commit
+removed the consts.
 
-   **Done.** Different from the plan:
-   - `into_status` takes an `ImStatusErrorCode`: it is only called when the
-     expansion of a path failed. Only `send_status`, `StatusResp::write` and
-     the status constructors take `ImStatusCode`, so a failure gets `.into()`
-     where it is sent.
-   - `ReportDataHandler::handle_report` returns `Result<(), ImStatusErrorCode>`.
-     The trait is public; its one implementation outside `rs-matter-im`, in
-     `rs-matter/tests/im/subscription_reboot.rs`, changed with it.
-   - The two `send_status(exchange, err.code().into())` in `lib.rs` go
-     through `ImStatusErrorCode::from`, as their statuses are failures.
+### Left for later
 
-   **Flash, and a commit of its own.** This commit made thumbv7em `.text` 140
-   bytes larger. The compiler inlined the `match` of
-   `From<ErrorCode> for ImStatusErrorCode` (a jump table of about 140 bytes)
-   into `path_status`, while keeping the function for its other callers. The
-   same had already happened in `HandlerInvoker`, through the bridge from the
-   legacy `Error` to `DmError` (476 bytes). This commit marks the
-   function `#[inline(never)]`, which removes both copies: thumbv7em `.text`
-   is then 460 bytes smaller than after commit 1. Its callers handle errors,
-   so the cost of the call does not matter. The attribute goes with the
-   bridge.
-5. **The other crates.** `node-core` (`IMError::Status` in `failsafe.rs`),
-   `transport` (`proto/im.rs`), `rs-matter-dm` (`groups.rs`) and the comment in
-   `utils`.
-
-   **Done.** As planned, with these notes:
-   - `IMError` in `failsafe.rs` holds `Status(ImStatusErrorCode)` and has
-     `From<ImStatusErrorCode>`. Nothing in the workspace uses `IMError`; it
-     could be removed in the `node-core` step.
-   - In `transport`, only `send_abort` changed. The places that turn a peer's
-     status into the legacy `Error` with `to_error_code().unwrap_or(..)` are
-     left for the `transport` step.
-   - `groups.rs` keeps `ImStatusCode` inside, as its commands answer with
-     `Success` too. A failure written straight into a response is
-     `ImStatusErrorCode::X as u8`.
-   - The comments in `utils` (`ErrorCode`) and in `scenes.rs` name
-     `ImStatusErrorCode`.
-6. **The tests.** The integration tests of `rs-matter` (58 uses in 13 files)
-   and the `codegen` tests.
-
-   **Done.** 57 uses in 12 files of `rs-matter/tests/data_model`. The
-   `codegen` tests had none left after commit 1. Each `ImStatusCode::X`
-   became `ImStatusErrorCode::X.into()`, as every one of them is passed where
-   an `ImStatusCode` is expected: an argument of a test helper or a
-   constructor, or a `status` field. After this commit, nothing outside
-   `im-core/src/lib.rs` uses the temporary consts.
-7. **Remove the temporary consts.** If anything still uses them, it fails to
-   compile here.
+- `IMError` in `node-core/src/failsafe.rs` holds an `ImStatusErrorCode`, but
+  nothing in the workspace uses it: the `node-core` step can remove it.
+- `transport/src/proto/im.rs` turns a peer's status into the legacy `Error`
+  with `to_error_code().unwrap_or(..)` in three places: the `transport` step.
+- The `responses` iterators in `im-core` (`attr.rs` and `invoke.rs`) still
+  pass `ImError::from` to `map_err` (see "Pass a closure to `map_err`").
+- The layout tests (`code_is_one_byte`, `tlv_codes_keep_their_values`) were
+  run with rustc 1.100 only, not with the MSRV.
 
 ## The struct builders and the `ImClient` closures (step 7c, planned)
 

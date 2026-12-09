@@ -155,48 +155,6 @@ pub enum ImStatusCode {
     Error(ImStatusErrorCode),
 }
 
-// TODO: Remove these consts once every crate names its failures as
-// `ImStatusErrorCode` (step 7b, commit 7 in `docs/error-refactor-issue-192.md`).
-// Until then, they keep a use like `ImStatusCode::Busy` compiling.
-#[allow(non_upper_case_globals)]
-impl ImStatusCode {
-    pub const Failure: Self = Self::Error(ImStatusErrorCode::Failure);
-    pub const InvalidSubscription: Self = Self::Error(ImStatusErrorCode::InvalidSubscription);
-    pub const UnsupportedAccess: Self = Self::Error(ImStatusErrorCode::UnsupportedAccess);
-    pub const UnsupportedEndpoint: Self = Self::Error(ImStatusErrorCode::UnsupportedEndpoint);
-    pub const InvalidAction: Self = Self::Error(ImStatusErrorCode::InvalidAction);
-    pub const UnsupportedCommand: Self = Self::Error(ImStatusErrorCode::UnsupportedCommand);
-    pub const InvalidCommand: Self = Self::Error(ImStatusErrorCode::InvalidCommand);
-    pub const UnsupportedAttribute: Self = Self::Error(ImStatusErrorCode::UnsupportedAttribute);
-    pub const ConstraintError: Self = Self::Error(ImStatusErrorCode::ConstraintError);
-    pub const UnsupportedWrite: Self = Self::Error(ImStatusErrorCode::UnsupportedWrite);
-    pub const ResourceExhausted: Self = Self::Error(ImStatusErrorCode::ResourceExhausted);
-    pub const NotFound: Self = Self::Error(ImStatusErrorCode::NotFound);
-    pub const UnreportableAttribute: Self = Self::Error(ImStatusErrorCode::UnreportableAttribute);
-    pub const InvalidDataType: Self = Self::Error(ImStatusErrorCode::InvalidDataType);
-    pub const UnsupportedRead: Self = Self::Error(ImStatusErrorCode::UnsupportedRead);
-    pub const DataVersionMismatch: Self = Self::Error(ImStatusErrorCode::DataVersionMismatch);
-    pub const Timeout: Self = Self::Error(ImStatusErrorCode::Timeout);
-    pub const UnsupportedNode: Self = Self::Error(ImStatusErrorCode::UnsupportedNode);
-    pub const Busy: Self = Self::Error(ImStatusErrorCode::Busy);
-    pub const AccessRestricted: Self = Self::Error(ImStatusErrorCode::AccessRestricted);
-    pub const UnsupportedCluster: Self = Self::Error(ImStatusErrorCode::UnsupportedCluster);
-    pub const NoUpstreamSubscription: Self = Self::Error(ImStatusErrorCode::NoUpstreamSubscription);
-    pub const NeedsTimedInteraction: Self = Self::Error(ImStatusErrorCode::NeedsTimedInteraction);
-    pub const UnsupportedEvent: Self = Self::Error(ImStatusErrorCode::UnsupportedEvent);
-    pub const PathsExhausted: Self = Self::Error(ImStatusErrorCode::PathsExhausted);
-    pub const TimedRequestMisMatch: Self = Self::Error(ImStatusErrorCode::TimedRequestMisMatch);
-    pub const FailSafeRequired: Self = Self::Error(ImStatusErrorCode::FailSafeRequired);
-    pub const InvalidInState: Self = Self::Error(ImStatusErrorCode::InvalidInState);
-    pub const NoCommandResponse: Self = Self::Error(ImStatusErrorCode::NoCommandResponse);
-    pub const TermsAndConditionsChanged: Self =
-        Self::Error(ImStatusErrorCode::TermsAndConditionsChanged);
-    pub const MaintenanceRequired: Self = Self::Error(ImStatusErrorCode::MaintenanceRequired);
-    pub const DynamicConstraintError: Self = Self::Error(ImStatusErrorCode::DynamicConstraintError);
-    pub const AlreadyExists: Self = Self::Error(ImStatusErrorCode::AlreadyExists);
-    pub const InvalidTransportType: Self = Self::Error(ImStatusErrorCode::InvalidTransportType);
-}
-
 impl ImStatusCode {
     /// The value of this status on the wire.
     #[inline]
