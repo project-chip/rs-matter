@@ -384,8 +384,10 @@ needs a second byte: one byte to say which variant it is, and one for the
 compiler chooses the values of `TlvMalformed`, `TlvTypeMismatch` and the rest.
 
 The compiler always chooses values that no `ImStatusErrorCode` uses, so these
-variants never clash with a status. Today's compiler gives them `0x02`, `0x03`,
-`0x04` and on, in the order they are written in the enum.
+variants never clash with a status. With `#[repr(u8)]` on `ImStatusErrorCode`,
+both the MSRV (1.92) and current compilers give them `0x02`, `0x03`, `0x04` and
+on, in the order they are written in the enum. Without it, 1.97 and older give
+them `0xD2` and on.
 
 That is why the order matters. Example:
 
@@ -1299,12 +1301,11 @@ and `ConstraintError` is what a handler returns at the end of a list, so a TLV
 error while a list item is read ends the list early. The IM fixes this when it
 acts on `DmError` itself (see "Left for later").
 
-The module is `src/dm_error.rs`: the name `error` is taken at the root of
-`dm-core` by the re-export of the legacy `rs_matter_utils::error`, which the
-macros that `dm-core` exports use. `DmError`, `DmErrorCode` and `ImStatusCode`
-are re-exported at the root. `ImStatusCode` is there for those macros, which
-are expanded in other crates, and for any code that creates a
-`DmErrorCode::Status`.
+The module is `src/error.rs`, and it is private, like the one of
+`rs-matter-im-core`. `DmError`, `DmErrorCode`, `ImStatusCode` and
+`ImStatusErrorCode` are re-exported at the root. The two status types are there
+for the macros that `dm-core` exports, which are expanded in other crates, and
+for any code that creates a `DmErrorCode::Status`.
 
 ### What returns what
 
