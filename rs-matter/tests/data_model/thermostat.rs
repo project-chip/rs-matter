@@ -37,6 +37,7 @@ use rs_matter::dm::{
 };
 use rs_matter::im::{
     AttrPath, AttrStatus, CmdPath, CmdStatus, EventPath, EventPriority, GenericPath, ImStatusCode,
+    ImStatusErrorCode,
 };
 use rs_matter::tlv::{Nullable, TLVTag, ToTLV};
 
@@ -221,7 +222,7 @@ fn test_occupied_heating_setpoint_write() {
             &dm,
             AttributeId::OccupiedHeatingSetpoint,
             &out_of_range,
-            ImStatusCode::ConstraintError,
+            ImStatusErrorCode::ConstraintError.into(),
         );
     }
 
@@ -251,14 +252,14 @@ fn test_setpoint_limit_writes() {
         &dm,
         AttributeId::MinHeatSetpointLimit,
         &600i16,
-        ImStatusCode::ConstraintError,
+        ImStatusErrorCode::ConstraintError.into(),
     );
     write(
         &runner,
         &dm,
         AttributeId::MaxHeatSetpointLimit,
         &3100i16,
-        ImStatusCode::ConstraintError,
+        ImStatusErrorCode::ConstraintError.into(),
     );
 }
 
@@ -280,7 +281,7 @@ fn test_system_mode_write_is_limited_by_the_control_sequence() {
             &dm,
             AttributeId::SystemMode,
             &refused,
-            ImStatusCode::ConstraintError,
+            ImStatusErrorCode::ConstraintError.into(),
         );
     }
 
@@ -364,7 +365,7 @@ fn test_setpoint_raise_lower() {
             mode: SetpointRaiseLowerModeEnum::Cool,
             amount: 10,
         },
-        ImStatusCode::InvalidCommand,
+        ImStatusErrorCode::InvalidCommand.into(),
     );
     expect_read(&runner, &dm, AttributeId::OccupiedHeatingSetpoint, &1850i16);
 

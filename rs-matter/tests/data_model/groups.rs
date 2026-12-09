@@ -26,7 +26,9 @@ use rs_matter::dm::clusters::grp_key_mgmt::{self, ClusterHandler as _, GrpKeyMgm
 use rs_matter::dm::clusters::identify::{self, IdentifyHandler};
 use rs_matter::dm::devices::{DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::{Async, ChainedHandler, Cluster, Dataver, EmptyHandler, Endpoint, Node};
-use rs_matter::im::{AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, ImStatusCode};
+use rs_matter::im::{
+    AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, ImStatusCode, ImStatusErrorCode,
+};
 use rs_matter::tlv::{Nullable, ToTLV};
 
 use crate::common::e2e::im::attributes::TestAttrData;
@@ -211,7 +213,7 @@ fn test_add_group_if_identifying() {
         )],
         &[TestCmdResp::Status(CmdStatus::new(
             groups_cmd(groups::CommandId::AddGroupIfIdentifying),
-            ImStatusCode::ConstraintError,
+            ImStatusErrorCode::ConstraintError.into(),
             None,
             None,
         ))],
@@ -229,7 +231,7 @@ fn test_add_group_if_identifying() {
         )],
         &[TestCmdResp::Status(CmdStatus::new(
             groups_cmd(groups::CommandId::AddGroupIfIdentifying),
-            ImStatusCode::UnsupportedAccess,
+            ImStatusErrorCode::UnsupportedAccess.into(),
             None,
             None,
         ))],

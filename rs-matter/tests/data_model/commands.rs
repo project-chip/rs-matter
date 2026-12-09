@@ -18,8 +18,8 @@
 use rs_matter::dm::clusters::app::on_off::{
     self, test::TestOnOffDeviceLogic, ClusterHandler as _, NoLevelControl,
 };
-use rs_matter::im::ImStatusCode;
 use rs_matter::im::{CmdPath, CmdStatus};
+use rs_matter::im::{ImStatusCode, ImStatusErrorCode};
 
 use crate::common::e2e::im::commands::{commands, TestCmdResp};
 use crate::common::e2e::im::echo_cluster;
@@ -84,19 +84,19 @@ fn test_invoke_cmds_unsupported_fields() {
     let expected = &[
         TestCmdResp::Status(CmdStatus::new(
             invalid_endpoint,
-            ImStatusCode::UnsupportedEndpoint,
+            ImStatusErrorCode::UnsupportedEndpoint.into(),
             None,
             Some(0),
         )),
         TestCmdResp::Status(CmdStatus::new(
             invalid_cluster,
-            ImStatusCode::UnsupportedCluster,
+            ImStatusErrorCode::UnsupportedCluster.into(),
             None,
             Some(1),
         )),
         TestCmdResp::Status(CmdStatus::new(
             invalid_command,
-            ImStatusCode::UnsupportedCommand,
+            ImStatusErrorCode::UnsupportedCommand.into(),
             None,
             Some(3),
         )),

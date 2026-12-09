@@ -18,7 +18,7 @@
 use core::num::NonZeroU8;
 
 use rs_matter::dm::clusters::adm_comm::{self, CommandId, StatusCode};
-use rs_matter::im::{CmdPath, CmdStatus, ImStatusCode, StatusResp, TimedReq};
+use rs_matter::im::{CmdPath, CmdStatus, ImStatusCode, ImStatusErrorCode, StatusResp, TimedReq};
 use rs_matter::tlv::ToTLV;
 use rs_matter::transport::session::SessionMode;
 
@@ -52,7 +52,7 @@ fn no_window_opens_while_the_failsafe_is_armed() {
     let input = &[TestCmdData::new(path.clone(), &req)];
     let expected = &[TestCmdResp::Status(CmdStatus::new(
         path,
-        ImStatusCode::Failure,
+        ImStatusErrorCode::Failure.into(),
         NonZeroU8::new(StatusCode::Busy as u8),
         None,
     ))];

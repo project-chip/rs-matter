@@ -23,7 +23,9 @@ use rs_matter::dm::clusters::grp_key_mgmt::{self, ClusterHandler as _, GrpKeyMgm
 use rs_matter::dm::devices::DEV_TYPE_ROOT_NODE;
 use rs_matter::dm::{Async, ChainedHandler, Cluster, Dataver, EmptyHandler, Endpoint, Node};
 use rs_matter::fabric::{MAX_GROUPS_PER_FABRIC, MAX_GROUP_KEYS_PER_FABRIC};
-use rs_matter::im::{AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, ImStatusCode};
+use rs_matter::im::{
+    AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, ImStatusCode, ImStatusErrorCode,
+};
 use rs_matter::tlv::{Nullable, Octets, ToTLV};
 
 use crate::common::e2e::im::attributes::{TestAttrData, TestAttrResp};
@@ -210,7 +212,7 @@ fn test_group_key_map() {
             group_id: 0x0103,
             group_key_set_id: 0,
         }],
-        ImStatusCode::ConstraintError,
+        ImStatusErrorCode::ConstraintError.into(),
     );
 
     // Over the capacity
@@ -220,7 +222,7 @@ fn test_group_key_map() {
             group_key_set_id: 0x01a3,
         })
         .collect::<Vec<_>>();
-    write_map(&too_many, ImStatusCode::Failure);
+    write_map(&too_many, ImStatusErrorCode::Failure.into());
 
     // At the capacity
     write_map(&too_many[..MAX_GROUPS_PER_FABRIC], ImStatusCode::Success);
@@ -288,7 +290,10 @@ fn test_key_sets() {
                     ),
                     resp,
                 )),
-                None => cmd_status(grp_key_mgmt::CommandId::KeySetRead, ImStatusCode::NotFound),
+                None => cmd_status(
+                    grp_key_mgmt::CommandId::KeySetRead,
+                    ImStatusErrorCode::NotFound.into(),
+                ),
             }],
         );
     };
@@ -313,30 +318,30 @@ fn test_key_sets() {
             epoch_key_0: Nullable::none(),
             ..TestKeySet::new(0x01a)
         },
-        ImStatusCode::InvalidCommand,
+        ImStatusErrorCode::InvalidCommand.into(),
     );
     write(
         TestKeySet {
             epoch_start_time_0: Nullable::some(0),
             ..TestKeySet::new(0x01a)
         },
-        ImStatusCode::InvalidCommand,
+        ImStatusErrorCode::InvalidCommand.into(),
     );
     write(
         TestKeySet {
             epoch_start_time_1: Nullable::some(1),
             ..TestKeySet::new(0x01a)
         },
-        ImStatusCode::InvalidCommand,
+        ImStatusErrorCode::InvalidCommand.into(),
     );
     write(
         TestKeySet {
             epoch_key_0: Nullable::some(Octets(&KEY_0[..1])),
             ..TestKeySet::new(0x01a)
         },
-        ImStatusCode::ConstraintError,
+        ImStatusErrorCode::ConstraintError.into(),
     );
-    write(TestKeySet::new(0), ImStatusCode::InvalidCommand);
+    write(TestKeySet::new(0), ImStatusErrorCode::InvalidCommand.into());
 
     // None of them changed the key set
     read(0x01a, Some(key_set.redacted()));
@@ -344,8 +349,8 @@ fn test_key_sets() {
     read(0x01b, None);
 
     remove(0x01a, ImStatusCode::Success);
-    remove(0x01a, ImStatusCode::NotFound);
-    remove(0, ImStatusCode::InvalidCommand);
+    remove(0x01a, ImStatusErrorCode::NotFound.into());
+    remove(0, ImStatusErrorCode::InvalidCommand.into());
     read(0x01a, None);
 
     // Up to the capacity, besides the IPK
@@ -355,7 +360,7 @@ fn test_key_sets() {
     }
     write(
         TestKeySet::new(MAX_GROUP_KEYS_PER_FABRIC as u16 + 1),
-        ImStatusCode::ResourceExhausted,
+        ImStatusErrorCode::ResourceExhausted.into(),
     );
 
     let all = [&[0][..], &ids].concat();

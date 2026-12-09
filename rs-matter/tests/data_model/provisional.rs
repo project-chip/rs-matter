@@ -37,7 +37,7 @@ use rs_matter::dm::devices::{DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::{
     Async, ChainedHandler, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node,
 };
-use rs_matter::im::{AttrPath, AttrStatus, GenericPath, ImStatusCode};
+use rs_matter::im::{AttrPath, AttrStatus, GenericPath, ImStatusCode, ImStatusErrorCode};
 use rs_matter::tlv::{Nullable, ToTLV, Utf8Str};
 use rs_matter::Matter;
 
@@ -225,7 +225,7 @@ fn test_device_location_write_read() {
         )],
         &[AttrStatus::from_gp(
             &path,
-            ImStatusCode::ConstraintError,
+            ImStatusErrorCode::ConstraintError.into(),
             None,
         )],
     );
@@ -279,7 +279,7 @@ fn test_endpoint_unique_id_read() {
         &[AttrPath::from_gp(&ep0_path)],
         &[attr_read_status_resp!(
             &ep0_path,
-            ImStatusCode::UnsupportedAttribute
+            ImStatusErrorCode::UnsupportedAttribute.into()
         )],
     );
 }
@@ -517,7 +517,7 @@ fn test_network_recovery_attributes_gated_by_default() {
             &[AttrPath::from_gp(&path)],
             &[attr_read_status_resp!(
                 &path,
-                ImStatusCode::UnsupportedAttribute
+                ImStatusErrorCode::UnsupportedAttribute.into()
             )],
         );
     }

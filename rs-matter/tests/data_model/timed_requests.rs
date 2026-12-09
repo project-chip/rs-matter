@@ -17,7 +17,7 @@
 
 use rs_matter::im::GenericPath;
 use rs_matter::im::{AttrPath, AttrStatus};
-use rs_matter::im::{ImStatusCode, OpCode, PROTO_ID_INTERACTION_MODEL};
+use rs_matter::im::{ImStatusCode, ImStatusErrorCode, OpCode, PROTO_ID_INTERACTION_MODEL};
 use rs_matter::im::{StatusResp, TimedReq};
 use rs_matter::transport::exchange::MessageMeta;
 
@@ -90,7 +90,7 @@ fn test_timed_write_fail_and_success() {
                 reliable: true,
             },
             expected_payload: StatusResp {
-                status: ImStatusCode::TimedRequestMisMatch,
+                status: ImStatusErrorCode::TimedRequestMisMatch.into(),
                 ..Default::default()
             },
             process_reply: ReplyProcessor::none,
@@ -128,7 +128,7 @@ fn test_timed_write_fail_and_success() {
                     reliable: true,
                 },
                 expected_payload: StatusResp {
-                    status: ImStatusCode::TimedRequestMisMatch,
+                    status: ImStatusErrorCode::TimedRequestMisMatch.into(),
                     ..Default::default()
                 },
                 process_reply: ReplyProcessor::none,
@@ -170,7 +170,7 @@ fn test_timed_write_fail_and_success() {
                     reliable: true,
                 },
                 expected_payload: StatusResp {
-                    status: ImStatusCode::Timeout,
+                    status: ImStatusErrorCode::Timeout.into(),
                     ..Default::default()
                 },
                 process_reply: ReplyProcessor::none,
@@ -296,7 +296,7 @@ fn test_timed_cmd_timeout() {
                     reliable: true,
                 },
                 expected_payload: StatusResp {
-                    status: ImStatusCode::Timeout,
+                    status: ImStatusErrorCode::Timeout.into(),
                     ..Default::default()
                 },
                 process_reply: ReplyProcessor::none,
@@ -338,7 +338,7 @@ fn test_timed_cmd_timeout_mismatch() {
                 reliable: true,
             },
             expected_payload: StatusResp {
-                status: ImStatusCode::TimedRequestMisMatch,
+                status: ImStatusErrorCode::TimedRequestMisMatch.into(),
                 ..Default::default()
             },
             process_reply: ReplyProcessor::none,
@@ -376,7 +376,7 @@ fn test_timed_cmd_timeout_mismatch() {
                     reliable: true,
                 },
                 expected_payload: StatusResp {
-                    status: ImStatusCode::TimedRequestMisMatch,
+                    status: ImStatusErrorCode::TimedRequestMisMatch.into(),
                     ..Default::default()
                 },
                 process_reply: ReplyProcessor::none,

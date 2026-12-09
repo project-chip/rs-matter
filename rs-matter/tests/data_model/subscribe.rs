@@ -18,7 +18,7 @@
 use rs_matter::basic_info::SUBSCRIPTION_BUFFER_SIZE;
 use rs_matter::dm::clusters::app::on_off;
 use rs_matter::im::{AttrPath, AttrStatus, ClusterPath, DataVersionFilter, EventPath, GenericPath};
-use rs_matter::im::{ImStatusCode, OpCode, PROTO_ID_INTERACTION_MODEL};
+use rs_matter::im::{ImStatusCode, ImStatusErrorCode, OpCode, PROTO_ID_INTERACTION_MODEL};
 use rs_matter::im::{StatusResp, SubscribeResp};
 use rs_matter::tlv::{TLVTag, ToTLV};
 use rs_matter::transport::exchange::MessageMeta;
@@ -88,12 +88,15 @@ fn test_subscribe_mixed_paths() {
                         attr_data_path!(EP1_ON_TIME, Some(&0u16)),
                         attr_read_status_resp!(
                             &INVALID_ENDPOINT,
-                            ImStatusCode::UnsupportedEndpoint
+                            ImStatusErrorCode::UnsupportedEndpoint.into()
                         ),
-                        attr_read_status_resp!(&INVALID_CLUSTER, ImStatusCode::UnsupportedCluster),
+                        attr_read_status_resp!(
+                            &INVALID_CLUSTER,
+                            ImStatusErrorCode::UnsupportedCluster.into()
+                        ),
                         attr_read_status_resp!(
                             &INVALID_ATTRIBUTE,
-                            ImStatusCode::UnsupportedAttribute
+                            ImStatusErrorCode::UnsupportedAttribute.into()
                         ),
                     ]),
                     ..Default::default()
@@ -294,7 +297,7 @@ fn test_subscribe_rejected() {
                     reliable: true,
                 },
                 expected_payload: StatusResp {
-                    status: ImStatusCode::InvalidAction,
+                    status: ImStatusErrorCode::InvalidAction.into(),
                     ..Default::default()
                 },
                 process_reply: ReplyProcessor::none,

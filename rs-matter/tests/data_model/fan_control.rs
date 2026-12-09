@@ -35,7 +35,9 @@ use rs_matter::dm::devices::{DEV_TYPE_FAN, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::{
     Async, ChainedHandler, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node,
 };
-use rs_matter::im::{AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, ImStatusCode};
+use rs_matter::im::{
+    AttrPath, AttrStatus, CmdPath, CmdStatus, GenericPath, ImStatusCode, ImStatusErrorCode,
+};
 use rs_matter::tlv::{Nullable, ToTLV};
 
 use crate::common::e2e::im::attributes::{TestAttrData, TestAttrResp};
@@ -237,7 +239,7 @@ fn test_percent_setting_write_cascades() {
         &dm,
         AttributeId::PercentSetting,
         &Nullable::some(101u8),
-        ImStatusCode::ConstraintError,
+        ImStatusErrorCode::ConstraintError.into(),
     );
     expect_read(
         &runner,
@@ -268,7 +270,7 @@ fn test_speed_setting_write_cascades() {
         &dm,
         AttributeId::SpeedSetting,
         &Nullable::some(11u8),
-        ImStatusCode::ConstraintError,
+        ImStatusErrorCode::ConstraintError.into(),
     );
     expect_read(
         &runner,
@@ -342,14 +344,14 @@ fn test_null_setting_write() {
         &dm,
         AttributeId::PercentSetting,
         &Nullable::<u8>::none(),
-        ImStatusCode::InvalidInState,
+        ImStatusErrorCode::InvalidInState.into(),
     );
     write(
         &runner,
         &dm,
         AttributeId::SpeedSetting,
         &Nullable::<u8>::none(),
-        ImStatusCode::InvalidInState,
+        ImStatusErrorCode::InvalidInState.into(),
     );
     expect_read(
         &runner,
@@ -403,7 +405,7 @@ fn test_refused_setting_is_invalid_in_state() {
         &dm,
         AttributeId::PercentSetting,
         &Nullable::some(80u8),
-        ImStatusCode::InvalidInState,
+        ImStatusErrorCode::InvalidInState.into(),
     );
     expect_setting(&runner, &dm, FanModeEnum::Medium, Some(50), Some(5));
 }
@@ -420,14 +422,14 @@ fn test_rock_and_wind_setting_writes() {
         &dm,
         AttributeId::RockSetting,
         &RockBitmap::ROCK_ROUND,
-        ImStatusCode::ConstraintError,
+        ImStatusErrorCode::ConstraintError.into(),
     );
     write(
         &runner,
         &dm,
         AttributeId::WindSetting,
         &WindBitmap::SLEEP_WIND,
-        ImStatusCode::ConstraintError,
+        ImStatusErrorCode::ConstraintError.into(),
     );
 
     write(

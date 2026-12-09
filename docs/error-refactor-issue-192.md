@@ -1694,6 +1694,13 @@ commit moves it to `ImStatusErrorCode`. The last commit removes the consts.
      `ImStatusErrorCode`.
 6. **The tests.** The integration tests of `rs-matter` (58 uses in 13 files)
    and the `codegen` tests.
+
+   **Done.** 57 uses in 12 files of `rs-matter/tests/data_model`. The
+   `codegen` tests had none left after commit 1. Each `ImStatusCode::X`
+   became `ImStatusErrorCode::X.into()`, as every one of them is passed where
+   an `ImStatusCode` is expected: an argument of a test helper or a
+   constructor, or a `status` field. After this commit, nothing outside
+   `im-core/src/lib.rs` uses the temporary consts.
 7. **Remove the temporary consts.** If anything still uses them, it fails to
    compile here.
 
