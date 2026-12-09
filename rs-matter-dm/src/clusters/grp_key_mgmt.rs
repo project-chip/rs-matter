@@ -100,18 +100,18 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                                 .end()?;
                         }
                     }
-                    builder.end()
+                    Ok(builder.end()?)
                 }
                 ArrayAttributeRead::ReadOne(index, builder) => {
                     let mut index = index as usize;
 
                     for fabric in fabrics {
                         if let Some(entry) = fabric.groups().key_map_iter().nth(index) {
-                            return builder
+                            return Ok(builder
                                 .group_id(entry.group_id)?
                                 .group_key_set_id(entry.group_key_set_id)?
                                 .fabric_index(Some(fabric.fab_idx().get()))?
-                                .end();
+                                .end()?);
                         }
 
                         index -= fabric.groups().key_map_iter().count();
@@ -119,7 +119,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
                     Err(ErrorCode::ConstraintError.into())
                 }
-                ArrayAttributeRead::ReadNone(builder) => builder.end(),
+                ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
             }
         })
     }
@@ -161,7 +161,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                             .fabric_index(Some(fab_idx.get()))?
                             .end()?;
                     }
-                    builder.end()
+                    Ok(builder.end()?)
                 }
                 ArrayAttributeRead::ReadOne(index, builder) => {
                     let Some((fab_idx, entry)) = entries.nth(index as usize) else {
@@ -171,13 +171,13 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                     for &ep in entry.endpoints.iter() {
                         endpoints_builder = endpoints_builder.push(&ep)?;
                     }
-                    endpoints_builder
+                    Ok(endpoints_builder
                         .end()?
                         .group_name(Some(entry.group_name.as_str()))?
                         .fabric_index(Some(fab_idx.get()))?
-                        .end()
+                        .end()?)
                 }
-                ArrayAttributeRead::ReadNone(builder) => builder.end(),
+                ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
             }
         })
     }
@@ -193,9 +193,9 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         >,
     ) -> Result<P, Error> {
         match builder {
-            ArrayAttributeRead::ReadAll(builder) => builder.end(),
+            ArrayAttributeRead::ReadAll(builder) => Ok(builder.end()?),
             ArrayAttributeRead::ReadOne(_, _) => Err(ErrorCode::ConstraintError.into()),
-            ArrayAttributeRead::ReadNone(builder) => builder.end(),
+            ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
     }
 
@@ -505,7 +505,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         // One response for both the IPK and the other key sets, to keep the code small
         let [start_time_0, start_time_1, start_time_2] = epoch_start_times.map(Nullable::new);
 
-        response
+        Ok(response
             .group_key_set()?
             .group_key_set_id(group_key_set_id)?
             .group_key_security_policy(group_key_security_policy)?
@@ -522,7 +522,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
             // `compute_group_multicast_addr` does.
             .group_key_multicast_policy(GroupKeyMulticastPolicyEnum::PerGroupID)?
             .end()?
-            .end()
+            .end()?)
     }
 
     fn handle_key_set_remove(
@@ -580,7 +580,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                 ids = ids.push(&entry.group_key_set_id)?;
             }
 
-            ids.end()?.end()
+            Ok(ids.end()?.end()?)
         })
     }
 }

@@ -124,7 +124,7 @@ impl ClusterHandler for FixedLabelHandler<'_> {
                         .value(entry.value)?
                         .end()?;
                 }
-                array.end()
+                Ok(array.end()?)
             }
             ArrayAttributeRead::ReadOne(index, item) => {
                 let Some(entry) = self.entries.get(index as usize) else {
@@ -133,9 +133,9 @@ impl ClusterHandler for FixedLabelHandler<'_> {
                     // out-of-range behaviour.
                     return Err(ErrorCode::ConstraintError.into());
                 };
-                item.label(entry.label)?.value(entry.value)?.end()
+                Ok(item.label(entry.label)?.value(entry.value)?.end()?)
             }
-            ArrayAttributeRead::ReadNone(array) => array.end(),
+            ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 }

@@ -294,15 +294,15 @@ impl ChimeClusterHandler for ChimeHandler {
         match builder {
             ArrayAttributeRead::ReadAll(b) => {
                 let item_b = b.push()?;
-                item_b.chime_id(0)?.name("Default")?.end()?.end()
+                Ok(item_b.chime_id(0)?.name("Default")?.end()?.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 if idx != 0 {
                     return Err(ErrorCode::ConstraintError.into());
                 }
-                b.chime_id(0)?.name("Default")?.end()
+                Ok(b.chime_id(0)?.name("Default")?.end()?)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 

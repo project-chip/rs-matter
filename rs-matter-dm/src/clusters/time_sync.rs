@@ -1223,7 +1223,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                 if last_tz != Some(tz_offset) {
                     if last_tz.is_some() {
                         let emitted = TimeZoneStatus::emit_for(&ctx, ROOT_ENDPOINT_ID, |event| {
-                            event.offset(tz_offset)?.name(tz_name.as_deref())?.end()
+                            Ok(event.offset(tz_offset)?.name(tz_name.as_deref())?.end()?)
                         });
 
                         if let Err(e) = emitted {
@@ -1240,7 +1240,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                 if last_dst_active != Some(dst_active) {
                     if last_dst_active.is_some() || dst_active {
                         let emitted = DSTStatus::emit_for(&ctx, ROOT_ENDPOINT_ID, |event| {
-                            event.dst_offset_active(dst_active)?.end()
+                            Ok(event.dst_offset_active(dst_active)?.end()?)
                         });
 
                         if let Err(e) = emitted {
@@ -1259,8 +1259,9 @@ impl ClusterHandler for TimeSyncHandler<'_> {
 
                 if last_dst_usable != Some(dst_usable) {
                     if !dst_usable && last_dst_usable == Some(true) {
-                        let emitted =
-                            DSTTableEmpty::emit_for(&ctx, ROOT_ENDPOINT_ID, |event| event.end());
+                        let emitted = DSTTableEmpty::emit_for(&ctx, ROOT_ENDPOINT_ID, |event| {
+                            Ok(event.end()?)
+                        });
 
                         if let Err(e) = emitted {
                             warn!("Failed to emit DSTTableEmpty: {:?}", e);
@@ -1329,12 +1330,12 @@ impl ClusterHandler for TimeSyncHandler<'_> {
             .matter
             .with_state(|state| state.rtc.trusted_time_source())
         {
-            Some(tts) => builder
+            Some(tts) => Ok(builder
                 .non_null()?
                 .fabric_index(tts.fab_idx.get())?
                 .node_id(tts.node_id)?
                 .endpoint(tts.endpoint)?
-                .end(),
+                .end()?),
             None => builder.null().map_err(Into::into),
         }
     }
@@ -1388,7 +1389,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                         array_opt = Some(next);
                         Ok(())
                     })?;
-                unwrap!(array_opt.take()).end()
+                Ok(unwrap!(array_opt.take()).end()?)
             }
             ArrayAttributeRead::ReadOne(index, item_builder) => {
                 let mut item_opt = Some(item_builder);
@@ -1411,7 +1412,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                     })?;
                 returned.ok_or_else(|| ErrorCode::ConstraintError.into())
             }
-            ArrayAttributeRead::ReadNone(array) => array.end(),
+            ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 
@@ -1436,7 +1437,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                         array_opt = Some(next);
                         Ok(())
                     })?;
-                unwrap!(array_opt.take()).end()
+                Ok(unwrap!(array_opt.take()).end()?)
             }
             ArrayAttributeRead::ReadOne(index, item_builder) => {
                 let mut item_opt = Some(item_builder);
@@ -1459,7 +1460,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                     })?;
                 returned.ok_or_else(|| ErrorCode::ConstraintError.into())
             }
-            ArrayAttributeRead::ReadNone(array) => array.end(),
+            ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 
@@ -1634,7 +1635,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         ctx.notify_own_attr_changed(AttributeId::TimeZone as _);
         ctx.notify_own_attr_changed(AttributeId::DSTOffset as _);
 
-        response.dst_offset_required(dst_offset_required)?.end()
+        Ok(response.dst_offset_required(dst_offset_required)?.end()?)
     }
 
     fn handle_set_dst_offset(

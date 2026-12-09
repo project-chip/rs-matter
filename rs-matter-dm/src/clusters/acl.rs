@@ -84,7 +84,7 @@ impl<'a> AclHandler<'a> {
                     )?;
                 }
 
-                builder.end()
+                Ok(builder.end()?)
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let Some((fab_idx, entry)) = acls.nth(index as usize) else {
@@ -93,7 +93,7 @@ impl<'a> AclHandler<'a> {
 
                 acl_entry_read_into(entry, attr.fab_idx, Some(fab_idx.get()), builder)
             }
-            ArrayAttributeRead::ReadNone(builder) => builder.end(),
+            ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
     }
 
@@ -159,7 +159,7 @@ impl<'a> AclHandler<'a> {
 
         let same_fab_idx = accessing_fab_idx == fab_idx.get();
 
-        builder
+        Ok(builder
             .privilege(same_fab_idx.then_some(AccessControlEntryPrivilegeEnum::Operate))?
             .auth_mode(same_fab_idx.then_some(AccessControlEntryAuthModeEnum::Group))?
             .subjects()?
@@ -192,7 +192,7 @@ impl<'a> AclHandler<'a> {
             })?
             .auxiliary_type(same_fab_idx.then_some(AccessControlAuxiliaryTypeEnum::Groupcast))?
             .fabric_index(Some(fab_idx.get()))?
-            .end()
+            .end()?)
     }
 }
 
@@ -271,7 +271,7 @@ impl ClusterHandler for AclHandler<'_> {
                             )?;
                         }
 
-                        builder.end()
+                        Ok(builder.end()?)
                     }
                     ArrayAttributeRead::ReadOne(index, builder) => {
                         let Some((fabric, group_id, endpoints)) = entries.nth(index as usize)
@@ -287,7 +287,7 @@ impl ClusterHandler for AclHandler<'_> {
                             builder,
                         )
                     }
-                    ArrayAttributeRead::ReadNone(builder) => builder.end(),
+                    ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
                 }
             })
         }
@@ -297,9 +297,9 @@ impl ClusterHandler for AclHandler<'_> {
             let _ = ctx;
 
             match builder {
-                ArrayAttributeRead::ReadAll(builder) => builder.end(),
+                ArrayAttributeRead::ReadAll(builder) => Ok(builder.end()?),
                 ArrayAttributeRead::ReadOne(_, _) => Err(ErrorCode::ConstraintError.into()),
-                ArrayAttributeRead::ReadNone(builder) => builder.end(),
+                ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
             }
         }
     }
@@ -494,10 +494,10 @@ pub fn notify_auxiliary_access_updated(
     );
 
     AuxiliaryAccessUpdated::emit_for(ctx, ROOT_ENDPOINT_ID, |event| {
-        event
+        Ok(event
             .admin_node_id(Nullable::new(admin_node_id))?
             .fabric_index(Some(fab_idx.get()))?
-            .end()
+            .end()?)
     })
     .map(|_event_number| ())
 }
@@ -528,7 +528,7 @@ where
         // fabric-sensitive fields are included in the event payload.
         let parent = acl_entry_read_into(entry, fab_idx, Some(fab_idx), inner)?;
 
-        parent.fabric_index(Some(fab_idx))?.end()
+        Ok(parent.fabric_index(Some(fab_idx))?.end()?)
     })?;
 
     Ok(())
@@ -640,7 +640,7 @@ fn acl_entry_read_into<P: TLVBuilderParent>(
 ) -> Result<P, Error> {
     let same_fab_idx = Some(accessing_fab_idx) == fab_idx;
 
-    builder
+    Ok(builder
         .privilege(same_fab_idx.then(|| privilege_to_acl(entry.privilege())))?
         .auth_mode(same_fab_idx.then(|| auth_mode_to_acl(entry.auth_mode())))?
         .subjects()?
@@ -670,7 +670,7 @@ fn acl_entry_read_into<P: TLVBuilderParent>(
         })?
         .auxiliary_type(entry.auxiliary_type().map(auxiliary_type_to_acl))?
         .fabric_index(fab_idx)?
-        .end()
+        .end()?)
 }
 
 /// Convert a privilege of the Access Control cluster to a [`Privilege`]

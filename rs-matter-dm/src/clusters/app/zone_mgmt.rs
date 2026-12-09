@@ -617,7 +617,7 @@ where
 
             for (zone, reason) in changes.stopped {
                 let emitted = ZoneStopped::emit_for(&ctx, self.endpoint_id, |event| {
-                    event.zone(zone)?.reason(reason)?.end()
+                    Ok(event.zone(zone)?.reason(reason)?.end()?)
                 });
                 if let Err(e) = emitted {
                     warn!("Failed to emit ZoneStopped: {:?}", e);
@@ -625,7 +625,7 @@ where
             }
             for (zone, reason) in changes.triggered {
                 let emitted = ZoneTriggered::emit_for(&ctx, self.endpoint_id, |event| {
-                    event.zone(zone)?.reason(reason)?.end()
+                    Ok(event.zone(zone)?.reason(reason)?.end()?)
                 });
                 if let Err(e) = emitted {
                     warn!("Failed to emit ZoneTriggered: {:?}", e);
@@ -681,10 +681,10 @@ where
         _ctx: impl ReadContext,
         builder: TwoDCartesianVertexStructBuilder<P>,
     ) -> Result<P, Error> {
-        builder
+        Ok(builder
             .x(self.config.two_d_cartesian_max.0)?
             .y(self.config.two_d_cartesian_max.1)?
-            .end()
+            .end()?)
     }
 
     async fn zones<P: TLVBuilderParent>(
@@ -701,7 +701,7 @@ where
                 for z in snapshot.iter() {
                     b = write_zone_info(b.push()?, z)?;
                 }
-                b.end()
+                Ok(b.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(z) = snapshot.get(idx as usize) else {
@@ -709,7 +709,7 @@ where
                 };
                 write_zone_info(b, z)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -727,7 +727,7 @@ where
                 for t in snapshot.iter() {
                     b = write_trigger(b.push()?, t)?;
                 }
-                b.end()
+                Ok(b.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(t) = snapshot.get(idx as usize) else {
@@ -735,7 +735,7 @@ where
                 };
                 write_trigger(b, t)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -786,7 +786,7 @@ where
         }
         ctx.notify_own_attr_changed(AttributeId::Zones as _);
 
-        response.zone_id(id)?.end()
+        Ok(response.zone_id(id)?.end()?)
     }
 
     async fn handle_update_two_d_cartesian_zone(
@@ -1051,7 +1051,7 @@ fn write_zone_info<P: TLVBuilderParent, const NV: usize>(
         .zone_source(z.zone_source)?;
     // The 2-D Cartesian zone payload is an OptionalBuilder; for
     // ZoneTypeEnum::TwoDCARTZone we always emit it.
-    b.two_d_cartesian_zone()?
+    Ok(b.two_d_cartesian_zone()?
         .with_some_if(z.zone_type == ZoneTypeEnum::TwoDCARTZone, |zone_b| {
             let zone_b = zone_b.name(z.name.as_str())?.r#use(z.zone_use)?;
             let mut va = zone_b.vertices()?;
@@ -1061,21 +1061,21 @@ fn write_zone_info<P: TLVBuilderParent, const NV: usize>(
             let zone_b = va.end()?;
             zone_b.color(z.color.as_ref().map(|c| c.as_str()))?.end()
         })?
-        .end()
+        .end()?)
 }
 
 fn write_trigger<P: TLVBuilderParent>(
     builder: ZoneTriggerControlStructBuilder<P>,
     t: &Trigger,
 ) -> Result<P, Error> {
-    builder
+    Ok(builder
         .zone_id(t.zone_id)?
         .initial_duration(t.initial_duration)?
         .augmentation_duration(t.augmentation_duration)?
         .max_duration(t.max_duration)?
         .blind_duration(t.blind_duration)?
         .sensitivity(t.sensitivity)?
-        .end()
+        .end()?)
 }
 
 #[cfg(test)]

@@ -271,14 +271,14 @@ impl ClusterHandler for BasicInfoHandler<'_> {
     ) -> Result<P, Error> {
         let cm = self.config().capability_minima;
 
-        builder
+        Ok(builder
             .case_sessions_per_fabric(cm.case_sessions_per_fabric)?
             .subscriptions_per_fabric(cm.subscriptions_per_fabric)?
             .simultaneous_invocations_supported(Some(cm.simultaneous_invocations_supported))?
             .simultaneous_writes_supported(Some(cm.simultaneous_writes_supported))?
             .read_paths_supported(Some(cm.read_paths_supported))?
             .subscribe_paths_supported(Some(cm.subscribe_paths_supported))?
-            .end()
+            .end()?)
     }
 
     fn specification_version(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
@@ -330,14 +330,14 @@ impl ClusterHandler for BasicInfoHandler<'_> {
                 },
             };
 
-            builder
+            Ok(builder
                 .non_null()?
                 .location_name(location_name)?
                 .floor_number(Nullable::new(floor_number))?
                 .area_type(Nullable::new(
                     area_type.map(area_type_from_value).transpose()?,
                 ))?
-                .end()
+                .end()?)
         })
     }
 
@@ -484,12 +484,12 @@ impl ClusterHandler for BasicInfoHandler<'_> {
     ) -> Result<P, Error> {
         let appearance = self.config().product_appearance;
 
-        builder
+        Ok(builder
             .finish(product_finish_to_cluster(appearance.finish))?
             .primary_color(Nullable::new(
                 appearance.color.map(product_color_to_cluster),
             ))?
-            .end()
+            .end()?)
     }
 }
 

@@ -159,13 +159,14 @@ impl Provider {
                     for proto in protocols {
                         protos = protos.push(proto)?;
                     }
-                    protos
+                    // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                    Ok(protos
                         .end()?
                         .hardware_version(Some(dev.hw_ver))?
                         .location(location)?
                         .requestor_can_consent(Some(requestor_can_consent))?
                         .metadata_for_provider(None)?
-                        .end()
+                        .end()?)
                 })
                 .await?;
 
@@ -212,9 +213,10 @@ impl Provider {
             let handle = exchange
                 .ota_software_update_provider()
                 .apply_update_request(self.endpoint, |b| {
-                    b.update_token(Octets(update_token))?
+                    // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                    Ok(b.update_token(Octets(update_token))?
                         .new_version(new_version)?
-                        .end()
+                        .end()?)
                 })
                 .await?;
 
@@ -256,9 +258,10 @@ impl Provider {
             exchange
                 .ota_software_update_provider()
                 .notify_update_applied(self.endpoint, |b| {
-                    b.update_token(Octets(update_token))?
+                    // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                    Ok(b.update_token(Octets(update_token))?
                         .software_version(software_version)?
-                        .end()
+                        .end()?)
                 })
                 .await
         }
@@ -527,7 +530,7 @@ impl Providers {
                 .iter()
                 .filter(|p| fab_filter.is_none_or(|f| p.fab_idx == f));
 
-            match builder {
+            Ok(match builder {
                 ArrayAttributeRead::ReadAll(mut array) => {
                     for p in iter {
                         array = array
@@ -537,7 +540,7 @@ impl Providers {
                             .fabric_index(Some(p.fab_idx.get()))?
                             .end()?;
                     }
-                    array.end()
+                    array.end()?
                 }
                 ArrayAttributeRead::ReadOne(index, item) => {
                     let Some(p) = iter.nth(index as usize) else {
@@ -546,10 +549,10 @@ impl Providers {
                     item.provider_node_id(p.node_id)?
                         .endpoint(p.endpoint)?
                         .fabric_index(Some(p.fab_idx.get()))?
-                        .end()
+                        .end()?
                 }
-                ArrayAttributeRead::ReadNone(array) => array.end(),
-            }
+                ArrayAttributeRead::ReadNone(array) => array.end()?,
+            })
         })
     }
 }
@@ -662,12 +665,12 @@ impl OtaState {
             });
 
             let emitted = StateTransition::emit_for(ctx, self.endpoint_id, |event| {
-                event
+                Ok(event
                     .previous_state(previous)?
                     .new_state(state)?
                     .reason(reason)?
                     .target_software_version(Nullable::new(target))?
-                    .end()
+                    .end()?)
             });
 
             if let Err(e) = emitted {
@@ -693,12 +696,12 @@ impl OtaState {
         });
 
         let emitted = DownloadError::emit_for(ctx, self.endpoint_id, |event| {
-            event
+            Ok(event
                 .software_version(version.unwrap_or(0))?
                 .bytes_downloaded(bytes_downloaded)?
                 .progress_percent(Nullable::new(progress))?
                 .platform_code(Nullable::new(platform_code))?
-                .end()
+                .end()?)
         });
 
         if let Err(e) = emitted {
@@ -861,10 +864,10 @@ impl<'a> OtaRequestorHandler<'a> {
         // Not on a first boot: there is no version it was updated from.
         if last.is_some() {
             let emitted = VersionApplied::emit_for(ctx, self.state.endpoint_id, |event| {
-                event
+                Ok(event
                     .software_version(dev.sw_ver)?
                     .product_id(dev.pid)?
-                    .end()
+                    .end()?)
             });
 
             if let Err(e) = emitted {

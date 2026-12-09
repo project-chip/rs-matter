@@ -531,7 +531,11 @@ async fn controller_flow<C: Crypto>(
                 exchange
                     .general_commissioning()
                     .arm_fail_safe(ROOT_ENDPOINT_ID, |req| {
-                        req.expiry_length_seconds(REARM_SECS)?.breadcrumb(0)?.end()
+                        // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                        Ok(req
+                            .expiry_length_seconds(REARM_SECS)?
+                            .breadcrumb(0)?
+                            .end()?)
                     }),
                 IM_TIMEOUT_SECS,
                 "ArmFailSafe over CASE",

@@ -642,9 +642,11 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         let handle = exchange
             .general_commissioning()
             .arm_fail_safe(ROOT_ENDPOINT_ID, |req| {
-                req.expiry_length_seconds(expiry_seconds)?
+                // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                Ok(req
+                    .expiry_length_seconds(expiry_seconds)?
                     .breadcrumb(0)?
-                    .end()
+                    .end()?)
             })
             .await?;
 
@@ -687,9 +689,11 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         let handle = exchange
             .operational_credentials()
             .csr_request(ROOT_ENDPOINT_ID, |req| {
-                req.csr_nonce(OctetStr::new(csr_nonce))?
+                // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                Ok(req
+                    .csr_nonce(OctetStr::new(csr_nonce))?
                     .is_for_update_noc(None)?
-                    .end()
+                    .end()?)
             })
             .await?;
 
@@ -732,7 +736,8 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         exchange
             .operational_credentials()
             .add_trusted_root_certificate(ROOT_ENDPOINT_ID, |req| {
-                req.root_ca_certificate(OctetStr::new(rcac_tlv))?.end()
+                // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                Ok(req.root_ca_certificate(OctetStr::new(rcac_tlv))?.end()?)
             })
             .await
     }
@@ -760,7 +765,9 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         let handle = exchange
             .operational_credentials()
             .add_noc(ROOT_ENDPOINT_ID, |req| {
-                req.noc_value(OctetStr::new(noc))?
+                // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                Ok(req
+                    .noc_value(OctetStr::new(noc))?
                     .icac_value(if icac.is_empty() {
                         None
                     } else {
@@ -769,7 +776,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
                     .ipk_value(OctetStr::new(ipk))?
                     .case_admin_subject(admin_case_subject)?
                     .admin_vendor_id(admin_vendor_id)?
-                    .end()
+                    .end()?)
             })
             .await?;
 

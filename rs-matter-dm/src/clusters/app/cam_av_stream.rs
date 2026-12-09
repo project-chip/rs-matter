@@ -720,12 +720,12 @@ where
         _ctx: impl ReadContext,
         builder: VideoSensorParamsStructBuilder<P>,
     ) -> Result<P, Error> {
-        builder
+        Ok(builder
             .sensor_width(self.config.sensor.sensor_width)?
             .sensor_height(self.config.sensor.sensor_height)?
             .max_fps(self.config.sensor.max_fps)?
             .max_hdrfps(self.config.sensor.max_hdrfps)?
-            .end()
+            .end()?)
     }
 
     async fn min_viewport_resolution<P: TLVBuilderParent>(
@@ -733,10 +733,10 @@ where
         _ctx: impl ReadContext,
         builder: VideoResolutionStructBuilder<P>,
     ) -> Result<P, Error> {
-        builder
+        Ok(builder
             .width(self.config.min_viewport.0)?
             .height(self.config.min_viewport.1)?
-            .end()
+            .end()?)
     }
 
     async fn rate_distortion_trade_off_points<P: TLVBuilderParent>(
@@ -752,7 +752,7 @@ where
                 for p in self.config.rate_distortion_points {
                     b = write_rate_distortion(b.push()?, p)?;
                 }
-                b.end()
+                Ok(b.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(p) = self.config.rate_distortion_points.get(idx as usize) else {
@@ -760,7 +760,7 @@ where
                 };
                 write_rate_distortion(b, p)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -808,7 +808,7 @@ where
                 for s in snapshot.iter() {
                     b = write_video_stream(b.push()?, s)?;
                 }
-                b.end()
+                Ok(b.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(s) = snapshot.get(idx as usize) else {
@@ -816,7 +816,7 @@ where
                 };
                 write_video_stream(b, s)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -833,7 +833,7 @@ where
 
         // Idempotency.
         if let Some(existing) = self.find_matching_existing(&candidate) {
-            return response.video_stream_id(existing)?.end();
+            return Ok(response.video_stream_id(existing)?.end()?);
         }
 
         // Capacity. RESOURCE_EXHAUSTED per spec.
@@ -859,7 +859,7 @@ where
         }
         ctx.notify_own_attr_changed(AttributeId::AllocatedVideoStreams as _);
 
-        response.video_stream_id(candidate.video_stream_id)?.end()
+        Ok(response.video_stream_id(candidate.video_stream_id)?.end()?)
     }
 
     async fn handle_video_stream_modify(
@@ -983,7 +983,7 @@ where
                 for s in snapshot.iter() {
                     b = write_audio_stream(b.push()?, s)?;
                 }
-                b.end()
+                Ok(b.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(s) = snapshot.get(idx as usize) else {
@@ -991,7 +991,7 @@ where
                 };
                 write_audio_stream(b, s)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -1073,13 +1073,13 @@ fn write_video_stream<P: TLVBuilderParent>(
         .width(s.max_width)?
         .height(s.max_height)?
         .end()?;
-    b.min_bit_rate(s.min_bit_rate)?
+    Ok(b.min_bit_rate(s.min_bit_rate)?
         .max_bit_rate(s.max_bit_rate)?
         .key_frame_interval(s.key_frame_interval)?
         .watermark_enabled(s.watermark_enabled)?
         .osd_enabled(s.osd_enabled)?
         .reference_count(s.reference_count)?
-        .end()
+        .end()?)
 }
 
 fn write_rate_distortion<P: TLVBuilderParent>(
@@ -1092,7 +1092,7 @@ fn write_rate_distortion<P: TLVBuilderParent>(
         .width(p.min_resolution.0)?
         .height(p.min_resolution.1)?
         .end()?;
-    b.min_bit_rate(p.min_bit_rate)?.end()
+    Ok(b.min_bit_rate(p.min_bit_rate)?.end()?)
 }
 
 #[cfg(test)]

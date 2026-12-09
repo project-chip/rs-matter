@@ -785,7 +785,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
             builder: NullablesAndOptionalsStructBuilder<PP>,
             s: &NullablesAndOptionalsStructOwned,
         ) -> Result<PP, Error> {
-            builder
+            Ok(builder
                 .nullable_int(s.nullable_int.clone())?
                 .optional_int(s.optional_int)?
                 .nullable_optional_int(s.nullable_optional_int.clone())?
@@ -864,7 +864,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                         builder.end()
                     })
                 })?
-                .end()
+                .end()?)
         }
 
         Ok(match builder {
@@ -882,7 +882,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                     builder = read_one(builder.push()?, s)?;
                 }
 
-                builder.end()
+                Ok::<_, Error>(builder.end()?)
             })?,
             ArrayAttributeRead::ReadNone(builder) => builder.end()?,
         })
@@ -897,7 +897,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         _ctx: impl ReadContext,
         builder: SimpleStructBuilder<P>,
     ) -> Result<P, Error> {
-        self.with(|data| {
+        Ok(self.with(|data| {
             let s = &data.struct_attr;
 
             builder
@@ -911,7 +911,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                 .h(s.h)?
                 .i(s.i)?
                 .end()
-        })
+        })?)
     }
 
     fn range_restricted_int_8_u(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
@@ -969,7 +969,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         ) -> Result<P, Error> {
             let same_fab_idx = accessing_fab_idx == fabric_idx.get();
 
-            builder
+            Ok(builder
                 .fabric_sensitive_int_8_u(same_fab_idx.then_some(s.fabric_sensitive_int8u))?
                 .optional_fabric_sensitive_int_8_u(
                     same_fab_idx
@@ -1009,7 +1009,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                     builder.end()
                 })?
                 .fabric_index(Some(fabric_idx.get()))?
-                .end()
+                .end()?)
         }
 
         let attr = ctx.attr();
@@ -1031,9 +1031,9 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                         builder = read_into(attr.fab_idx, *s.0, s.1, builder.push()?)?;
                     }
 
-                    builder.end()
+                    Ok(builder.end()?)
                 }
-                ArrayAttributeRead::ReadNone(builder) => builder.end(),
+                ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
             }
         })
     }
@@ -1196,7 +1196,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, SimpleStructBuilder<P>>,
     ) -> Result<P, Error> {
-        self.with(|data| {
+        Ok(self.with(|data| {
             if let Some(s) = data.nullable_struct.as_opt_ref() {
                 let builder = builder.non_null()?;
 
@@ -1214,7 +1214,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
             } else {
                 Ok(builder.null()?)
             }
-        })
+        })?)
     }
 
     fn nullable_range_restricted_int_8_u(
@@ -1254,14 +1254,14 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         _ctx: impl ReadContext,
         builder: TestGlobalStructBuilder<P>,
     ) -> Result<P, Error> {
-        self.with(|data| {
+        Ok(self.with(|data| {
             let s = &data.global_struct;
             builder
                 .name(s.name.as_str())?
                 .my_bitmap(s.my_bitmap.clone())?
                 .my_enum(s.my_enum.clone())?
                 .end()
-        })
+        })?)
     }
 
     fn nullable_global_enum(
@@ -1276,7 +1276,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, TestGlobalStructBuilder<P>>,
     ) -> Result<P, Error> {
-        self.with(|data| {
+        Ok(self.with(|data| {
             if let Some(s) = data.nullable_global_struct.as_opt_ref() {
                 let builder = builder.non_null()?;
 
@@ -1288,7 +1288,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
             } else {
                 Ok(builder.null()?)
             }
-        })
+        })?)
     }
 
     fn set_boolean(&self, _ctx: impl WriteContext, value: bool) -> Result<(), Error> {
@@ -2380,7 +2380,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         _ctx: impl InvokeContext,
         response: TestSpecificResponseBuilder<P>,
     ) -> Result<P, Error> {
-        response.return_value(7)?.end()
+        Ok(response.return_value(7)?.end()?)
     }
 
     fn handle_test_add_arguments<P: TLVBuilderParent>(
@@ -2391,7 +2391,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
     ) -> Result<P, Error> {
         let result = request.arg_1()? as u16 + request.arg_2()? as u16;
         if result <= u8::MAX as u16 {
-            response.return_value(result as _)?.end()
+            Ok(response.return_value(result as _)?.end()?)
         } else {
             Err(ErrorCode::InvalidCommand.into())
         }
@@ -2403,7 +2403,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         request: TestSimpleArgumentRequestRequest<'_>,
         response: TestSimpleArgumentResponseBuilder<P>,
     ) -> Result<P, Error> {
-        response.return_value(request.arg_1()? as _)?.end()
+        Ok(response.return_value(request.arg_1()? as _)?.end()?)
     }
 
     fn handle_test_struct_array_argument_request<P: TLVBuilderParent>(
@@ -2432,7 +2432,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
             && s.g()? == 0f32
             && s.h()? == 0f64;
 
-        response.value(result)?.end()
+        Ok(response.value(result)?.end()?)
     }
 
     fn handle_test_nested_struct_argument_request<P: TLVBuilderParent>(
@@ -2456,7 +2456,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                 && s.h()? == 0f64
         };
 
-        response.value(result)?.end()
+        Ok(response.value(result)?.end()?)
     }
 
     fn handle_test_list_struct_argument_request<P: TLVBuilderParent>(
@@ -2493,7 +2493,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                 && s2.h()? == 0f64;
         }
 
-        response.value(result)?.end()
+        Ok(response.value(result)?.end()?)
     }
 
     fn handle_test_list_int_8_u_argument_request<P: TLVBuilderParent>(
@@ -2514,7 +2514,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
             result
         };
 
-        response.value(result)?.end()
+        Ok(response.value(result)?.end()?)
     }
 
     fn handle_test_nested_struct_list_argument_request<P: TLVBuilderParent>(
@@ -2566,7 +2566,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                 }
             };
 
-        response.value(result)?.end()
+        Ok(response.value(result)?.end()?)
     }
 
     fn handle_test_list_nested_struct_list_argument_request<P: TLVBuilderParent>(
@@ -2664,7 +2664,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                 }
         };
 
-        response.value(result)?.end()
+        Ok(response.value(result)?.end()?)
     }
 
     fn handle_test_list_int_8_u_reverse_request<P: TLVBuilderParent>(
@@ -2687,7 +2687,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
             lo = lo.push(i)?;
         }
 
-        lo.end()?.end()
+        Ok(lo.end()?.end()?)
     }
 
     fn handle_test_enums_request<P: TLVBuilderParent>(
@@ -2696,10 +2696,10 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         request: TestEnumsRequestRequest<'_>,
         response: TestEnumsResponseBuilder<P>,
     ) -> Result<P, Error> {
-        response
+        Ok(response
             .arg_1(request.arg_1()?)?
             .arg_2(request.arg_2()?)?
-            .end()
+            .end()?)
     }
 
     fn handle_test_nullable_optional_request<P: TLVBuilderParent>(
@@ -2708,12 +2708,12 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         request: TestNullableOptionalRequestRequest<'_>,
         response: TestNullableOptionalResponseBuilder<P>,
     ) -> Result<P, Error> {
-        response
+        Ok(response
             .was_present(request.arg_1()?.is_some())?
             .was_null(request.arg_1()?.as_ref().map(Nullable::is_none))?
             .value(request.arg_1()?.and_then(|value| value.into_option()))?
             .original_value(request.arg_1()?)?
-            .end()
+            .end()?)
     }
 
     fn handle_test_complex_nullable_optional_request<P: TLVBuilderParent>(
@@ -2722,7 +2722,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         request: TestComplexNullableOptionalRequestRequest<'_>,
         response: TestComplexNullableOptionalResponseBuilder<P>,
     ) -> Result<P, Error> {
-        response
+        Ok(response
             .nullable_int_was_null(request.nullable_int()?.is_none())?
             .nullable_int_value(request.nullable_int()?.into_option())?
             .optional_int_was_present(request.optional_int()?.is_some())?
@@ -2846,7 +2846,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                     o.end()
                 },
             )?
-            .end()
+            .end()?)
     }
 
     fn handle_simple_struct_echo_request<P: TLVBuilderParent>(
@@ -2857,7 +2857,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
     ) -> Result<P, Error> {
         let s = request.arg_1()?;
 
-        response
+        Ok(response
             .arg_1()?
             .a(s.a()?)?
             .b(s.b()?)?
@@ -2869,7 +2869,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
             .h(s.h()?)?
             .i(s.i()?)?
             .end()?
-            .end()
+            .end()?)
     }
 
     fn handle_timed_invoke_request(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
@@ -2895,7 +2895,8 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         response: TestEmitTestEventResponseBuilder<P>,
     ) -> Result<P, Error> {
         let event_no = TestEvent::emit(&ctx, |tw| {
-            tw.arg_1(request.arg_1()?)?
+            Ok(tw
+                .arg_1(request.arg_1()?)?
                 .arg_2(request.arg_2()?)?
                 .arg_3(request.arg_3()?)?
                 // NOTE: Why are the remaining TestEvent fields not marked as optional in the IDL?
@@ -2914,10 +2915,10 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                 .end()?
                 .arg_6()?
                 .end()?
-                .end()
+                .end()?)
         })?;
 
-        response.value(event_no)?.end()
+        Ok(response.value(event_no)?.end()?)
     }
 
     fn handle_test_emit_test_fabric_scoped_event_request<P: TLVBuilderParent>(
@@ -2926,10 +2927,11 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         request: TestEmitTestFabricScopedEventRequestRequest<'_>,
         response: TestEmitTestFabricScopedEventResponseBuilder<P>,
     ) -> Result<P, Error> {
-        let event_no =
-            TestFabricScopedEvent::emit(&ctx, |tw| tw.fabric_index(Some(request.arg_1()?))?.end())?;
+        let event_no = TestFabricScopedEvent::emit(&ctx, |tw| {
+            Ok(tw.fabric_index(Some(request.arg_1()?))?.end()?)
+        })?;
 
-        response.value(event_no)?.end()
+        Ok(response.value(event_no)?.end()?)
     }
 
     fn handle_test_unknown_command(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
@@ -3007,9 +3009,9 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         // the response then surfaces the event's number for the caller to
         // read back via `readEvent`. `TestUnitTestingClusterMei` step 7/8
         // depend on the event being emitted with a non-zero (real) number.
-        let event_no = TestDifferentVendorMeiEvent::emit(&ctx, |tw| tw.arg_1(arg)?.end())?;
+        let event_no = TestDifferentVendorMeiEvent::emit(&ctx, |tw| Ok(tw.arg_1(arg)?.end()?))?;
 
-        response.arg_1(arg)?.event_number(event_no)?.end()
+        Ok(response.arg_1(arg)?.event_number(event_no)?.end()?)
     }
 
     fn handle_string_echo_request<P: TLVBuilderParent>(
@@ -3018,7 +3020,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         request: StringEchoRequestRequest<'_>,
         response: StringEchoResponseBuilder<P>,
     ) -> Result<P, Error> {
-        response.payload(request.payload()?)?.end()
+        Ok(response.payload(request.payload()?)?.end()?)
     }
 
     fn handle_global_echo_request<P: TLVBuilderParent>(
@@ -3028,14 +3030,14 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         response: GlobalEchoResponseBuilder<P>,
     ) -> Result<P, Error> {
         let s = request.field_1()?;
-        response
+        Ok(response
             .field_1()?
             .name(s.name()?)?
             .my_bitmap(s.my_bitmap()?)?
             .my_enum(s.my_enum()?)?
             .end()?
             .field_2(request.field_2()?)?
-            .end()
+            .end()?)
     }
 
     fn handle_test_check_command_flags(&self, _ctx: impl InvokeContext) -> Result<(), Error> {

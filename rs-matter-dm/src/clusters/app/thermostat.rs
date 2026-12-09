@@ -1153,17 +1153,17 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
             let emitted = match *event {
                 ThermostatEvent::SystemMode { previous, current } => {
                     SystemModeChange::emit_for(emitter, self.endpoint_id, |event| {
-                        event
+                        Ok(event
                             .previous_system_mode(previous)?
                             .current_system_mode(current)?
-                            .end()
+                            .end()?)
                     })
                 }
                 ThermostatEvent::LocalTemperature { current } => {
                     LocalTemperatureChange::emit_for(emitter, self.endpoint_id, |event| {
-                        event
+                        Ok(event
                             .current_local_temperature(Nullable::new(current))?
-                            .end()
+                            .end()?)
                     })
                 }
                 ThermostatEvent::Setpoint {
@@ -1171,28 +1171,28 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
                     previous,
                     current,
                 } => SetpointChange::emit_for(emitter, self.endpoint_id, |event| {
-                    event
+                    Ok(event
                         .system_mode(system_mode)?
                         // `[OCC]`, which this handler does not implement.
                         .occupancy(None)?
                         .previous_setpoint(previous)?
                         .current_setpoint(current)?
-                        .end()
+                        .end()?)
                 }),
                 ThermostatEvent::RunningState { previous, current } => {
                     RunningStateChange::emit_for(emitter, self.endpoint_id, |event| {
-                        event
+                        Ok(event
                             .previous_running_state(previous)?
                             .current_running_state(current)?
-                            .end()
+                            .end()?)
                     })
                 }
                 ThermostatEvent::RunningMode { previous, current } => {
                     RunningModeChange::emit_for(emitter, self.endpoint_id, |event| {
-                        event
+                        Ok(event
                             .previous_running_mode(previous)?
                             .current_running_mode(current)?
-                            .end()
+                            .end()?)
                     })
                 }
             };

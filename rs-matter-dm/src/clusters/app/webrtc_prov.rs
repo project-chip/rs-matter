@@ -804,12 +804,14 @@ impl<
                 exchange
                     .web_rtc_transport_requestor()
                     .offer(endpoint, |req| {
-                        req.web_rtc_session_id(session_id)?
+                        // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                        Ok(req
+                            .web_rtc_session_id(session_id)?
                             .sdp(sdp)?
                             .ice_servers()?
                             .none()
                             .ice_transport_policy(None)?
-                            .end()
+                            .end()?)
                     })
                     .await?;
             }
@@ -818,7 +820,8 @@ impl<
                 exchange
                     .web_rtc_transport_requestor()
                     .answer(endpoint, |req| {
-                        req.web_rtc_session_id(session_id)?.sdp(sdp)?.end()
+                        // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                        Ok(req.web_rtc_session_id(session_id)?.sdp(sdp)?.end()?)
                     })
                     .await?;
             }
@@ -856,7 +859,8 @@ impl<
                                 .sdpm_line_index(Nullable::none())?
                                 .end()?;
                         }
-                        arr.end()?.end()
+                        // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                        Ok(arr.end()?.end()?)
                     })
                     .await?;
             }
@@ -866,7 +870,8 @@ impl<
                 exchange
                     .web_rtc_transport_requestor()
                     .end(endpoint, |req| {
-                        req.web_rtc_session_id(session_id)?.reason(reason)?.end()
+                        // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+                        Ok(req.web_rtc_session_id(session_id)?.reason(reason)?.end()?)
                     })
                     .await?;
             }
@@ -970,7 +975,7 @@ impl<
                 for s in &snapshot {
                     arr = encode_session_struct(arr.push()?, s)?;
                 }
-                arr.end()
+                Ok(arr.end()?)
             }
             ArrayAttributeRead::ReadOne(index, b) => {
                 let s = snapshot
@@ -978,7 +983,7 @@ impl<
                     .ok_or(Error::from(ErrorCode::ConstraintError))?;
                 encode_session_struct(b, s)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -1026,12 +1031,12 @@ impl<
         })?;
         ctx.notify_own_attr_changed(AttributeId::CurrentSessions as _);
 
-        response
+        Ok(response
             .web_rtc_session_id(session_id)?
             .deferred_offer(outcome.deferred)?
             .video_stream_id(wrap_opt_u16_nullable(outcome.video_stream_id))?
             .audio_stream_id(wrap_opt_u16_nullable(outcome.audio_stream_id))?
-            .end()
+            .end()?)
     }
 
     async fn handle_provide_offer<P: TLVBuilderParent>(
@@ -1088,11 +1093,11 @@ impl<
         })?;
         ctx.notify_own_attr_changed(AttributeId::CurrentSessions as _);
 
-        response
+        Ok(response
             .web_rtc_session_id(session_id)?
             .video_stream_id(wrap_opt_u16_nullable(outcome.video_stream_id))?
             .audio_stream_id(wrap_opt_u16_nullable(outcome.audio_stream_id))?
-            .end()
+            .end()?)
     }
 
     async fn handle_provide_answer(
@@ -1205,7 +1210,7 @@ fn encode_session_struct<P: TLVBuilderParent>(
         Some(x) => Nullable::some(x),
         None => Nullable::none(),
     };
-    b.id(s.id)?
+    Ok(b.id(s.id)?
         .peer_node_id(s.peer_node_id)?
         .peer_endpoint_id(s.peer_endpoint_id)?
         .stream_usage(s.stream_usage)?
@@ -1217,5 +1222,5 @@ fn encode_session_struct<P: TLVBuilderParent>(
         .audio_streams()?
         .none()
         .fabric_index(Some(s.fab_idx))?
-        .end()
+        .end()?)
 }

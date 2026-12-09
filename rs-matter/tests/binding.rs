@@ -492,7 +492,8 @@ async fn provision_group_keys<C: Crypto>(
     exchange
         .group_key_management()
         .key_set_write(0, |b| {
-            b.group_key_set()?
+            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+            Ok(b.group_key_set()?
                 .group_key_set_id(GROUP_KEY_SET_ID)?
                 .group_key_security_policy(GroupKeySecurityPolicyEnum::TrustFirst)?
                 .epoch_key_0(Nullable::some(OctetStr::new(&GROUP_EPOCH_KEY)))?
@@ -505,7 +506,7 @@ async fn provision_group_keys<C: Crypto>(
                     rs_matter::dm::clusters::decl::group_key_management::GroupKeyMulticastPolicyEnum::PerGroupID,
                 )?
                 .end()?
-                .end()
+                .end()?)
         })
         .await?;
 
@@ -553,7 +554,8 @@ async fn add_light_to_group<C: Crypto>(
     let handle = exchange
         .groups()
         .add_group(LIGHT_ENDPOINT, |b| {
-            b.group_id(GROUP_ID)?.group_name("")?.end()
+            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
+            Ok(b.group_id(GROUP_ID)?.group_name("")?.end()?)
         })
         .await?;
 

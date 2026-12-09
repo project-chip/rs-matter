@@ -845,7 +845,7 @@ impl<'a> LitIcdMgmtHandler<'a> {
 
         // The client stores this as its starting Check-In counter reference,
         // and takes only the Check-Ins past it.
-        response.icd_counter(self.lit.counter())?.end()
+        Ok(response.icd_counter(self.lit.counter())?.end()?)
     }
 
     /// The `UnregisterClient` command, minus the logging of its outcome.
@@ -1036,7 +1036,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
                 .iter()
                 .filter(|c| fab_filter.is_none_or(|f| c.fab_idx == f));
 
-            match builder {
+            Ok(match builder {
                 ArrayAttributeRead::ReadAll(mut array) => {
                     for c in iter {
                         array = array
@@ -1047,7 +1047,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
                             .fabric_index(Some(c.fab_idx.get()))?
                             .end()?;
                     }
-                    array.end()
+                    array.end()?
                 }
                 ArrayAttributeRead::ReadOne(index, item) => {
                     let Some(c) = iter.nth(index as usize) else {
@@ -1057,10 +1057,10 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
                         .monitored_subject(Some(c.monitored_subject))?
                         .client_type(Some(c.client_type))?
                         .fabric_index(Some(c.fab_idx.get()))?
-                        .end()
+                        .end()?
                 }
-                ArrayAttributeRead::ReadNone(array) => array.end(),
-            }
+                ArrayAttributeRead::ReadNone(array) => array.end()?,
+            })
         })
     }
 
@@ -1106,7 +1106,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
             requested, promised
         );
 
-        response.promised_active_duration(promised)?.end()
+        Ok(response.promised_active_duration(promised)?.end()?)
     }
 }
 

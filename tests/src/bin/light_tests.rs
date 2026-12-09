@@ -655,14 +655,14 @@ async fn run_switch_simulation(
             } => {
                 set_position(notifier, position, button);
                 if let Err(e) = InitialPress::emit_for(notifier, GENERIC_SWITCH_ENDPOINT, |b| {
-                    b.new_position(button)?.end()
+                    Ok(b.new_position(button)?.end()?)
                 }) {
                     error!("InitialPress emit failed: {e:?}");
                 }
 
                 Timer::after(Duration::from_millis(delay_ms)).await;
                 if let Err(e) = LongPress::emit_for(notifier, GENERIC_SWITCH_ENDPOINT, |b| {
-                    b.new_position(button)?.end()
+                    Ok(b.new_position(button)?.end()?)
                 }) {
                     error!("LongPress emit failed: {e:?}");
                 }
@@ -670,7 +670,7 @@ async fn run_switch_simulation(
                 Timer::after(Duration::from_millis(duration_ms.saturating_sub(delay_ms))).await;
                 set_position(notifier, position, 0);
                 if let Err(e) = LongRelease::emit_for(notifier, GENERIC_SWITCH_ENDPOINT, |b| {
-                    b.previous_position(button)?.end()
+                    Ok(b.previous_position(button)?.end()?)
                 }) {
                     error!("LongRelease emit failed: {e:?}");
                 }

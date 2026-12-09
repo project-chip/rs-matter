@@ -113,7 +113,7 @@ pub fn struct_builder<S: StructLike>(
             P: #krate::tlv::TLVBuilderParent,
         {
             #[doc="Finish the struct and return the parent"]
-            pub fn end(mut self) -> Result<P, #krate::error::Error> {
+            pub fn end(mut self) -> Result<P, #krate::tlv::TlvError> {
                 use #krate::tlv::TLVWrite;
 
                 self.0.writer().end_container()?;
@@ -181,13 +181,12 @@ pub fn struct_builder<S: StructLike>(
             }
 
             #[doc="Push a new element into the array"]
-            pub fn push(self) -> Result<#name<#name_array<P>>, #krate::error::Error> {
+            pub fn push(self) -> Result<#name<#name_array<P>>, #krate::tlv::TlvError> {
                 #krate::tlv::TLVBuilder::new(#name_array(self.0), &#krate::tlv::TLVTag::Anonymous)
-                    .map_err(Into::into)
             }
 
             #[doc="Finish the array and return the parent"]
-            pub fn end(mut self) -> Result<P, #krate::error::Error> {
+            pub fn end(mut self) -> Result<P, #krate::tlv::TlvError> {
                 use #krate::tlv::TLVWrite;
 
                 self.0.writer().end_container()?;
@@ -285,12 +284,11 @@ fn struct_field_builder(
                 P: #krate::tlv::TLVBuilderParent,
             {
                 #doc_comment
-                pub fn #name(self) -> Result<#field_type, #krate::error::Error> {
+                pub fn #name(self) -> Result<#field_type, #krate::tlv::TlvError> {
                     #krate::tlv::TLVBuilder::new(
                         #parent_name(self.0),
                         &#krate::tlv::TLVTag::Context(#code),
                     )
-                    .map_err(Into::into)
                 }
             }
         )
@@ -301,7 +299,7 @@ fn struct_field_builder(
                 P: #krate::tlv::TLVBuilderParent,
             {
                 #doc_comment
-                pub fn #name(mut self, value: #field_type) -> Result<#next_parent, #krate::error::Error> {
+                pub fn #name(mut self, value: #field_type) -> Result<#next_parent, #krate::tlv::TlvError> {
                     #krate::dm::log_field(&self, #name_str, &value);
 
                     #krate::tlv::TLVWrite::write_ctx(self.0.writer(), #code, &value)?;
@@ -401,7 +399,7 @@ mod tests {
                     pub fn connected(
                         mut self,
                         value: bool,
-                    ) -> Result<NetworkInfoStructBuilder<P, 2usize>, rs_matter_crate::error::Error>
+                    ) -> Result<NetworkInfoStructBuilder<P, 2usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "connected", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 1, &value)?;
@@ -415,7 +413,7 @@ mod tests {
                     pub fn test_optional(
                         mut self,
                         value: Option<u8>,
-                    ) -> Result<NetworkInfoStructBuilder<P, 3usize>, rs_matter_crate::error::Error>
+                    ) -> Result<NetworkInfoStructBuilder<P, 3usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "test_optional", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 2, &value)?;
@@ -429,7 +427,7 @@ mod tests {
                     pub fn test_nullable(
                         mut self,
                         value: rs_matter_crate::tlv::Nullable<u16>,
-                    ) -> Result<NetworkInfoStructBuilder<P, 4usize>, rs_matter_crate::error::Error>
+                    ) -> Result<NetworkInfoStructBuilder<P, 4usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "test_nullable", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 3, &value)?;
@@ -443,7 +441,7 @@ mod tests {
                     pub fn test_both(
                         mut self,
                         value: Option<rs_matter_crate::tlv::Nullable<u32>>,
-                    ) -> Result<NetworkInfoStructBuilder<P, 5usize>, rs_matter_crate::error::Error>
+                    ) -> Result<NetworkInfoStructBuilder<P, 5usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "test_both", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 4, &value)?;
@@ -455,7 +453,7 @@ mod tests {
                     P: rs_matter_crate::tlv::TLVBuilderParent,
                 {
                     #[doc = "Finish the struct and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -525,16 +523,15 @@ mod tests {
                         self,
                     ) -> Result<
                         NetworkInfoStructBuilder<NetworkInfoStructArrayBuilder<P>>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::tlv::TLVBuilder::new(
                             NetworkInfoStructArrayBuilder(self.0),
                             &rs_matter_crate::tlv::TLVTag::Anonymous,
                         )
-                        .map_err(Into::into)
                     }
                     #[doc = "Finish the array and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -607,7 +604,7 @@ mod tests {
                     pub fn identify_time(
                         mut self,
                         value: u16,
-                    ) -> Result<IdentifyRequestBuilder<P, 1usize>, rs_matter_crate::error::Error>
+                    ) -> Result<IdentifyRequestBuilder<P, 1usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "identifyTime", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 0, &value)?;
@@ -619,7 +616,7 @@ mod tests {
                     P: rs_matter_crate::tlv::TLVBuilderParent,
                 {
                     #[doc = "Finish the struct and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -689,16 +686,15 @@ mod tests {
                         self,
                     ) -> Result<
                         IdentifyRequestBuilder<IdentifyRequestArrayBuilder<P>>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::tlv::TLVBuilder::new(
                             IdentifyRequestArrayBuilder(self.0),
                             &rs_matter_crate::tlv::TLVTag::Anonymous,
                         )
-                        .map_err(Into::into)
                     }
                     #[doc = "Finish the array and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -771,7 +767,7 @@ mod tests {
                     pub fn group(
                         mut self,
                         value: u16,
-                    ) -> Result<SomeRequestBuilder<P, 1usize>, rs_matter_crate::error::Error>
+                    ) -> Result<SomeRequestBuilder<P, 1usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "group", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 0, &value)?;
@@ -783,7 +779,7 @@ mod tests {
                     P: rs_matter_crate::tlv::TLVBuilderParent,
                 {
                     #[doc = "Finish the struct and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -853,16 +849,15 @@ mod tests {
                         self,
                     ) -> Result<
                         SomeRequestBuilder<SomeRequestArrayBuilder<P>>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::tlv::TLVBuilder::new(
                             SomeRequestArrayBuilder(self.0),
                             &rs_matter_crate::tlv::TLVTag::Anonymous,
                         )
-                        .map_err(Into::into)
                     }
                     #[doc = "Finish the array and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -935,7 +930,7 @@ mod tests {
                     pub fn capacity(
                         mut self,
                         value: u8,
-                    ) -> Result<TestResponseBuilder<P, 1usize>, rs_matter_crate::error::Error>
+                    ) -> Result<TestResponseBuilder<P, 1usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "capacity", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 0, &value)?;
@@ -947,7 +942,7 @@ mod tests {
                     P: rs_matter_crate::tlv::TLVBuilderParent,
                 {
                     #[doc = "Finish the struct and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -1017,16 +1012,15 @@ mod tests {
                         self,
                     ) -> Result<
                         TestResponseBuilder<TestResponseArrayBuilder<P>>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::tlv::TLVBuilder::new(
                             TestResponseArrayBuilder(self.0),
                             &rs_matter_crate::tlv::TLVTag::Anonymous,
                         )
-                        .map_err(Into::into)
                     }
                     #[doc = "Finish the array and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -1099,7 +1093,7 @@ mod tests {
                     pub fn status(
                         mut self,
                         value: u8,
-                    ) -> Result<AnotherResponseBuilder<P, 12usize>, rs_matter_crate::error::Error>
+                    ) -> Result<AnotherResponseBuilder<P, 12usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "status", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 0, &value)?;
@@ -1113,7 +1107,7 @@ mod tests {
                     pub fn group_id(
                         mut self,
                         value: u16,
-                    ) -> Result<AnotherResponseBuilder<P, 13usize>, rs_matter_crate::error::Error>
+                    ) -> Result<AnotherResponseBuilder<P, 13usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "groupID", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 12, &value)?;
@@ -1125,7 +1119,7 @@ mod tests {
                     P: rs_matter_crate::tlv::TLVBuilderParent,
                 {
                     #[doc = "Finish the struct and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -1195,16 +1189,15 @@ mod tests {
                         self,
                     ) -> Result<
                         AnotherResponseBuilder<AnotherResponseArrayBuilder<P>>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::tlv::TLVBuilder::new(
                             AnotherResponseArrayBuilder(self.0),
                             &rs_matter_crate::tlv::TLVTag::Anonymous,
                         )
-                        .map_err(Into::into)
                     }
                     #[doc = "Finish the array and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -1314,8 +1307,10 @@ mod tests {
                     pub fn effect_identifier(
                         mut self,
                         value: EffectIdentifierEnum,
-                    ) -> Result<OffWithEffectRequestBuilder<P, 1usize>, rs_matter_crate::error::Error>
-                    {
+                    ) -> Result<
+                        OffWithEffectRequestBuilder<P, 1usize>,
+                        rs_matter_crate::tlv::TlvError,
+                    > {
                         rs_matter_crate::dm::log_field(&self, "effectIdentifier", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 0, &value)?;
                         Ok(OffWithEffectRequestBuilder(self.0))
@@ -1328,8 +1323,10 @@ mod tests {
                     pub fn effect_variant(
                         mut self,
                         value: u8,
-                    ) -> Result<OffWithEffectRequestBuilder<P, 2usize>, rs_matter_crate::error::Error>
-                    {
+                    ) -> Result<
+                        OffWithEffectRequestBuilder<P, 2usize>,
+                        rs_matter_crate::tlv::TlvError,
+                    > {
                         rs_matter_crate::dm::log_field(&self, "effectVariant", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 1, &value)?;
                         Ok(OffWithEffectRequestBuilder(self.0))
@@ -1340,7 +1337,7 @@ mod tests {
                     P: rs_matter_crate::tlv::TLVBuilderParent,
                 {
                     #[doc = "Finish the struct and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -1411,16 +1408,15 @@ mod tests {
                         self,
                     ) -> Result<
                         OffWithEffectRequestBuilder<OffWithEffectRequestArrayBuilder<P>>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::tlv::TLVBuilder::new(
                             OffWithEffectRequestArrayBuilder(self.0),
                             &rs_matter_crate::tlv::TLVTag::Anonymous,
                         )
-                        .map_err(Into::into)
                     }
                     #[doc = "Finish the array and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -1495,7 +1491,7 @@ mod tests {
                         value: OnOffControlBitmap,
                     ) -> Result<
                         OnWithTimedOffRequestBuilder<P, 1usize>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::dm::log_field(&self, "onOffControl", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 0, &value)?;
@@ -1511,7 +1507,7 @@ mod tests {
                         value: u16,
                     ) -> Result<
                         OnWithTimedOffRequestBuilder<P, 2usize>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::dm::log_field(&self, "onTime", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 1, &value)?;
@@ -1527,7 +1523,7 @@ mod tests {
                         value: u16,
                     ) -> Result<
                         OnWithTimedOffRequestBuilder<P, 3usize>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::dm::log_field(&self, "offWaitTime", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 2, &value)?;
@@ -1539,7 +1535,7 @@ mod tests {
                     P: rs_matter_crate::tlv::TLVBuilderParent,
                 {
                     #[doc = "Finish the struct and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -1611,16 +1607,15 @@ mod tests {
                         self,
                     ) -> Result<
                         OnWithTimedOffRequestBuilder<OnWithTimedOffRequestArrayBuilder<P>>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::tlv::TLVBuilder::new(
                             OnWithTimedOffRequestArrayBuilder(self.0),
                             &rs_matter_crate::tlv::TLVTag::Anonymous,
                         )
-                        .map_err(Into::into)
                     }
                     #[doc = "Finish the array and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -1724,7 +1719,7 @@ mod tests {
                     pub fn short_string(
                         mut self,
                         value: rs_matter_crate::tlv::Utf8Str<'_>,
-                    ) -> Result<WithStringMemberBuilder<P, 2usize>, rs_matter_crate::error::Error>
+                    ) -> Result<WithStringMemberBuilder<P, 2usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "short_string", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 1, &value)?;
@@ -1738,7 +1733,7 @@ mod tests {
                     pub fn long_string(
                         mut self,
                         value: rs_matter_crate::tlv::Utf8Str<'_>,
-                    ) -> Result<WithStringMemberBuilder<P, 3usize>, rs_matter_crate::error::Error>
+                    ) -> Result<WithStringMemberBuilder<P, 3usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "long_string", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 2, &value)?;
@@ -1752,7 +1747,7 @@ mod tests {
                     pub fn opt_str(
                         mut self,
                         value: Option<rs_matter_crate::tlv::Utf8Str<'_>>,
-                    ) -> Result<WithStringMemberBuilder<P, 4usize>, rs_matter_crate::error::Error>
+                    ) -> Result<WithStringMemberBuilder<P, 4usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "opt_str", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 3, &value)?;
@@ -1768,7 +1763,7 @@ mod tests {
                         value: Option<
                             rs_matter_crate::tlv::Nullable<rs_matter_crate::tlv::Utf8Str<'_>>,
                         >,
-                    ) -> Result<WithStringMemberBuilder<P, 5usize>, rs_matter_crate::error::Error>
+                    ) -> Result<WithStringMemberBuilder<P, 5usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "opt_nul_str", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 4, &value)?;
@@ -1780,7 +1775,7 @@ mod tests {
                     P: rs_matter_crate::tlv::TLVBuilderParent,
                 {
                     #[doc = "Finish the struct and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -1850,16 +1845,15 @@ mod tests {
                         self,
                     ) -> Result<
                         WithStringMemberBuilder<WithStringMemberArrayBuilder<P>>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::tlv::TLVBuilder::new(
                             WithStringMemberArrayBuilder(self.0),
                             &rs_matter_crate::tlv::TLVTag::Anonymous,
                         )
-                        .map_err(Into::into)
                     }
                     #[doc = "Finish the array and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -1963,7 +1957,7 @@ mod tests {
                     pub fn short_string(
                         mut self,
                         value: rs_matter_crate::tlv::OctetStr<'_>,
-                    ) -> Result<WithStringMemberBuilder<P, 2usize>, rs_matter_crate::error::Error>
+                    ) -> Result<WithStringMemberBuilder<P, 2usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "short_string", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 1, &value)?;
@@ -1977,7 +1971,7 @@ mod tests {
                     pub fn long_string(
                         mut self,
                         value: rs_matter_crate::tlv::OctetStr<'_>,
-                    ) -> Result<WithStringMemberBuilder<P, 3usize>, rs_matter_crate::error::Error>
+                    ) -> Result<WithStringMemberBuilder<P, 3usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "long_string", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 2, &value)?;
@@ -1991,7 +1985,7 @@ mod tests {
                     pub fn opt_str(
                         mut self,
                         value: Option<rs_matter_crate::tlv::OctetStr<'_>>,
-                    ) -> Result<WithStringMemberBuilder<P, 4usize>, rs_matter_crate::error::Error>
+                    ) -> Result<WithStringMemberBuilder<P, 4usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "opt_str", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 3, &value)?;
@@ -2007,7 +2001,7 @@ mod tests {
                         value: Option<
                             rs_matter_crate::tlv::Nullable<rs_matter_crate::tlv::OctetStr<'_>>,
                         >,
-                    ) -> Result<WithStringMemberBuilder<P, 5usize>, rs_matter_crate::error::Error>
+                    ) -> Result<WithStringMemberBuilder<P, 5usize>, rs_matter_crate::tlv::TlvError>
                     {
                         rs_matter_crate::dm::log_field(&self, "opt_nul_str", &value);
                         rs_matter_crate::tlv::TLVWrite::write_ctx(self.0.writer(), 4, &value)?;
@@ -2019,7 +2013,7 @@ mod tests {
                     P: rs_matter_crate::tlv::TLVBuilderParent,
                 {
                     #[doc = "Finish the struct and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)
@@ -2089,16 +2083,15 @@ mod tests {
                         self,
                     ) -> Result<
                         WithStringMemberBuilder<WithStringMemberArrayBuilder<P>>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::tlv::TlvError,
                     > {
                         rs_matter_crate::tlv::TLVBuilder::new(
                             WithStringMemberArrayBuilder(self.0),
                             &rs_matter_crate::tlv::TLVTag::Anonymous,
                         )
-                        .map_err(Into::into)
                     }
                     #[doc = "Finish the array and return the parent"]
-                    pub fn end(mut self) -> Result<P, rs_matter_crate::error::Error> {
+                    pub fn end(mut self) -> Result<P, rs_matter_crate::tlv::TlvError> {
                         use rs_matter_crate::tlv::TLVWrite;
                         self.0.writer().end_container()?;
                         Ok(self.0)

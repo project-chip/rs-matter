@@ -328,7 +328,7 @@ impl<H: ElecEnergyMeasHooks> ElecEnergyMeasHandler<H> {
                     .energy_imported()?
                     .with_some(reading, |reading, builder| write_energy(builder, reading))?;
 
-                event.energy_exported()?.none().end()
+                Ok(event.energy_exported()?.none().end()?)
             });
 
             if let Err(e) = emitted {
@@ -345,7 +345,7 @@ impl<H: ElecEnergyMeasHooks> ElecEnergyMeasHandler<H> {
                     .energy_imported()?
                     .with_some(reading, |reading, builder| write_energy(builder, reading))?;
 
-                event.energy_exported()?.none().end()
+                Ok(event.energy_exported()?.none().end()?)
             });
 
             if let Err(e) = emitted {
@@ -528,13 +528,13 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
             return builder.null().map_err(Into::into);
         };
 
-        builder
+        Ok(builder
             .non_null()?
             .imported_reset_timestamp(Some(Nullable::new(reset.utc)))?
             .exported_reset_timestamp(None)?
             .imported_reset_systime(Some(Nullable::new(reset.systime)))?
             .exported_reset_systime(None)?
-            .end()
+            .end()?)
     }
 }
 
@@ -549,7 +549,7 @@ fn write_energy<P>(
 where
     P: TLVBuilderParent,
 {
-    builder
+    Ok(builder
         .energy(reading.energy)?
         .start_timestamp(reading.start.utc)?
         .end_timestamp(reading.end.utc)?
@@ -557,7 +557,7 @@ where
         .end_systime(reading.end.systime)?
         .apparent_energy(None)?
         .reactive_energy(None)?
-        .end()
+        .end()?)
 }
 
 /// Device-specific hooks for the Electrical Energy Measurement cluster.

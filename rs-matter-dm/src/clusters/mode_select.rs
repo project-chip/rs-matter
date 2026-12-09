@@ -467,7 +467,7 @@ where
                     array = Self::write_option(array.push()?, option)?;
                 }
 
-                array.end()
+                Ok(array.end()?)
             }
             ArrayAttributeRead::ReadOne(index, item) => {
                 let Some(option) = modes.get(index as usize) else {
@@ -476,7 +476,7 @@ where
 
                 Self::write_option(item, option)
             }
-            ArrayAttributeRead::ReadNone(array) => array.end(),
+            ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 
@@ -498,7 +498,7 @@ where
                 .end()?;
         }
 
-        tags.end()?.end()
+        Ok(tags.end()?.end()?)
     }
 
     /// Switch to `mode` outside of a `ChangeToMode` command - a front panel,

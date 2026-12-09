@@ -388,7 +388,7 @@ impl<I: OtaImagesRegistry> ClusterAsyncHandler for OtaProviderHandler<'_, I> {
             // The provider may have an update but isn't ready (e.g. consent
             // pending); tell the requestor to retry the same provider later.
             OtaQueryOutcome::Busy { delay_secs } => {
-                return response
+                return Ok(response
                     .status(StatusEnum::Busy)?
                     .delayed_action_time(Some(delay_secs))?
                     .image_uri(None)?
@@ -397,11 +397,11 @@ impl<I: OtaImagesRegistry> ClusterAsyncHandler for OtaProviderHandler<'_, I> {
                     .update_token(None)?
                     .user_consent_needed(None)?
                     .metadata_for_requestor(None)?
-                    .end();
+                    .end()?);
             }
             // No applicable image (already up to date).
             OtaQueryOutcome::NotAvailable => {
-                return response
+                return Ok(response
                     .status(StatusEnum::NotAvailable)?
                     .delayed_action_time(None)?
                     .image_uri(None)?
@@ -410,7 +410,7 @@ impl<I: OtaImagesRegistry> ClusterAsyncHandler for OtaProviderHandler<'_, I> {
                     .update_token(None)?
                     .user_consent_needed(None)?
                     .metadata_for_requestor(None)?
-                    .end();
+                    .end()?);
             }
         };
 
@@ -431,7 +431,7 @@ impl<I: OtaImagesRegistry> ClusterAsyncHandler for OtaProviderHandler<'_, I> {
         write!(uri, "bdx://{:016X}/{}", node_id, image.file_designator)
             .map_err(|_| ErrorCode::NoSpace)?;
 
-        response
+        Ok(response
             .status(StatusEnum::UpdateAvailable)?
             .delayed_action_time(None)?
             .image_uri(Some(uri.as_str()))?
@@ -441,7 +441,7 @@ impl<I: OtaImagesRegistry> ClusterAsyncHandler for OtaProviderHandler<'_, I> {
             // Consent policy is the registry's; forward its decision verbatim.
             .user_consent_needed(Some(image.user_consent_needed))?
             .metadata_for_requestor(None)?
-            .end()
+            .end()?)
     }
 
     async fn handle_apply_update_request<P: TLVBuilderParent>(
@@ -468,7 +468,7 @@ impl<I: OtaImagesRegistry> ClusterAsyncHandler for OtaProviderHandler<'_, I> {
             OtaApplyOutcome::Discontinue => (ApplyUpdateActionEnum::Discontinue, 0),
         };
 
-        response.action(action)?.delayed_action_time(delay)?.end()
+        Ok(response.action(action)?.delayed_action_time(delay)?.end()?)
     }
 
     async fn handle_notify_update_applied(

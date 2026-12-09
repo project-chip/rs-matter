@@ -91,12 +91,12 @@ fn network_read_into<P: TLVBuilderParent>(
     // `NetworkIdentityManagement` cluster. They exist again in the 1.6.1
     // IDL, so the two lines below are kept, commented, to be restored
     // together with `CSA_STANDARD_CLUSTERS_IDL_V1_6_1_0`.
-    builder
+    Ok(builder
         .network_id(Octets::new(network_id))?
         .connected(connected)?
         // .network_identifier(None)?
         // .client_identifier(None)?
-        .end()
+        .end()?)
 }
 
 /// Network scan information as returned by the `NetCtl::scan` method
@@ -144,14 +144,14 @@ impl NetworkScanInfo<'_> {
             panic!("Wifi scan info expected");
         };
 
-        builder
+        Ok(builder
             .security(*security)?
             .ssid(Octets::new(ssid))?
             .bssid(Octets::new(bssid))?
             .channel(*channel)?
             .wi_fi_band(*band)?
             .rssi(*rssi)?
-            .end()
+            .end()?)
     }
 
     /// Read the network scan information into the given `ThreadInterfaceScanResultStructBuilder`.
@@ -174,7 +174,7 @@ impl NetworkScanInfo<'_> {
             panic!("Thread scan info expected");
         };
 
-        builder
+        Ok(builder
             .pan_id(*pan_id)?
             .extended_pan_id(*extended_pan_id)?
             .network_name(network_name)?
@@ -183,7 +183,7 @@ impl NetworkScanInfo<'_> {
             .extended_address(Octets::new(ext_addr))?
             .rssi(*rssi)?
             .lqi(*lqi)?
-            .end()
+            .end()?)
     }
 }
 
@@ -332,13 +332,13 @@ impl NetworkCommissioningStatusMap for NetworkCommissioningStatusEnum {
         // As with `NetworkInfoStruct`, `ClientIdentity` / `PossessionSignature`
         // left `NetworkConfigResponse` in the 1.6.0 data model. Kept commented
         // for the eventual move back to 1.6.1.
-        builder
+        Ok(builder
             .networking_status(*self)?
             .debug_text(None)?
             .network_index(index)?
             // .client_identity(None)?
             // .possession_signature(None)?
-            .end()
+            .end()?)
     }
 }
 
@@ -1057,7 +1057,7 @@ where
                     Ok(())
                 })?;
 
-                unwrap!(builder.take()).end()
+                Ok::<_, Error>(unwrap!(builder.take()).end()?)
             }),
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let mut current = 0;
@@ -1084,7 +1084,7 @@ where
                     Err(ErrorCode::ConstraintError.into())
                 }
             }
-            ArrayAttributeRead::ReadNone(builder) => builder.end(),
+            ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }))
     }
 
@@ -1230,7 +1230,7 @@ where
 
                 // The results list is mandatory on Thread, even when empty
                 if let Some(builder) = builder {
-                    builder
+                    Ok(builder
                         .networking_status(status)?
                         .debug_text(None)?
                         .wi_fi_scan_results()?
@@ -1238,9 +1238,9 @@ where
                         .thread_scan_results()?
                         .some()?
                         .end()?
-                        .end()
+                        .end()?)
                 } else {
-                    unwrap!(array_builder.take()).end()?.end()
+                    Ok(unwrap!(array_builder.take()).end()?.end()?)
                 }
             }
             NetworkType::Wifi => {
@@ -1303,7 +1303,7 @@ where
 
                 // The results list is mandatory on Wi-Fi, even when empty
                 if let Some(builder) = builder {
-                    builder
+                    Ok(builder
                         .networking_status(status)?
                         .debug_text(None)?
                         .wi_fi_scan_results()?
@@ -1311,13 +1311,13 @@ where
                         .end()?
                         .thread_scan_results()?
                         .none()
-                        .end()
+                        .end()?)
                 } else {
-                    unwrap!(array_builder.take())
+                    Ok(unwrap!(array_builder.take())
                         .end()?
                         .thread_scan_results()?
                         .none()
-                        .end()
+                        .end()?)
                 }
             }
             NetworkType::Ethernet => Err(ErrorCode::InvalidAction.into()),
@@ -1532,11 +1532,11 @@ where
         // LastNetworkingStatus / LastNetworkID / LastConnectErrorValue mutated
         ctx.notify_own_cluster_changed();
 
-        response
+        Ok(response
             .networking_status(status)?
             .debug_text(None)?
             .error_value(Nullable::new(err_code))?
-            .end()
+            .end()?)
     }
 
     async fn handle_reorder_network<P: TLVBuilderParent>(

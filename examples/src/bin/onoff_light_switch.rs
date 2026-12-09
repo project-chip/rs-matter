@@ -202,13 +202,13 @@ impl<const N: usize> SwitchTask<'_, N> {
             // cycle. Ecosystems surface these events as automation triggers.
             // `InitialPress.NewPosition = 1` (pressed), `ShortRelease.PreviousPosition = 1`.
             match InitialPress::emit_for(&ctx, GENERIC_SWITCH_ENDPOINT, |b| {
-                b.new_position(1)?.end()
+                Ok(b.new_position(1)?.end()?)
             }) {
                 Ok(n) => info!("Generic Switch: emitted InitialPress (event #{n})"),
                 Err(e) => warn!("Generic Switch: InitialPress emit failed: {:?}", e),
             }
             match ShortRelease::emit_for(&ctx, GENERIC_SWITCH_ENDPOINT, |b| {
-                b.previous_position(1)?.end()
+                Ok(b.previous_position(1)?.end()?)
             }) {
                 Ok(n) => info!("Generic Switch: emitted ShortRelease (event #{n})"),
                 Err(e) => warn!("Generic Switch: ShortRelease emit failed: {:?}", e),

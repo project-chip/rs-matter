@@ -1645,7 +1645,7 @@ removed the consts.
 - The `responses` iterators in `im-core` (`attr.rs` and `invoke.rs`) still
   pass `ImError::from` to `map_err` (see "Pass a closure to `map_err`").
 
-## The struct builders and the `ImClient` closures (step 7c, planned)
+## The struct builders and the `ImClient` closures (step 7c, in progress)
 
 This step comes after step 7b. It finishes what the `im-core` step left
 (see "Left for step 7c" in its record): the build closures of `ImClient` should
@@ -1671,46 +1671,27 @@ the same PR, these would hide the changes to `dm-core`.
    A reviewer can look at the template change and then skim the wraps, which
    are all the same change. Measure `bloat-check` on thumbv7em, as the wraps
    cost flash.
-2. **The `ImClient` closures return `TlvError`.** Change the 17 closure bounds
-   in `im-core/src/client.rs` and `transport/src/proto/im.rs`, and the bound of
-   the `request` closure in `codegen/src/idl/client.rs`. Update the snapshot.
+
+   **Done.** The commit adds 282 wraps:
+   251 in `rs-matter-dm`, and 31 in `rs-matter-onboard`, the examples, the
+   integration tests of `rs-matter` and the `tests` crate.
+
+   Flash went down, not up. `bloat-check`, against the commit before:
+   thumbv7em `.text` -912 bytes (286,640 to 285,728), `.rodata` -16; x86_64
+   `.text` -480, `.rodata` +8. The wraps cost flash, but the builders no
+   longer convert the result of each `TLVBuilder` call with
+   `.map_err(Into::into)`, and in `bloat-check` that saves more than the
+   wraps cost.
+2. **The `ImClient` closures return `TlvError`.** Change the 17 closure bounds:
+   8 in `im-core/src/client.rs`, and 9 in `transport/src/proto/im.rs`. One of
+   the 9 is the closure of `Exchange::group_invoke_with`. Also change the bound
+   of the `request` closure in `codegen/src/idl/client.rs`. Update the snapshot.
 3. **Remove the `TODO: Ok(..?)` wraps** around closures that end on a builder
-   call. Search for `` TODO: `Ok(..?)` ``.
+   call. Search for `` TODO: `Ok(..?)` ``. Three of them (in `light_tests.rs`,
+   `onoff_light_switch.rs` and `binding.rs`) are in `group_invoke_with`
+   closures, so they can go only because commit 2 changed that bound too.
 4. **Make the re-export of `Error` in `im-core/src/error.rs` private**, like
-   `ErrorCode`.
-
-### From the first attempt at commit 1
-
-Commit 1 was made once, inside the `dm-core` step, and then set aside. It is in
-`git stash` as "Builders return TlvError (planned as the step after dm-core)".
-It builds with the default features and passes clippy. The tests and the flash
-measurement were not run yet. What was learned:
-
-- **The count.** It took about 260 wraps, not the 218 measured before: 214 in
-  `rs-matter-dm` and 4 in `rs-matter-onboard`, then 17 in the examples, the
-  integration tests of `rs-matter` and the `tests` crate, which can only be
-  checked once `rs-matter-dm` compiles, and then a few more that only show after
-  others are fixed. Two more (`acl.rs` and `grp_key_mgmt.rs`) are in code that
-  only builds without the `groups` feature, so only the `defmt` build
-  (`--no-default-features --features defmt`) finds them. Of all these, 25 are
-  closures given to the event emitter, and 14 are `ImClient` closures, which got
-  the same `` TODO: `Ok(..?)` `` comment as the existing ones so that commit 3
-  finds them.
-- **How the wraps were made.** From the compiler's errors: for each "expected
-  `Result<_, Error>`, found `Result<_, TlvError>`", wrap exactly the expression
-  it points at in `Ok(` and `?)`. Wrap only the innermost of nested ones, build
-  again, and repeat until nothing is left. Then `cargo fmt`.
-- **Where that is wrong.** In a few places a `match` (or a closure) takes its
-  error type from a builder call in its first arm, and a later arm returns the
-  legacy `Error` (e.g. `Err(ErrorCode::ConstraintError.into())`). The compiler
-  then points at the code outside, and wrapping that does not help. There, wrap
-  the whole `match` in `Ok(..)` and put `?` on each arm's builder call instead
-  (`binding.rs`, `icd_mgmt/lit.rs`, `ota_req.rs`), or end the closure with
-  `Ok::<_, Error>(..?)` (`unit_testing.rs`, `net_comm.rs`).
-- **The snapshots.** `test_unit_testing_cluster` was regenerated from
-  `cluster_internal(..).to_string()`. A token by token comparison showed only
-  the template change: 296 times `error::Error` became `tlv::TlvError`, and 99
-  `.map_err(Into::into)` went away. `GLOBALS_OUTPUT` is formatted by hand, so
-  the same edit was made in it by hand instead: there, every legacy `Error` is
-  a builder's. Its other differences from the generated code, trailing commas,
-  were there before and do not count, as the test compares tokens.
+   `ErrorCode`. Today it is `pub(crate) use`, because `client.rs` imports it.
+   After commit 2, `client.rs` no longer needs it, but `From<Error> for
+   ImStatusCode` in `error.rs` still does. So it becomes a plain `use`, not
+   removed.

@@ -401,13 +401,13 @@ where
         let container = self.container_type(connection_id)?;
 
         PushTransportBegin::emit_for(emitter, self.endpoint_id, |event| {
-            event
+            Ok(event
                 .connection_id(connection_id)?
                 .trigger_type(trigger_type)?
                 .activation_reason(activation_reason)?
                 .container_type(Some(container))?
                 .cmaf_session_number(cmaf_session_number)?
-                .end()
+                .end()?)
         })?;
 
         Ok(())
@@ -426,11 +426,11 @@ where
         let container = self.container_type(connection_id)?;
 
         PushTransportEnd::emit_for(emitter, self.endpoint_id, |event| {
-            event
+            Ok(event
                 .connection_id(connection_id)?
                 .container_type(Some(container))?
                 .cmaf_session_number(cmaf_session_number)?
-                .end()
+                .end()?)
         })?;
 
         Ok(())
@@ -615,7 +615,7 @@ where
                 for f in self.config.supported_formats {
                     b = write_supported_format(b.push()?, f)?;
                 }
-                b.end()
+                Ok(b.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(f) = self.config.supported_formats.get(idx as usize) else {
@@ -623,7 +623,7 @@ where
                 };
                 write_supported_format(b, f)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -650,7 +650,7 @@ where
                 for c in snapshot.iter() {
                     b = write_connection(b.push()?, c)?;
                 }
-                b.end()
+                Ok(b.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(c) = snapshot.get(idx as usize) else {
@@ -658,7 +658,7 @@ where
                 };
                 write_connection(b, c)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -722,7 +722,7 @@ where
             .lock(|cell| cell.borrow().connections.last().cloned())
             .ok_or(Error::from(ErrorCode::Failure))?;
         let cfg = response.transport_configuration()?;
-        write_connection(cfg, &snapshot)?.end()
+        Ok(write_connection(cfg, &snapshot)?.end()?)
     }
 
     async fn handle_deallocate_push_transport(
@@ -921,7 +921,7 @@ where
         for c in snapshot.iter() {
             arr = write_connection(arr.push()?, c)?;
         }
-        arr.end()?.end()
+        Ok(arr.end()?.end()?)
     }
 }
 
@@ -929,10 +929,10 @@ fn write_supported_format<P: TLVBuilderParent>(
     builder: SupportedFormatStructBuilder<P>,
     f: &SupportedFormat,
 ) -> Result<P, Error> {
-    builder
+    Ok(builder
         .container_format(f.container_format)?
         .ingest_method(f.ingest_method)?
-        .end()
+        .end()?)
 }
 
 /// Replay a stored [`PushConnection`] into a
@@ -960,7 +960,7 @@ fn write_connection<P: TLVBuilderParent>(
         let element = TLVElement::new(c.transport_options.as_slice());
         element.to_tlv(&TLVTag::Context(2), b.writer())?;
     }
-    b.fabric_index(Some(c.fabric_index))?.end()
+    Ok(b.fabric_index(Some(c.fabric_index))?.end()?)
 }
 
 #[cfg(test)]
