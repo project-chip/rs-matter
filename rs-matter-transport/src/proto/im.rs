@@ -794,14 +794,15 @@ impl<'a> InvokeRespChunk<'a> {
                 let element = TLVElement::new(rx.payload());
                 StatusResp::from_tlv(&element)?.status
             };
-            if status == ImStatusCode::Success {
-                Ok(Self {
+            match status.result() {
+                Ok(()) => Ok(Self {
                     exchange,
                     status_only: true,
-                })
-            } else {
-                error!("Invoke reply: StatusResponse({:?})", status);
-                Err(status.to_error_code().unwrap_or(ErrorCode::Failure).into())
+                }),
+                Err(status) => {
+                    error!("Invoke reply: StatusResponse({:?})", status);
+                    Err(status.to_error_code().into())
+                }
             }
         } else {
             Err(ErrorCode::InvalidOpcode.into())
@@ -1341,13 +1342,9 @@ async fn send_timed_request(exchange: &mut Exchange<'_>, timeout_ms: u16) -> Res
     check_opcode(rx.meta().proto_opcode, OpCode::StatusResponse)?;
 
     let status_resp = StatusResp::from_tlv(&TLVElement::new(rx.payload()))?;
-    if status_resp.status != ImStatusCode::Success {
-        error!("TimedRequest failed with status: {:?}", status_resp.status);
-        return Err(status_resp
-            .status
-            .to_error_code()
-            .unwrap_or(ErrorCode::Failure)
-            .into());
+    if let Err(status) = status_resp.status.result() {
+        error!("TimedRequest failed with status: {:?}", status);
+        return Err(status.to_error_code().into());
     }
 
     Ok(())
