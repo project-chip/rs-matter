@@ -19,7 +19,7 @@ use core::cell::Cell;
 use core::fmt;
 use core::num::NonZeroU8;
 
-use crate::im::{CmdPath, CmdStatus, ImStatusCode};
+use crate::im::{CmdPath, CmdStatus, ImStatusCode, ImStatusErrorCode};
 use crate::utils::sync::blocking::Mutex;
 
 use super::{Access, ClusterId, CmdId, EndptId};
@@ -189,13 +189,15 @@ impl CmdDetails {
         !self.wildcard
             || !matches!(
                 status,
-                ImStatusCode::UnsupportedEndpoint
-                    | ImStatusCode::UnsupportedCluster
-                    | ImStatusCode::UnsupportedAttribute
-                    | ImStatusCode::UnsupportedCommand
-                    | ImStatusCode::UnsupportedAccess
-                    | ImStatusCode::UnsupportedRead
-                    | ImStatusCode::UnsupportedWrite
+                ImStatusCode::Error(
+                    ImStatusErrorCode::UnsupportedEndpoint
+                        | ImStatusErrorCode::UnsupportedCluster
+                        | ImStatusErrorCode::UnsupportedAttribute
+                        | ImStatusErrorCode::UnsupportedCommand
+                        | ImStatusErrorCode::UnsupportedAccess
+                        | ImStatusErrorCode::UnsupportedRead
+                        | ImStatusErrorCode::UnsupportedWrite
+                )
             )
     }
 }

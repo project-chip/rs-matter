@@ -1643,6 +1643,13 @@ commit moves it to `ImStatusErrorCode`. The last commit removes the consts.
    `Success` is an `InvalidResponse`.
 3. **`dm-core`.** The `should_report` filters in `attribute.rs` and
    `command.rs`, and the tests.
+
+   **Done.** Smaller than planned: the tests had no uses left after commit 1.
+   The filters keep their `ImStatusCode` parameter, as `AttrDetails::status`
+   and `CmdDetails::status` pass on the status they are given, and the IM
+   gives them `Success` too (`invoker.rs`). The filters now match
+   `ImStatusCode::Error(..)` with the failures inside, in place of the
+   temporary consts.
 4. **`rs-matter-im`.** The access checks (`access.rs`), the path expansion
    (`expand.rs`), `report.rs`, `busy.rs` and `invoker.rs` return or hold
    `ImStatusErrorCode`. `send_status` and the `into_status` impls keep

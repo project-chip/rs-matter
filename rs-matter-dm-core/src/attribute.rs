@@ -391,14 +391,16 @@ impl AttrDetails {
         !self.wildcard
             || !matches!(
                 status,
-                ImStatusCode::UnsupportedEndpoint
-                    | ImStatusCode::UnsupportedCluster
-                    | ImStatusCode::UnsupportedAttribute
-                    | ImStatusCode::UnsupportedCommand
-                    | ImStatusCode::UnsupportedAccess
-                    | ImStatusCode::UnsupportedRead
-                    | ImStatusCode::UnsupportedWrite
-                    | ImStatusCode::DataVersionMismatch
+                ImStatusCode::Error(
+                    ImStatusErrorCode::UnsupportedEndpoint
+                        | ImStatusErrorCode::UnsupportedCluster
+                        | ImStatusErrorCode::UnsupportedAttribute
+                        | ImStatusErrorCode::UnsupportedCommand
+                        | ImStatusErrorCode::UnsupportedAccess
+                        | ImStatusErrorCode::UnsupportedRead
+                        | ImStatusErrorCode::UnsupportedWrite
+                        | ImStatusErrorCode::DataVersionMismatch
+                )
             )
     }
 }
