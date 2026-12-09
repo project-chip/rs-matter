@@ -617,7 +617,7 @@ where
 
             for (zone, reason) in changes.stopped {
                 let emitted = ZoneStopped::emit_for(&ctx, self.endpoint_id, |event| {
-                    Ok(event.zone(zone)?.reason(reason)?.end()?)
+                    event.zone(zone)?.reason(reason)?.end()
                 });
                 if let Err(e) = emitted {
                     warn!("Failed to emit ZoneStopped: {:?}", e);
@@ -625,7 +625,7 @@ where
             }
             for (zone, reason) in changes.triggered {
                 let emitted = ZoneTriggered::emit_for(&ctx, self.endpoint_id, |event| {
-                    Ok(event.zone(zone)?.reason(reason)?.end()?)
+                    event.zone(zone)?.reason(reason)?.end()
                 });
                 if let Err(e) = emitted {
                     warn!("Failed to emit ZoneTriggered: {:?}", e);

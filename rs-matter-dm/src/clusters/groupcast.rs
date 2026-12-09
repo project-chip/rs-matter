@@ -443,7 +443,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
                     &ctx,
                     crate::dm::endpoints::ROOT_ENDPOINT_ID,
                     |event| {
-                        Ok(event
+                        event
                             .source_ip_address(
                                 observation.src_ip.as_ref().map(|ip| crate::tlv::Octets(ip)),
                             )?
@@ -457,7 +457,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
                             .access_allowed(observation.access_allowed)?
                             .groupcast_test_result(test_result_to_cluster(observation.result))?
                             .fabric_index(Some(mode.fab_idx.get()))?
-                            .end()?)
+                            .end()
                     },
                 );
 

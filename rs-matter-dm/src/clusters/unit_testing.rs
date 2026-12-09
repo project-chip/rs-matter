@@ -2895,8 +2895,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         response: TestEmitTestEventResponseBuilder<P>,
     ) -> Result<P, Error> {
         let event_no = TestEvent::emit(&ctx, |tw| {
-            Ok(tw
-                .arg_1(request.arg_1()?)?
+            tw.arg_1(request.arg_1()?)?
                 .arg_2(request.arg_2()?)?
                 .arg_3(request.arg_3()?)?
                 // NOTE: Why are the remaining TestEvent fields not marked as optional in the IDL?
@@ -2915,7 +2914,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                 .end()?
                 .arg_6()?
                 .end()?
-                .end()?)
+                .end()
         })?;
 
         Ok(response.value(event_no)?.end()?)
@@ -2927,9 +2926,8 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         request: TestEmitTestFabricScopedEventRequestRequest<'_>,
         response: TestEmitTestFabricScopedEventResponseBuilder<P>,
     ) -> Result<P, Error> {
-        let event_no = TestFabricScopedEvent::emit(&ctx, |tw| {
-            Ok(tw.fabric_index(Some(request.arg_1()?))?.end()?)
-        })?;
+        let event_no =
+            TestFabricScopedEvent::emit(&ctx, |tw| tw.fabric_index(Some(request.arg_1()?))?.end())?;
 
         Ok(response.value(event_no)?.end()?)
     }
@@ -3009,7 +3007,7 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         // the response then surfaces the event's number for the caller to
         // read back via `readEvent`. `TestUnitTestingClusterMei` step 7/8
         // depend on the event being emitted with a non-zero (real) number.
-        let event_no = TestDifferentVendorMeiEvent::emit(&ctx, |tw| Ok(tw.arg_1(arg)?.end()?))?;
+        let event_no = TestDifferentVendorMeiEvent::emit(&ctx, |tw| tw.arg_1(arg)?.end())?;
 
         Ok(response.arg_1(arg)?.event_number(event_no)?.end()?)
     }

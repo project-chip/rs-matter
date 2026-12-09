@@ -199,9 +199,8 @@ impl<'a, C: Crypto> TimeSyncClient<'a, C> {
         };
         // A missing diagnostic event must not fail the refresh.
         if no_source && hourly(&self.missing_source_at) {
-            let emitted = MissingTrustedTimeSource::emit_for(notify, ROOT_ENDPOINT_ID, |event| {
-                Ok(event.end()?)
-            });
+            let emitted =
+                MissingTrustedTimeSource::emit_for(notify, ROOT_ENDPOINT_ID, |event| event.end());
             if let Err(e) = emitted {
                 warn!(
                     "TimeSync client: failed to emit MissingTrustedTimeSource: {}",
@@ -210,9 +209,7 @@ impl<'a, C: Crypto> TimeSyncClient<'a, C> {
             }
         }
         if failed && hourly(&self.time_failure_at) {
-            if let Err(e) =
-                TimeFailure::emit_for(notify, ROOT_ENDPOINT_ID, |event| Ok(event.end()?))
-            {
+            if let Err(e) = TimeFailure::emit_for(notify, ROOT_ENDPOINT_ID, |event| event.end()) {
                 warn!("TimeSync client: failed to emit TimeFailure: {}", e);
             }
         }

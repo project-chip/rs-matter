@@ -32,7 +32,7 @@ use crate::dm::{
 use crate::encoding::EventPriority;
 use crate::error::Error;
 use crate::persist::KvBlobStoreAccess;
-use crate::tlv::TLVElement;
+use crate::tlv::{TLVElement, TlvError};
 use crate::utils::epoch::UtcTime;
 use crate::utils::storage::pooled::ByteBuffers;
 
@@ -138,7 +138,7 @@ where
         f: F,
     ) -> Result<EventNumber, Error>
     where
-        F: FnOnce(EventTLVWrite<'_>) -> Result<(), Error>,
+        F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
         self.context
             .emit_event(endpoint_id, cluster_id, event_id, priority, f)
@@ -207,7 +207,7 @@ where
         f: F,
     ) -> Result<EventNumber, Error>
     where
-        F: FnOnce(EventTLVWrite<'_>) -> Result<(), Error>,
+        F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
         self.context.emit_event(
             self.attr.endpoint_id,
@@ -334,7 +334,7 @@ where
         f: F,
     ) -> Result<EventNumber, Error>
     where
-        F: FnOnce(EventTLVWrite<'_>) -> Result<(), Error>,
+        F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
         self.context
             .emit_event(endpoint_id, cluster_id, event_id, priority, f)
@@ -403,7 +403,7 @@ where
         f: F,
     ) -> Result<EventNumber, Error>
     where
-        F: FnOnce(EventTLVWrite<'_>) -> Result<(), Error>,
+        F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
         self.context.emit_event(
             self.attr.endpoint_id,
@@ -534,7 +534,7 @@ where
         f: F,
     ) -> Result<EventNumber, Error>
     where
-        F: FnOnce(EventTLVWrite<'_>) -> Result<(), Error>,
+        F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
         self.context
             .emit_event(endpoint_id, cluster_id, event_id, priority, f)
@@ -603,7 +603,7 @@ where
         f: F,
     ) -> Result<EventNumber, Error>
     where
-        F: FnOnce(EventTLVWrite<'_>) -> Result<(), Error>,
+        F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
         self.context.emit_event(
             self.cmd.endpoint_id,

@@ -29,7 +29,7 @@ use crate::dm::{
 };
 use crate::error::{Error, ErrorCode};
 use crate::fabric::{Fabric, FabricPersist, Fabrics};
-use crate::tlv::{Nullable, TLVArray, TLVBuilderParent};
+use crate::tlv::{Nullable, TLVArray, TLVBuilderParent, TlvError};
 use crate::utils::init::{stack_try_pin_init, Init, IntoFallibleInit};
 use crate::utils::storage::Vec;
 use crate::{with, Matter};
@@ -91,7 +91,12 @@ impl<'a> AclHandler<'a> {
                     return Err(ErrorCode::ConstraintError.into());
                 };
 
-                acl_entry_read_into(entry, attr.fab_idx, Some(fab_idx.get()), builder)
+                Ok(acl_entry_read_into(
+                    entry,
+                    attr.fab_idx,
+                    Some(fab_idx.get()),
+                    builder,
+                )?)
             }
             ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
@@ -494,10 +499,10 @@ pub fn notify_auxiliary_access_updated(
     );
 
     AuxiliaryAccessUpdated::emit_for(ctx, ROOT_ENDPOINT_ID, |event| {
-        Ok(event
+        event
             .admin_node_id(Nullable::new(admin_node_id))?
             .fabric_index(Some(fab_idx.get()))?
-            .end()?)
+            .end()
     })
     .map(|_event_number| ())
 }
@@ -528,7 +533,7 @@ where
         // fabric-sensitive fields are included in the event payload.
         let parent = acl_entry_read_into(entry, fab_idx, Some(fab_idx), inner)?;
 
-        Ok(parent.fabric_index(Some(fab_idx))?.end()?)
+        parent.fabric_index(Some(fab_idx))?.end()
     })?;
 
     Ok(())
@@ -637,10 +642,10 @@ fn acl_entry_read_into<P: TLVBuilderParent>(
     accessing_fab_idx: u8,
     fab_idx: Option<u8>,
     builder: AccessControlEntryStructBuilder<P>,
-) -> Result<P, Error> {
+) -> Result<P, TlvError> {
     let same_fab_idx = Some(accessing_fab_idx) == fab_idx;
 
-    Ok(builder
+    builder
         .privilege(same_fab_idx.then(|| privilege_to_acl(entry.privilege())))?
         .auth_mode(same_fab_idx.then(|| auth_mode_to_acl(entry.auth_mode())))?
         .subjects()?
@@ -670,7 +675,7 @@ fn acl_entry_read_into<P: TLVBuilderParent>(
         })?
         .auxiliary_type(entry.auxiliary_type().map(auxiliary_type_to_acl))?
         .fabric_index(fab_idx)?
-        .end()?)
+        .end()
 }
 
 /// Convert a privilege of the Access Control cluster to a [`Privilege`]

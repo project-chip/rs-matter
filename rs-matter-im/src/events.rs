@@ -154,7 +154,7 @@ impl<const N: usize> Events<N> {
     ) -> Result<EventNumber, Error>
     where
         S: KvBlobStoreAccess,
-        F: FnOnce(EventTLVWrite<'_>) -> Result<(), Error>,
+        F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
         let mut persist = Persist::new(kv);
 
@@ -301,7 +301,7 @@ impl<const N: usize> EventsInner<N> {
         f: F,
     ) -> Result<(), Error>
     where
-        F: FnOnce(EventTLVWrite<'_>) -> Result<(), Error>,
+        F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
         let mut event_writer = EventWriter::new(self);
 
@@ -1001,7 +1001,7 @@ mod tests {
                 self.event_number,
                 self.priority,
                 self.timestamp.clone(),
-                |tw| self.data.to_tlv(&EVENT_DATA_TAG, tw).map_err(Into::into),
+                |tw| self.data.to_tlv(&EVENT_DATA_TAG, tw),
             )
         }
     }

@@ -372,6 +372,17 @@ where
     let kv = SharedKvBlobStore::new(DummyKvBlobStore, &kv_buf);
 
     for ev in events {
+        // Encode the data first: the closure given to `push` can only fail with a
+        // `TlvError`, and `test_to_tlv` returns the legacy `Error`
+        let mut buf = [0u8; 2048];
+        let mut end = 0;
+        if let Some(data) = ev.data {
+            let mut wb = WriteBuf::new(&mut buf);
+            data.test_to_tlv(&TLVTag::Context(EventDataTag::Data as _), &mut wb)
+                .unwrap();
+            end = wb.get_tail();
+        }
+
         im.state
             .events()
             .push(
@@ -380,17 +391,7 @@ where
                 ev.path.event.unwrap(),
                 ev.priority,
                 &kv,
-                |mut tw| -> Result<(), Error> {
-                    if let Some(data) = ev.data {
-                        let mut buf = [0u8; 2048];
-                        let mut wb = WriteBuf::new(&mut buf);
-                        data.test_to_tlv(&TLVTag::Context(EventDataTag::Data as _), &mut wb)?;
-                        let end = wb.get_tail();
-
-                        tw.write_raw_data(buf[..end].iter().copied())?;
-                    }
-                    Ok(())
-                },
+                |mut tw| tw.write_raw_data(buf[..end].iter().copied()),
             )
             .unwrap();
     }

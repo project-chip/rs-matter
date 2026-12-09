@@ -662,12 +662,12 @@ impl OtaState {
             });
 
             let emitted = StateTransition::emit_for(ctx, self.endpoint_id, |event| {
-                Ok(event
+                event
                     .previous_state(previous)?
                     .new_state(state)?
                     .reason(reason)?
                     .target_software_version(Nullable::new(target))?
-                    .end()?)
+                    .end()
             });
 
             if let Err(e) = emitted {
@@ -693,12 +693,12 @@ impl OtaState {
         });
 
         let emitted = DownloadError::emit_for(ctx, self.endpoint_id, |event| {
-            Ok(event
+            event
                 .software_version(version.unwrap_or(0))?
                 .bytes_downloaded(bytes_downloaded)?
                 .progress_percent(Nullable::new(progress))?
                 .platform_code(Nullable::new(platform_code))?
-                .end()?)
+                .end()
         });
 
         if let Err(e) = emitted {
@@ -861,10 +861,10 @@ impl<'a> OtaRequestorHandler<'a> {
         // Not on a first boot: there is no version it was updated from.
         if last.is_some() {
             let emitted = VersionApplied::emit_for(ctx, self.state.endpoint_id, |event| {
-                Ok(event
+                event
                     .software_version(dev.sw_ver)?
                     .product_id(dev.pid)?
-                    .end()?)
+                    .end()
             });
 
             if let Err(e) = emitted {

@@ -1507,11 +1507,13 @@ code that the bridges add is small, and goes with them:
   that, run the `TestCluster` YAML tests. The TODO in `invoker.rs` marks the
   place.
 - `EventEmitter::emit_event` (`handler.rs`) and the generated `emit_for` and
-  `emit` (`codegen/src/idl/event.rs`) still use the legacy `Error`. Their only
-  failures are TLV failures, as `EventWriter` in `rs-matter-im` handles an event
-  that is too large out of band, so they should use `TlvError`. The emitter is
-  implemented in `rs-matter-im` and called in 14 files, so it goes with the
-  `im` step (14).
+  `emit` (`codegen/src/idl/event.rs`) still return the legacy `Error`. This
+  entry first said that their only failures are TLV failures. That is not so:
+  the implementation in `rs-matter-im` (`Events::push`) also fails with
+  `ResourceExhausted` when an event does not fit in the empty ring buffer, and
+  with the error of the storage when it persists the event number. So their
+  error type is decided with the `im` step (14). The closures they take only
+  write the event, and return `TlvError` since step 7c.
 - `Handler::run`, `Handler::lifecycle` and `HandlerContext::broadcast_lifecycle`
   still return the legacy `Error`. Their errors are not answers to a request:
   the error of `run` stops the stack, and the error of `lifecycle` goes to
@@ -1719,3 +1721,17 @@ the same PR, these would hide the changes to `dm-core`.
    **Done in commit 2.** The re-export was removed rather than made private.
    Only the tests of `error.rs` still use the legacy `Error`, and they import
    it themselves.
+5. **The event closures return `TlvError`.** Added to the step after commit 2.
+   The closure that `EventEmitter::emit_event` takes only writes the event, as
+   the closures of `ImClient` only write the request. So it can return
+   `TlvError`, which removes the `Ok(..?)` that commit 1 added around the
+   closures given to the event emitter. `emit_event` itself keeps returning
+   the legacy `Error` (see "Left for later" in the `dm-core` record).
+
+   **Done.** The bound changed in `EventEmitter` and `OwnEventEmitter`
+   (`dm-core`), in the implementations in `rs-matter-im` (`context.rs`,
+   `lib.rs`, `report.rs`, `events.rs`) and `dm/src/clusters/app/test_util.rs`,
+   and in the `emit_for` and `emit` templates of `codegen/src/idl/event.rs`.
+
+   The snapshot: the only differences are the bounds of `emit_for` and `emit`
+   for the 3 events of the UnitTesting cluster.

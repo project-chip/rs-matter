@@ -1223,7 +1223,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                 if last_tz != Some(tz_offset) {
                     if last_tz.is_some() {
                         let emitted = TimeZoneStatus::emit_for(&ctx, ROOT_ENDPOINT_ID, |event| {
-                            Ok(event.offset(tz_offset)?.name(tz_name.as_deref())?.end()?)
+                            event.offset(tz_offset)?.name(tz_name.as_deref())?.end()
                         });
 
                         if let Err(e) = emitted {
@@ -1240,7 +1240,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                 if last_dst_active != Some(dst_active) {
                     if last_dst_active.is_some() || dst_active {
                         let emitted = DSTStatus::emit_for(&ctx, ROOT_ENDPOINT_ID, |event| {
-                            Ok(event.dst_offset_active(dst_active)?.end()?)
+                            event.dst_offset_active(dst_active)?.end()
                         });
 
                         if let Err(e) = emitted {
@@ -1259,9 +1259,8 @@ impl ClusterHandler for TimeSyncHandler<'_> {
 
                 if last_dst_usable != Some(dst_usable) {
                     if !dst_usable && last_dst_usable == Some(true) {
-                        let emitted = DSTTableEmpty::emit_for(&ctx, ROOT_ENDPOINT_ID, |event| {
-                            Ok(event.end()?)
-                        });
+                        let emitted =
+                            DSTTableEmpty::emit_for(&ctx, ROOT_ENDPOINT_ID, |event| event.end());
 
                         if let Err(e) = emitted {
                             warn!("Failed to emit DSTTableEmpty: {:?}", e);

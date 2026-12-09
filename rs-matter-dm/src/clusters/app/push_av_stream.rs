@@ -401,13 +401,13 @@ where
         let container = self.container_type(connection_id)?;
 
         PushTransportBegin::emit_for(emitter, self.endpoint_id, |event| {
-            Ok(event
+            event
                 .connection_id(connection_id)?
                 .trigger_type(trigger_type)?
                 .activation_reason(activation_reason)?
                 .container_type(Some(container))?
                 .cmaf_session_number(cmaf_session_number)?
-                .end()?)
+                .end()
         })?;
 
         Ok(())
@@ -426,11 +426,11 @@ where
         let container = self.container_type(connection_id)?;
 
         PushTransportEnd::emit_for(emitter, self.endpoint_id, |event| {
-            Ok(event
+            event
                 .connection_id(connection_id)?
                 .container_type(Some(container))?
                 .cmaf_session_number(cmaf_session_number)?
-                .end()?)
+                .end()
         })?;
 
         Ok(())

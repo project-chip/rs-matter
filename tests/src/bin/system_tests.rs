@@ -1412,10 +1412,10 @@ where
         SW_FAULT_NOTIFY.wait().await;
 
         let res = SoftwareFault::emit_for(emitter, ROOT_ENDPOINT_ID, |b| {
-            Ok(b.id(1)?
+            b.id(1)?
                 .name(Some("rs-matter system_tests"))?
                 .fault_recording(Some(rs_matter::tlv::Octets::new(&[])))?
-                .end()?)
+                .end()
         });
 
         match res {
