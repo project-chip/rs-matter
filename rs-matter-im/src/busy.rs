@@ -18,7 +18,7 @@
 use crate::error::*;
 use crate::transport::exchange::Exchange;
 
-use super::{ImStatusCode, OpCode, StatusResp, PROTO_ID_INTERACTION_MODEL};
+use super::{ImStatusErrorCode, OpCode, StatusResp, PROTO_ID_INTERACTION_MODEL};
 
 /// A Interaction Model implementation that is only capable of sending Busy status codes
 ///
@@ -59,13 +59,13 @@ impl BusyInteractionModel {
             OpCode::ReadRequest
             | OpCode::WriteRequest
             | OpCode::SubscribeRequest
-            | OpCode::InvokeRequest => ImStatusCode::Busy,
-            _ => ImStatusCode::Failure,
+            | OpCode::InvokeRequest => ImStatusErrorCode::Busy,
+            _ => ImStatusErrorCode::Failure,
         };
 
         exchange
             .send_with(|_, wb| {
-                StatusResp::write(wb, status)?;
+                StatusResp::write(wb, status.into())?;
 
                 Ok(Some(OpCode::StatusResponse.into()))
             })

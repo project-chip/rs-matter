@@ -29,7 +29,7 @@ use crate::acl::Accessor;
 use crate::dm::{AttrDetails, ClusterId, CmdDetails, EndptId, Metadata, Node, Quality};
 use crate::encoding::{
     AttrData, AttrPath, AttrStatus, CmdData, CmdStatus, DataVersionFilter, GenericPath,
-    ImStatusCode, InvReq, ReportDataReq, WriteReq,
+    ImStatusErrorCode, InvReq, ReportDataReq, WriteReq,
 };
 use crate::error::Error;
 use crate::tlv::{TLVArray, TLVElement, TlvError};
@@ -184,7 +184,7 @@ trait PathExpansionItem<'a> {
     ) -> Result<Self::Expanded<'a>, Error>;
 
     /// Convert the item into an error status if the expansion failed.
-    fn into_status(self, status: ImStatusCode) -> Self::Status;
+    fn into_status(self, status: ImStatusErrorCode) -> Self::Status;
 }
 
 /// `PathExpansionItem` implementation for `AttrReadPath` (attr read requests expansion).
@@ -221,8 +221,8 @@ impl<'a> PathExpansionItem<'a> for AttrReadPath<'a> {
         })
     }
 
-    fn into_status(self, status: ImStatusCode) -> Self::Status {
-        AttrStatus::new(self.path, status, None)
+    fn into_status(self, status: ImStatusErrorCode) -> Self::Status {
+        AttrStatus::new(self.path, status.into(), None)
     }
 }
 
@@ -267,8 +267,8 @@ impl<'a> PathExpansionItem<'a> for AttrData<'a> {
         Ok(expanded)
     }
 
-    fn into_status(self, status: ImStatusCode) -> Self::Status {
-        AttrStatus::new(self.path, status, None)
+    fn into_status(self, status: ImStatusErrorCode) -> Self::Status {
+        AttrStatus::new(self.path, status.into(), None)
     }
 }
 
@@ -306,8 +306,8 @@ impl<'a> PathExpansionItem<'a> for CmdData<'a> {
         Ok(expanded)
     }
 
-    fn into_status(self, status: ImStatusCode) -> Self::Status {
-        CmdStatus::new(self.path, status, None, self.command_ref)
+    fn into_status(self, status: ImStatusErrorCode) -> Self::Status {
+        CmdStatus::new(self.path, status.into(), None, self.command_ref)
     }
 }
 
@@ -482,7 +482,7 @@ where
     fn next_for_path(
         &mut self,
         node: &Node<'_>,
-    ) -> Result<Option<(EndptId, ClusterId, u32, bool)>, ImStatusCode> {
+    ) -> Result<Option<(EndptId, ClusterId, u32, bool)>, ImStatusErrorCode> {
         let path = unwrap!(self.item.as_ref().map(PathExpansionItem::path));
 
         let command = matches!(T::OPERATION, Operation::Invoke);
@@ -503,11 +503,11 @@ where
         // Do some basic checks on wildcards, as not all wildcards are supported for each type of operation
         if !attr_read {
             if path.cluster.is_none() {
-                return Err(ImStatusCode::UnsupportedCluster);
+                return Err(ImStatusErrorCode::UnsupportedCluster);
             }
 
             if path.leaf.is_none() {
-                return Err(ImStatusCode::UnsupportedAttribute);
+                return Err(ImStatusErrorCode::UnsupportedAttribute);
             }
         }
 
@@ -657,9 +657,9 @@ where
 
                         if !path.is_wildcard() {
                             if command {
-                                return Err(ImStatusCode::UnsupportedCommand);
+                                return Err(ImStatusErrorCode::UnsupportedCommand);
                             } else {
-                                return Err(ImStatusCode::UnsupportedAttribute);
+                                return Err(ImStatusErrorCode::UnsupportedAttribute);
                             }
                         }
 
@@ -670,7 +670,7 @@ where
                 }
 
                 if !path.is_wildcard() {
-                    return Err(ImStatusCode::UnsupportedCluster);
+                    return Err(ImStatusErrorCode::UnsupportedCluster);
                 }
 
                 self.cluster_index = 0;
@@ -680,7 +680,7 @@ where
         }
 
         if !path.is_wildcard() {
-            Err(ImStatusCode::UnsupportedEndpoint)
+            Err(ImStatusErrorCode::UnsupportedEndpoint)
         } else {
             Ok(None)
         }
@@ -811,7 +811,7 @@ mod test {
         Access, Attribute, Cluster, ClusterId, Command, DeviceType, Endpoint, EndptId, Node,
         Quality,
     };
-    use crate::encoding::{GenericPath, ImStatusCode};
+    use crate::encoding::{GenericPath, ImStatusErrorCode};
     use crate::error::{Error, ErrorCode};
 
     use super::{Operation, PathExpanderIterator, PathExpansionItem};
@@ -831,7 +831,7 @@ mod test {
         const OPERATION: Operation = Operation::Read;
 
         type Expanded<'n> = GenericPath;
-        type Status = ImStatusCode;
+        type Status = ImStatusErrorCode;
 
         fn path(&self) -> GenericPath {
             self.clone()
@@ -852,7 +852,7 @@ mod test {
             ))
         }
 
-        fn into_status(self, status: ImStatusCode) -> Self::Status {
+        fn into_status(self, status: ImStatusErrorCode) -> Self::Status {
             status
         }
     }
@@ -865,7 +865,7 @@ mod test {
         const OPERATION: Operation = Operation::Invoke;
 
         type Expanded<'n> = GenericPath;
-        type Status = ImStatusCode;
+        type Status = ImStatusErrorCode;
 
         fn path(&self) -> GenericPath {
             self.0.clone()
@@ -886,7 +886,7 @@ mod test {
             ))
         }
 
-        fn into_status(self, status: ImStatusCode) -> Self::Status {
+        fn into_status(self, status: ImStatusErrorCode) -> Self::Status {
             status
         }
     }
@@ -897,7 +897,7 @@ mod test {
         node: &Node,
         input: &[GenericPath],
         large_messages: bool,
-        expected: &[Result<Result<GenericPath, ImStatusCode>, ErrorCode>],
+        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, ErrorCode>],
     ) {
         let matter = test_matter();
         let accessor = Accessor::new(
@@ -930,7 +930,7 @@ mod test {
     fn test(
         node: &Node,
         input: &[GenericPath],
-        expected: &[Result<Result<GenericPath, ImStatusCode>, ErrorCode>],
+        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, ErrorCode>],
     ) {
         test_with_filter(node, input, |_, _, _| true, expected)
     }
@@ -941,7 +941,7 @@ mod test {
         node: &Node,
         input: &[GenericPath],
         filter: impl FnMut(EndptId, ClusterId, u32) -> bool,
-        expected: &[Result<Result<GenericPath, ImStatusCode>, ErrorCode>],
+        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, ErrorCode>],
     ) {
         let matter = test_matter();
         let accessor = Accessor::new(
@@ -987,7 +987,7 @@ mod test {
         test(
             &NODE,
             &[GenericPath::new(Some(0), Some(0), Some(0))],
-            &[Ok(Err(ImStatusCode::UnsupportedEndpoint))],
+            &[Ok(Err(ImStatusErrorCode::UnsupportedEndpoint))],
         );
     }
 
@@ -1027,7 +1027,7 @@ mod test {
             &NODE,
             &[large_cmd],
             false,
-            &[Ok(Err(ImStatusCode::InvalidTransportType))],
+            &[Ok(Err(ImStatusErrorCode::InvalidTransportType))],
         );
 
         // A wildcard endpoint skips the command
@@ -1077,14 +1077,14 @@ mod test {
         test(
             &NODE,
             &[GenericPath::new(Some(0), Some(1), Some(0))],
-            &[Ok(Err(ImStatusCode::UnsupportedCluster))],
+            &[Ok(Err(ImStatusErrorCode::UnsupportedCluster))],
         );
 
         // Invalid leaf with non-wildcard paths should return an err status
         test(
             &NODE,
             &[GenericPath::new(Some(0), Some(0), Some(1))],
-            &[Ok(Err(ImStatusCode::UnsupportedAttribute))],
+            &[Ok(Err(ImStatusErrorCode::UnsupportedAttribute))],
         );
 
         // Multiple wildcard paths with an empty node should not return anything
@@ -1141,7 +1141,7 @@ mod test {
                 GenericPath::new(None, Some(0), Some(0)),
             ],
             &[
-                Ok(Err(ImStatusCode::UnsupportedCluster)),
+                Ok(Err(ImStatusErrorCode::UnsupportedCluster)),
                 Ok(Ok(GenericPath::new(Some(0), Some(0), Some(0)))),
             ],
         );
@@ -1240,7 +1240,7 @@ mod test {
             &[
                 Ok(Ok(GenericPath::new(Some(0), Some(1), Some(1)))),
                 Ok(Ok(GenericPath::new(Some(5), Some(20), Some(20)))),
-                Ok(Err(ImStatusCode::UnsupportedAttribute)),
+                Ok(Err(ImStatusErrorCode::UnsupportedAttribute)),
             ],
         );
 
@@ -1263,7 +1263,7 @@ mod test {
                 Ok(Ok(GenericPath::new(Some(5), Some(20), Some(30)))),
                 Ok(Ok(GenericPath::new(Some(0), Some(1), Some(1)))),
                 Ok(Ok(GenericPath::new(Some(5), Some(20), Some(20)))),
-                Ok(Err(ImStatusCode::UnsupportedAttribute)),
+                Ok(Err(ImStatusErrorCode::UnsupportedAttribute)),
             ],
         );
     }
@@ -1322,7 +1322,7 @@ mod test {
             &NODE,
             &[GenericPath::new(Some(0), Some(1), Some(99))],
             |_, _, _| true,
-            &[Ok(Err(ImStatusCode::UnsupportedAttribute))],
+            &[Ok(Err(ImStatusErrorCode::UnsupportedAttribute))],
         );
 
         // Non-wildcard path, endpoint does not exist, filter rejects it: the
@@ -1343,7 +1343,7 @@ mod test {
                 GenericPath::new(Some(0), Some(1), Some(99)),
             ],
             |_, _, leaf| leaf == 99,
-            &[Ok(Err(ImStatusCode::UnsupportedAttribute))],
+            &[Ok(Err(ImStatusErrorCode::UnsupportedAttribute))],
         );
 
         // Wildcard path, filter rejects everything: empty output, no errors.
@@ -1432,7 +1432,7 @@ mod test {
         initial: &'static Node<'static>,
         input: &[GenericPath],
         mut after_yield: impl FnMut(usize, &SwappableMetadata),
-        expected: &[Result<Result<GenericPath, ImStatusCode>, ErrorCode>],
+        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, ErrorCode>],
     ) {
         let matter = test_matter();
         let accessor = Accessor::new(

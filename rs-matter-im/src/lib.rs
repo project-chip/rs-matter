@@ -640,7 +640,7 @@ where
             }
             OpCode::ReportData if !is_groupcast => self.handle_report_data(exchange).await?,
             OpCode::TimedRequest if !is_groupcast => {
-                Self::send_status(exchange, ImStatusCode::InvalidAction).await?
+                Self::send_status(exchange, ImStatusErrorCode::InvalidAction.into()).await?
             }
             _ if is_groupcast => {
                 // Silently drop unsupported opcodes for group messages
@@ -669,7 +669,7 @@ where
 
         if let Err(err) = Self::validate_read(&read_req) {
             debug!("Invalid read request: {:?}", err);
-            return Self::send_status(exchange, err.code().into()).await;
+            return Self::send_status(exchange, ImStatusErrorCode::from(err.code()).into()).await;
         }
 
         let req = ReportDataReq::Read(&read_req);
@@ -803,7 +803,7 @@ where
             }
 
             if count > max_paths {
-                return Self::send_status(exchange, ImStatusCode::InvalidAction).await;
+                return Self::send_status(exchange, ImStatusErrorCode::InvalidAction.into()).await;
             }
 
             // Per Matter Core spec: when an `InvokeRequestMessage`
@@ -815,12 +815,20 @@ where
                 for (i, req_i) in reqs.iter().enumerate() {
                     let req_i = req_i?;
                     if req_i.command_ref.is_none() {
-                        return Self::send_status(exchange, ImStatusCode::InvalidAction).await;
+                        return Self::send_status(
+                            exchange,
+                            ImStatusErrorCode::InvalidAction.into(),
+                        )
+                        .await;
                     }
                     for req_j in reqs.iter().skip(i + 1) {
                         let req_j = req_j?;
                         if req_i.path == req_j.path || req_i.command_ref == req_j.command_ref {
-                            return Self::send_status(exchange, ImStatusCode::InvalidAction).await;
+                            return Self::send_status(
+                                exchange,
+                                ImStatusErrorCode::InvalidAction.into(),
+                            )
+                            .await;
                         }
                     }
                 }
@@ -853,7 +861,8 @@ where
             Ok(intervals) => intervals,
             Err(err) => {
                 debug!("Invalid subscribe request: {:?}", err);
-                return Self::send_status(exchange, err.code().into()).await;
+                return Self::send_status(exchange, ImStatusErrorCode::from(err.code()).into())
+                    .await;
             }
         };
 
@@ -891,7 +900,7 @@ where
             &rx,
             &self.subscriptions_buffers,
         ) else {
-            return Self::send_status(exchange, ImStatusCode::ResourceExhausted).await;
+            return Self::send_status(exchange, ImStatusErrorCode::ResourceExhausted.into()).await;
         };
 
         let primed = self
@@ -1001,7 +1010,7 @@ where
 
             // Spec forbids `suppress_response=true` alongside `more_chunks=true`.
             if more_chunks && suppress_response {
-                return Self::send_status(exchange, ImStatusCode::InvalidAction).await;
+                return Self::send_status(exchange, ImStatusErrorCode::InvalidAction.into()).await;
             }
 
             // A non-Success handler result disowns the (sub)report; report the
@@ -1013,7 +1022,7 @@ where
             // publisher can tear down a subscription we no longer track (e.g. our
             // `InvalidSubscription`). Sending it regardless of `suppress_response`.
             if let Err(status) = result {
-                return Self::send_status(exchange, status).await;
+                return Self::send_status(exchange, status.into()).await;
             }
 
             if !suppress_response {
@@ -1421,19 +1430,19 @@ where
     ) -> Result<bool, Error> {
         let status = {
             if timed_req != timeout_instant.is_some() {
-                Some(ImStatusCode::TimedRequestMisMatch)
+                Some(ImStatusErrorCode::TimedRequestMisMatch)
             } else if timeout_instant
                 .map(|timeout_instant| Instant::now() > timeout_instant)
                 .unwrap_or(false)
             {
-                Some(ImStatusCode::Timeout)
+                Some(ImStatusErrorCode::Timeout)
             } else {
                 None
             }
         };
 
         if let Some(status) = status {
-            Self::send_status(exchange, status).await?;
+            Self::send_status(exchange, status.into()).await?;
 
             Ok(true)
         } else {
@@ -1604,7 +1613,7 @@ where
         if let Some(buffer) = self.buffers.get(len).await {
             Ok(Some(buffer))
         } else {
-            Self::send_status(exchange, ImStatusCode::Busy).await?;
+            Self::send_status(exchange, ImStatusErrorCode::Busy.into()).await?;
 
             Ok(None)
         }
@@ -2031,7 +2040,7 @@ where
                     if let Err(status) =
                         metadata.access(|node| node.validate_event_path(&path, &accessor))
                     {
-                        if matches!(status, ImStatusCode::UnsupportedEvent) {
+                        if matches!(status, ImStatusErrorCode::UnsupportedEvent) {
                             // The spec asks for an `UnsupportedEvent` status, but the C++ SDK sends none
                             // for an unknown event of an existing cluster, and its `TestEventsById.yaml`
                             // expects an empty response
@@ -2040,7 +2049,7 @@ where
 
                         *empty = false;
 
-                        let resp = EventResp::Status(EventStatus::new(path, status, None));
+                        let resp = EventResp::Status(EventStatus::new(path, status.into(), None));
 
                         let mut result = resp.to_tlv(&TLVTag::Anonymous, &mut *wb);
 

@@ -28,7 +28,7 @@ use crate::context::{InvokeContextInstance, ReadContextInstance, WriteContextIns
 use crate::dm::{
     AsyncHandler, AttrDetails, CmdDetails, HandlerContext, InvokeReplyInstance, ReadReplyInstance,
 };
-use crate::encoding::{AttrResp, AttrStatus, CmdResp, CmdStatus, ImStatusCode};
+use crate::encoding::{AttrResp, AttrStatus, CmdResp, CmdStatus, ImStatusCode, ImStatusErrorCode};
 use crate::error::{Error, ErrorCode};
 use crate::tlv::{TLVElement, TLVWrite, TagType, ToTLV};
 use crate::transport::exchange::Exchange;
@@ -86,7 +86,7 @@ where
 
                         tw.rewind_to(pos);
 
-                        Ok(attr.status(status))
+                        Ok(attr.status(status.into()))
                     }
                     Err(e) => Err(e),
                 }
@@ -166,7 +166,7 @@ where
 
                         tw.rewind_to(pos);
 
-                        Ok(attr.status(status))
+                        Ok(attr.status(status.into()))
                     }
                     Err(err) => Err(err),
                 }
@@ -244,7 +244,7 @@ where
 
                         tw.rewind_to(pos);
 
-                        (Ok(cmd.status(status)), false)
+                        (Ok(cmd.status(status.into())), false)
                     }
                     Err(err) => (Err(err), false),
                 }
@@ -293,10 +293,10 @@ where
 ///
 /// Only an error of the node itself is a warning: `NoMemory`, or `FAILURE`, which
 /// says that it could not tell more. Any other status is an ordinary answer.
-fn path_status(op: &str, err: &Error) -> ImStatusCode {
-    let status = ImStatusCode::from(err.code());
+fn path_status(op: &str, err: &Error) -> ImStatusErrorCode {
+    let status = ImStatusErrorCode::from(err.code());
 
-    if matches!(status, ImStatusCode::Failure) || matches!(err.code(), ErrorCode::NoMemory) {
+    if matches!(status, ImStatusErrorCode::Failure) || matches!(err.code(), ErrorCode::NoMemory) {
         warn!("{} failed: {:?}", op, err);
     } else {
         debug!("{} failed: {:?}", op, err);

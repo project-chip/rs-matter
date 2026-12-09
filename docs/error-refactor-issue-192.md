@@ -1654,6 +1654,28 @@ commit moves it to `ImStatusErrorCode`. The last commit removes the consts.
    (`expand.rs`), `report.rs`, `busy.rs` and `invoker.rs` return or hold
    `ImStatusErrorCode`. `send_status` and the `into_status` impls keep
    `ImStatusCode`, as they also send `Success`.
+
+   **Done.** Different from the plan:
+   - `into_status` takes an `ImStatusErrorCode`: it is only called when the
+     expansion of a path failed. Only `send_status`, `StatusResp::write` and
+     the status constructors take `ImStatusCode`, so a failure gets `.into()`
+     where it is sent.
+   - `ReportDataHandler::handle_report` returns `Result<(), ImStatusErrorCode>`.
+     The trait is public; its one implementation outside `rs-matter-im`, in
+     `rs-matter/tests/im/subscription_reboot.rs`, changed with it.
+   - The two `send_status(exchange, err.code().into())` in `lib.rs` go
+     through `ImStatusErrorCode::from`, as their statuses are failures.
+
+   **Flash, and a commit of its own.** This commit made thumbv7em `.text` 140
+   bytes larger. The compiler inlined the `match` of
+   `From<ErrorCode> for ImStatusErrorCode` (a jump table of about 140 bytes)
+   into `path_status`, while keeping the function for its other callers. The
+   same had already happened in `HandlerInvoker`, through the bridge from the
+   legacy `Error` to `DmError` (476 bytes). This commit marks the
+   function `#[inline(never)]`, which removes both copies: thumbv7em `.text`
+   is then 460 bytes smaller than after commit 1. Its callers handle errors,
+   so the cost of the call does not matter. The attribute goes with the
+   bridge.
 5. **The other crates.** `node-core` (`IMError::Status` in `failsafe.rs`),
    `transport` (`proto/im.rs`), `rs-matter-dm` (`groups.rs`) and the comment in
    `utils`.

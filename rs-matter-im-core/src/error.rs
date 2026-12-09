@@ -107,6 +107,11 @@ impl From<ImErrorCode> for ErrorCode {
 }
 
 impl From<ErrorCode> for ImStatusErrorCode {
+    // Not inlined, to save flash. The `match` below compiles to a jump table
+    // of about 140 bytes, and the compiler would copy it into each caller
+    // where it inlines this function. The callers handle errors, so the cost
+    // of a call does not matter.
+    #[inline(never)]
     fn from(e: ErrorCode) -> Self {
         match e {
             ErrorCode::NodeNotFound => ImStatusErrorCode::UnsupportedNode,

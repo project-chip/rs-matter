@@ -22,7 +22,7 @@ use crate::acl::{AccessReq, Accessor};
 use crate::dm::{
     Access, AttrId, Cluster, ClusterId, CmdId, DeviceType, Endpoint, EndptId, EventId, Node, NodeId,
 };
-use crate::encoding::{AttrPath, EventPath, GenericPath, ImStatusCode};
+use crate::encoding::{AttrPath, EventPath, GenericPath, ImStatusErrorCode};
 
 /// The access checks on the metadata of a cluster.
 pub(crate) trait ClusterAccess {
@@ -36,7 +36,7 @@ pub(crate) trait ClusterAccess {
         device_types: &[DeviceType],
         write: bool,
         attr_id: AttrId,
-    ) -> Result<(), ImStatusCode>;
+    ) -> Result<(), ImStatusErrorCode>;
 
     /// Check if the accessor has the required permissions to access the command
     /// designated by the provided path, over a session which carries large
@@ -50,7 +50,7 @@ pub(crate) trait ClusterAccess {
         path: GenericPath,
         device_types: &[DeviceType],
         cmd_id: CmdId,
-    ) -> Result<(), ImStatusCode>;
+    ) -> Result<(), ImStatusErrorCode>;
 
     /// Check if the accessor has the required permissions to access the event
     /// designated by the provided path.
@@ -60,7 +60,7 @@ pub(crate) trait ClusterAccess {
         path: GenericPath,
         device_types: &[DeviceType],
         event_id: EventId,
-    ) -> Result<(), ImStatusCode>;
+    ) -> Result<(), ImStatusErrorCode>;
 }
 
 impl ClusterAccess for Cluster<'_> {
@@ -78,7 +78,7 @@ impl ClusterAccess for Cluster<'_> {
         device_types: &[DeviceType],
         write: bool,
         attr_id: AttrId,
-    ) -> Result<(), ImStatusCode> {
+    ) -> Result<(), ImStatusErrorCode> {
         let mut access_req = AccessReq::new(
             accessor,
             path,
@@ -94,14 +94,14 @@ impl ClusterAccess for Cluster<'_> {
             .unwrap_or(Access::empty());
 
         if write && !timed && target_perms.contains(Access::TIMED_ONLY) {
-            Err(ImStatusCode::NeedsTimedInteraction)?;
+            Err(ImStatusErrorCode::NeedsTimedInteraction)?;
         }
 
         if !target_perms.contains(access_req.operation()) {
             Err(if matches!(access_req.operation(), Access::WRITE) {
-                ImStatusCode::UnsupportedWrite
+                ImStatusErrorCode::UnsupportedWrite
             } else {
-                ImStatusCode::UnsupportedRead
+                ImStatusErrorCode::UnsupportedRead
             })?;
         }
 
@@ -109,7 +109,7 @@ impl ClusterAccess for Cluster<'_> {
         if accessor.allow(&access_req) {
             Ok(())
         } else {
-            Err(ImStatusCode::UnsupportedAccess)
+            Err(ImStatusErrorCode::UnsupportedAccess)
         }
     }
 
@@ -124,7 +124,7 @@ impl ClusterAccess for Cluster<'_> {
         path: GenericPath,
         device_types: &[DeviceType],
         cmd_id: CmdId,
-    ) -> Result<(), ImStatusCode> {
+    ) -> Result<(), ImStatusErrorCode> {
         let mut access_req = AccessReq::new(accessor, path, Access::WRITE, device_types);
 
         let target_perms = self
@@ -135,7 +135,7 @@ impl ClusterAccess for Cluster<'_> {
             .unwrap_or(Access::empty());
 
         if !timed && target_perms.contains(Access::TIMED_ONLY) {
-            Err(ImStatusCode::NeedsTimedInteraction)?;
+            Err(ImStatusErrorCode::NeedsTimedInteraction)?;
         }
 
         // Per Matter Core spec (Invoke Interaction): "Else if
@@ -145,16 +145,16 @@ impl ClusterAccess for Cluster<'_> {
         // admin commands invoked over a PASE session that hasn't yet promoted
         // its fabric index via AddNOC.
         if target_perms.contains(Access::FAB_SCOPED) && accessor.fab_idx == 0 {
-            Err(ImStatusCode::UnsupportedAccess)?;
+            Err(ImStatusErrorCode::UnsupportedAccess)?;
         }
 
         access_req.set_target_perms(target_perms);
         if !accessor.allow(&access_req) {
-            Err(ImStatusCode::UnsupportedAccess)?;
+            Err(ImStatusErrorCode::UnsupportedAccess)?;
         }
 
         if !large_messages && target_perms.contains(Access::LARGE_MESSAGE) {
-            Err(ImStatusCode::InvalidTransportType)?;
+            Err(ImStatusErrorCode::InvalidTransportType)?;
         }
 
         Ok(())
@@ -169,7 +169,7 @@ impl ClusterAccess for Cluster<'_> {
         path: GenericPath,
         device_types: &[DeviceType],
         event_id: EventId,
-    ) -> Result<(), ImStatusCode> {
+    ) -> Result<(), ImStatusErrorCode> {
         let mut access_req = AccessReq::new(accessor, path, Access::READ, device_types);
 
         let target_perms = self
@@ -183,7 +183,7 @@ impl ClusterAccess for Cluster<'_> {
         if accessor.allow(&access_req) {
             Ok(())
         } else {
-            Err(ImStatusCode::UnsupportedAccess)
+            Err(ImStatusErrorCode::UnsupportedAccess)
         }
     }
 }
@@ -197,14 +197,14 @@ pub(crate) trait NodeAccess {
         timed: bool,
         write: bool,
         accessor: &Accessor<'_>,
-    ) -> Result<(), ImStatusCode>;
+    ) -> Result<(), ImStatusErrorCode>;
 
     /// Validate an event path.
     fn validate_event_path(
         &self,
         path: &EventPath,
         accessor: &Accessor<'_>,
-    ) -> Result<(), ImStatusCode>;
+    ) -> Result<(), ImStatusErrorCode>;
 
     /// Return `true` if at least one attribute matching the (potentially wildcard) path
     /// is accessible to the given accessor. Used for subscription validation.
@@ -222,7 +222,7 @@ impl NodeAccess for Node<'_> {
         timed: bool,
         write: bool,
         accessor: &Accessor<'_>,
-    ) -> Result<(), ImStatusCode> {
+    ) -> Result<(), ImStatusErrorCode> {
         if let Some(node_id) = path.node {
             validate_node_id(node_id, accessor)?;
         }
@@ -234,7 +234,7 @@ impl NodeAccess for Node<'_> {
         };
 
         let Some(attr) = cluster.attribute(attr_id) else {
-            return Err(ImStatusCode::UnsupportedAttribute);
+            return Err(ImStatusErrorCode::UnsupportedAttribute);
         };
 
         cluster.check_attr_access(accessor, timed, gp, endpoint.device_types, write, attr.id)
@@ -244,7 +244,7 @@ impl NodeAccess for Node<'_> {
         &self,
         path: &EventPath,
         accessor: &Accessor<'_>,
-    ) -> Result<(), ImStatusCode> {
+    ) -> Result<(), ImStatusErrorCode> {
         if let Some(node_id) = path.node {
             validate_node_id(node_id, accessor)?;
         }
@@ -256,7 +256,7 @@ impl NodeAccess for Node<'_> {
         };
 
         let Some(event) = cluster.event(event_id) else {
-            return Err(ImStatusCode::UnsupportedEvent);
+            return Err(ImStatusErrorCode::UnsupportedEvent);
         };
 
         cluster.check_event_access(accessor, gp, endpoint.device_types, event.id)
@@ -358,14 +358,14 @@ fn has_accessible_leaf(
 fn validate_cluster_path<'a, 'n>(
     node: &'a Node<'n>,
     path: &GenericPath,
-) -> Result<Option<(&'a Endpoint<'n>, &'a Cluster<'n>, u32)>, ImStatusCode> {
+) -> Result<Option<(&'a Endpoint<'n>, &'a Cluster<'n>, u32)>, ImStatusErrorCode> {
     let Some(endpoint_id) = path.endpoint else {
         return Ok(None);
     };
 
     let Some(endpoint) = node.endpoint(endpoint_id) else {
         // Endpoint does not exist
-        return Err(ImStatusCode::UnsupportedEndpoint);
+        return Err(ImStatusErrorCode::UnsupportedEndpoint);
     };
 
     let Some(cluster_id) = path.cluster else {
@@ -374,7 +374,7 @@ fn validate_cluster_path<'a, 'n>(
 
     let Some(cluster) = endpoint.cluster(cluster_id) else {
         // Cluster does not exist on this endpoint
-        return Err(ImStatusCode::UnsupportedCluster);
+        return Err(ImStatusErrorCode::UnsupportedCluster);
     };
 
     let Some(leaf_id) = path.leaf else {
@@ -384,13 +384,13 @@ fn validate_cluster_path<'a, 'n>(
     Ok(Some((endpoint, cluster, leaf_id)))
 }
 
-fn validate_node_id(node_id: NodeId, accessor: &Accessor<'_>) -> Result<(), ImStatusCode> {
+fn validate_node_id(node_id: NodeId, accessor: &Accessor<'_>) -> Result<(), ImStatusErrorCode> {
     let Some(accessor_node_id) = accessor.node_id() else {
-        return Err(ImStatusCode::UnsupportedNode);
+        return Err(ImStatusErrorCode::UnsupportedNode);
     };
 
     if node_id != accessor_node_id {
-        return Err(ImStatusCode::UnsupportedNode);
+        return Err(ImStatusErrorCode::UnsupportedNode);
     }
 
     Ok(())
