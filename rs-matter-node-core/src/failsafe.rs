@@ -26,7 +26,7 @@ use crate::dm::ROOT_ENDPOINT_ID;
 use crate::dm::{ClusterId, EndptId, HandlerContext, LifecycleOp};
 use crate::error::{Error, ErrorCode};
 use crate::fabric::{Fabric, Fabrics};
-use crate::im::ImStatusCode;
+use crate::im::ImStatusErrorCode;
 use crate::persist::KvBlobStoreAccess;
 use crate::session::SessionMode;
 use crate::tlv::TLVElement;
@@ -91,7 +91,7 @@ pub enum State {
 
 pub enum IMError {
     Error(Error),
-    Status(ImStatusCode),
+    Status(ImStatusErrorCode),
 }
 
 impl From<Error> for IMError {
@@ -100,8 +100,8 @@ impl From<Error> for IMError {
     }
 }
 
-impl From<ImStatusCode> for IMError {
-    fn from(e: ImStatusCode) -> Self {
+impl From<ImStatusErrorCode> for IMError {
+    fn from(e: ImStatusErrorCode) -> Self {
         IMError::Status(e)
     }
 }

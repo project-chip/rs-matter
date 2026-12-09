@@ -1467,7 +1467,7 @@ where
         // `RecallScene` has no response struct (returns `()`), so
         // the spec status comes out as an IM-level
         // `CommandStatusIB.status` via `Err(ErrorCode::*)`. The
-        // `ErrorCode → ImStatusCode` map in `im.rs` produces the
+        // `ErrorCode → ImStatusErrorCode` map in `rs-matter-im-core` produces the
         // right wire codes; `set_cluster_status` would wrap as
         // `FAILURE` and chip-tool's certification suites reject that
         // shape.

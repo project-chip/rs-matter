@@ -1679,6 +1679,19 @@ commit moves it to `ImStatusErrorCode`. The last commit removes the consts.
 5. **The other crates.** `node-core` (`IMError::Status` in `failsafe.rs`),
    `transport` (`proto/im.rs`), `rs-matter-dm` (`groups.rs`) and the comment in
    `utils`.
+
+   **Done.** As planned, with these notes:
+   - `IMError` in `failsafe.rs` holds `Status(ImStatusErrorCode)` and has
+     `From<ImStatusErrorCode>`. Nothing in the workspace uses `IMError`; it
+     could be removed in the `node-core` step.
+   - In `transport`, only `send_abort` changed. The places that turn a peer's
+     status into the legacy `Error` with `to_error_code().unwrap_or(..)` are
+     left for the `transport` step.
+   - `groups.rs` keeps `ImStatusCode` inside, as its commands answer with
+     `Success` too. A failure written straight into a response is
+     `ImStatusErrorCode::X as u8`.
+   - The comments in `utils` (`ErrorCode`) and in `scenes.rs` name
+     `ImStatusErrorCode`.
 6. **The tests.** The integration tests of `rs-matter` (58 uses in 13 files)
    and the `codegen` tests.
 7. **Remove the temporary consts.** If anything still uses them, it fails to

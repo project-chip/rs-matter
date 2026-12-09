@@ -626,8 +626,8 @@ pub enum ErrorCode {
     // each TLV code has the value of its legacy code, so that
     // `From<TlvErrorCode> for Error` compiles to nothing.
     //
-    // They start at 2 because the TLV codes must not have the values of
-    // `ImStatusCode::Success` (0) and `ImStatusCode::Failure` (1): an error
+    // They start at 2 because the TLV codes must not have the values of the
+    // IM statuses `Success` (0) and `Failure` (1): an error
     // code can hold both the TLV codes and the IM status codes, e.g. the
     // error of `rs-matter-dm-core`. See "Code values" in
     // `docs/error-refactor-issue-192.md`.
@@ -693,7 +693,7 @@ pub enum ErrorCode {
     InvalidAAD,
     /// An element was received on a transport that cannot carry it - a command
     /// with the `L` (Large Message) quality over a transport that is not
-    /// large-message capable. Maps to `ImStatusCode::InvalidTransportType`.
+    /// large-message capable. Maps to `ImStatusErrorCode::InvalidTransportType`.
     InvalidTransportType,
     InvalidKeyLength,
     InvalidOpcode,
@@ -705,7 +705,7 @@ pub enum ErrorCode {
     InvalidState,
     /// The request was well-formed but cannot be carried out in the state
     /// the resource is in - a fan asked for a speed it cannot switch to right
-    /// now, say. Maps to `ImStatusCode::InvalidInState`, unlike the internal
+    /// now, say. Maps to `ImStatusErrorCode::InvalidInState`, unlike the internal
     /// `InvalidState`, which is reported as a generic failure.
     InvalidInState,
     InvalidTime,

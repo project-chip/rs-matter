@@ -1360,7 +1360,7 @@ async fn send_timed_request(exchange: &mut Exchange<'_>, timeout_ms: u16) -> Res
 async fn send_abort(exchange: &mut Exchange<'_>) -> Result<(), Error> {
     exchange
         .send_with(|_, wb| {
-            StatusResp::write(wb, ImStatusCode::Failure)?;
+            StatusResp::write(wb, ImStatusErrorCode::Failure.into())?;
             Ok(Some(OpCode::StatusResponse.into()))
         })
         .await

@@ -25,7 +25,7 @@ use crate::dm::clusters::identify::IdentifyStatus;
 use crate::dm::{Cluster, Dataver, InvokeContext, ReadContext};
 use crate::error::{Error, ErrorCode};
 use crate::fabric::FabricPersist;
-use crate::im::encoding::ImStatusCode;
+use crate::im::encoding::{ImStatusCode, ImStatusErrorCode};
 use crate::tlv::{Nullable, TLVBuilderParent};
 use crate::{with, Matter, MatterState};
 use rs_matter_node::Transaction as _;
@@ -171,7 +171,7 @@ impl GroupsHandler<'_> {
         let status = ctx.transaction_id().with_state(self.matter, |state| {
             // Check if group security material is available
             if !Self::has_group_material(state, fab_idx, group_id)? {
-                return Ok((ImStatusCode::UnsupportedAccess, false));
+                return Ok((ImStatusErrorCode::UnsupportedAccess.into(), false));
             }
 
             // Add or update group membership
@@ -199,7 +199,7 @@ impl GroupsHandler<'_> {
                     Ok((ImStatusCode::Success, aux_touched))
                 }
                 Err(e) if e.code() == ErrorCode::ResourceExhausted => {
-                    Ok((ImStatusCode::ResourceExhausted, false))
+                    Ok((ImStatusErrorCode::ResourceExhausted.into(), false))
                 }
                 Err(e) => Err(e)?,
             }
@@ -247,7 +247,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         // Validate constraints
         if (group_id == 0) || (group_name.len() > 16) {
             return response
-                .status(ImStatusCode::ConstraintError.to_u8())?
+                .status(ImStatusErrorCode::ConstraintError as u8)?
                 .group_id(group_id)?
                 .end();
         }
@@ -269,7 +269,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         // Validate constraints
         if group_id == 0 {
             return response
-                .status(ImStatusCode::ConstraintError.to_u8())?
+                .status(ImStatusErrorCode::ConstraintError as u8)?
                 .group_id(group_id)?
                 .group_name("")?
                 .end();
@@ -291,7 +291,7 @@ impl ClusterHandler for GroupsHandler<'_> {
             }
 
             response
-                .status(ImStatusCode::NotFound.to_u8())?
+                .status(ImStatusErrorCode::NotFound as u8)?
                 .group_id(group_id)?
                 .group_name("")?
                 .end()
@@ -353,7 +353,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         let status = ctx.transaction_id().with_state(self.matter, |state| {
             // Step 1: Validate constraints
             if group_id == 0 {
-                return Ok((ImStatusCode::ConstraintError, false));
+                return Ok((ImStatusErrorCode::ConstraintError.into(), false));
             }
 
             // Removing an endpoint from a group with auxiliary ACL
@@ -377,7 +377,7 @@ impl ClusterHandler for GroupsHandler<'_> {
 
                 Ok((ImStatusCode::Success, aux_touched))
             } else {
-                Ok((ImStatusCode::NotFound, false))
+                Ok((ImStatusErrorCode::NotFound.into(), false))
             }
         })?;
 
