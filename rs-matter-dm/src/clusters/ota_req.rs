@@ -159,14 +159,13 @@ impl Provider {
                     for proto in protocols {
                         protos = protos.push(proto)?;
                     }
-                    // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-                    Ok(protos
+                    protos
                         .end()?
                         .hardware_version(Some(dev.hw_ver))?
                         .location(location)?
                         .requestor_can_consent(Some(requestor_can_consent))?
                         .metadata_for_provider(None)?
-                        .end()?)
+                        .end()
                 })
                 .await?;
 
@@ -213,10 +212,9 @@ impl Provider {
             let handle = exchange
                 .ota_software_update_provider()
                 .apply_update_request(self.endpoint, |b| {
-                    // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-                    Ok(b.update_token(Octets(update_token))?
+                    b.update_token(Octets(update_token))?
                         .new_version(new_version)?
-                        .end()?)
+                        .end()
                 })
                 .await?;
 
@@ -258,10 +256,9 @@ impl Provider {
             exchange
                 .ota_software_update_provider()
                 .notify_update_applied(self.endpoint, |b| {
-                    // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-                    Ok(b.update_token(Octets(update_token))?
+                    b.update_token(Octets(update_token))?
                         .software_version(software_version)?
-                        .end()?)
+                        .end()
                 })
                 .await
         }

@@ -492,8 +492,7 @@ async fn provision_group_keys<C: Crypto>(
     exchange
         .group_key_management()
         .key_set_write(0, |b| {
-            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-            Ok(b.group_key_set()?
+            b.group_key_set()?
                 .group_key_set_id(GROUP_KEY_SET_ID)?
                 .group_key_security_policy(GroupKeySecurityPolicyEnum::TrustFirst)?
                 .epoch_key_0(Nullable::some(OctetStr::new(&GROUP_EPOCH_KEY)))?
@@ -506,7 +505,7 @@ async fn provision_group_keys<C: Crypto>(
                     rs_matter::dm::clusters::decl::group_key_management::GroupKeyMulticastPolicyEnum::PerGroupID,
                 )?
                 .end()?
-                .end()?)
+                .end()
         })
         .await?;
 
@@ -524,9 +523,7 @@ async fn provision_group_keys<C: Crypto>(
                 .fabric_index(None)?
                 .end()?;
 
-            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-
-            Ok(map.end()?.end()?.end()?.end()?)
+            map.end()?.end()?.end()?.end()
         })
         .await?;
 
@@ -554,8 +551,7 @@ async fn add_light_to_group<C: Crypto>(
     let handle = exchange
         .groups()
         .add_group(LIGHT_ENDPOINT, |b| {
-            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-            Ok(b.group_id(GROUP_ID)?.group_name("")?.end()?)
+            b.group_id(GROUP_ID)?.group_name("")?.end()
         })
         .await?;
 
@@ -590,9 +586,7 @@ async fn write_switch_group_binding<C: Crypto>(
                 .fabric_index(None)?
                 .end()?;
 
-            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-
-            Ok(bindings.end()?.end()?.end()?.end()?)
+            bindings.end()?.end()?.end()?.end()
         })
         .await?;
 
@@ -797,9 +791,7 @@ async fn write_light_acl<C: Crypto>(
                 .fabric_index(None)?
                 .end()?;
 
-            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-
-            Ok(acl.end()?.end()?.end()?.end()?)
+            acl.end()?.end()?.end()?.end()
         })
         .await?;
 
@@ -839,9 +831,7 @@ async fn write_switch_binding<C: Crypto>(
                 .fabric_index(None)?
                 .end()?;
 
-            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-
-            Ok(bindings.end()?.end()?.end()?.end()?)
+            bindings.end()?.end()?.end()?.end()
         })
         .await?;
 
@@ -906,8 +896,7 @@ async fn press_switch<C: Crypto>(
 
             exchange
                 .group_invoke_with(|b| {
-                    // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-                    Ok(b.push()?
+                    b.push()?
                         .path_from(&CmdPath::new(
                             None,
                             Some(on_off::FULL_CLUSTER.id),
@@ -917,7 +906,7 @@ async fn press_switch<C: Crypto>(
                             w.start_struct(&TLVTag::Context(CmdDataTag::Data as u8))?;
                             w.end_container()
                         })?
-                        .end()?)
+                        .end()
                 })
                 .await?;
 

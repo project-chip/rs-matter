@@ -804,14 +804,12 @@ impl<
                 exchange
                     .web_rtc_transport_requestor()
                     .offer(endpoint, |req| {
-                        // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-                        Ok(req
-                            .web_rtc_session_id(session_id)?
+                        req.web_rtc_session_id(session_id)?
                             .sdp(sdp)?
                             .ice_servers()?
                             .none()
                             .ice_transport_policy(None)?
-                            .end()?)
+                            .end()
                     })
                     .await?;
             }
@@ -820,8 +818,7 @@ impl<
                 exchange
                     .web_rtc_transport_requestor()
                     .answer(endpoint, |req| {
-                        // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-                        Ok(req.web_rtc_session_id(session_id)?.sdp(sdp)?.end()?)
+                        req.web_rtc_session_id(session_id)?.sdp(sdp)?.end()
                     })
                     .await?;
             }
@@ -859,8 +856,7 @@ impl<
                                 .sdpm_line_index(Nullable::none())?
                                 .end()?;
                         }
-                        // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-                        Ok(arr.end()?.end()?)
+                        arr.end()?.end()
                     })
                     .await?;
             }
@@ -870,8 +866,7 @@ impl<
                 exchange
                     .web_rtc_transport_requestor()
                     .end(endpoint, |req| {
-                        // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-                        Ok(req.web_rtc_session_id(session_id)?.reason(reason)?.end()?)
+                        req.web_rtc_session_id(session_id)?.reason(reason)?.end()
                     })
                     .await?;
             }

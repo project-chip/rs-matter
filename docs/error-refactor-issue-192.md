@@ -1686,12 +1686,36 @@ the same PR, these would hide the changes to `dm-core`.
    8 in `im-core/src/client.rs`, and 9 in `transport/src/proto/im.rs`. One of
    the 9 is the closure of `Exchange::group_invoke_with`. Also change the bound
    of the `request` closure in `codegen/src/idl/client.rs`. Update the snapshot.
+
+   **Done, together with commits 3 and 4.** Neither could be a commit of its
+   own after this one, as the checks would fail in between:
+   - Once the closures return `TlvError`, each `Ok(..?)` around a closure's
+     tail is a clippy warning (`needless_question_mark`), as in commit 1.
+   - Once `client.rs` no longer imports the legacy `Error`, the re-export in
+     `error.rs` is an unused import. Nothing else in `error.rs` uses it since
+     `From<Error> for ImStatusCode` was removed at the end of step 7b.
+
+   The snapshot: compared as in commit 1, the only differences are that 22
+   `request` bounds return `tlv::TlvError`, and that 197 `Ok(..?)` are gone
+   from the generated client methods.
+
+   Flash: no change beyond noise. `bloat-check`, against the commit before:
+   thumbv7em `.text` -40 bytes, `.rodata` -16; x86_64 `.text` +272, `.rodata`
+   +8. `bloat-check` links little of the code that changed. For scale, removing
+   the unused `From<Error> for ImStatusCode` alone moved thumbv7em `.text` by
+   40 to 80 bytes, depending on the length of the build path.
 3. **Remove the `TODO: Ok(..?)` wraps** around closures that end on a builder
    call. Search for `` TODO: `Ok(..?)` ``. Three of them (in `light_tests.rs`,
    `onoff_light_switch.rs` and `binding.rs`) are in `group_invoke_with`
    closures, so they can go only because commit 2 changed that bound too.
+
+   **Done in commit 2.** `cargo clippy --fix` removed the 23 wraps outside
+   `codegen`, which were exactly the ones with the TODO comment. The 4 in the
+   `codegen` templates were removed by hand, as clippy does not lint generated
+   code.
 4. **Make the re-export of `Error` in `im-core/src/error.rs` private**, like
-   `ErrorCode`. Today it is `pub(crate) use`, because `client.rs` imports it.
-   After commit 2, `client.rs` no longer needs it, but `From<Error> for
-   ImStatusCode` in `error.rs` still does. So it becomes a plain `use`, not
-   removed.
+   `ErrorCode`.
+
+   **Done in commit 2.** The re-export was removed rather than made private.
+   Only the tests of `error.rs` still use the legacy `Error`, and they import
+   it themselves.

@@ -176,9 +176,7 @@ async fn solicit_offer(runner: &E2eRunner<impl Crypto>) -> Result<u16, Error> {
         .await?
         .web_rtc_transport_provider()
         .solicit_offer(EP, |req| {
-            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
-            Ok(req
-                .stream_usage(StreamUsageEnum::LiveView)?
+            req.stream_usage(StreamUsageEnum::LiveView)?
                 .originating_endpoint_id(PEER_EP)?
                 .video_stream_id(Some(Nullable::none()))?
                 .audio_stream_id(None)?
@@ -192,7 +190,7 @@ async fn solicit_offer(runner: &E2eRunner<impl Crypto>) -> Result<u16, Error> {
                 .none()
                 .audio_streams()?
                 .none()
-                .end()?)
+                .end()
         })
         .await?;
 
