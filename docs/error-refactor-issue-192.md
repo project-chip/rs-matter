@@ -1216,8 +1216,8 @@ application, which knows the concrete type, is the one that branches on e.g.
 ### The bridge
 
 `src/error.rs` holds everything that names the legacy `Error` or `ErrorCode`:
-`From<ErrorCode> for ImStatusCode`, `From<Error> for ImStatusCode` (how `im` and
-`dm` turn a handler's error into a status), `ImStatusCode::to_error_code()`
+`From<ErrorCode> for ImStatusErrorCode` (how `im` and `dm` turn a handler's
+error into a status), `ImStatusCode::to_error_code()`
 (still used by `transport` and `dm`), and `From<ImErrorCode> for ErrorCode`, from
 which `error_type!` makes `From<ImError> for Error`. They have to live here, as
 `rs-matter-utils` cannot see `ImStatusCode`.
@@ -1476,7 +1476,7 @@ in `unit_testing.rs` has to give it.
 - `From<Error> for DmError`, for the handlers in `rs-matter-dm` until the `dm`
   step: the legacy `NoSpace` gives `TlvNoSpace`, so that the IM still splits the
   reply into chunks, and every other legacy code the status it is reported as
-  (`From<ErrorCode> for ImStatusCode`). It uses `Error::convert`, which
+  (`From<ErrorCode> for ImStatusErrorCode`). It uses `Error::convert`, which
   `rs-matter-utils` got for this: like `Error2::convert`, it keeps the legacy
   error as the source with `alloc` and `backtrace`, and its places with
   `error-location`.
@@ -1577,7 +1577,8 @@ pub enum ImStatusCode {
 - The bridges to and from the legacy `ErrorCode` moved to
   `ImStatusErrorCode`: `From<ErrorCode> for ImStatusErrorCode` and
   `ImStatusErrorCode::to_error_code()`, which returns an `ErrorCode` for every
-  failure.
+  failure. `From<ErrorCode> for ImStatusCode` and `From<Error> for
+  ImStatusCode` were removed, as nothing used them after the move.
 
 `Result<(), ImStatusErrorCode>` was considered in place of `ImStatusCode`, and
 not used. `ToTLV` and `FromTLV` are defined in `rs-matter-tlv`, and `Result`
@@ -1642,8 +1643,6 @@ removed the consts.
   with `to_error_code().unwrap_or(..)` in three places: the `transport` step.
 - The `responses` iterators in `im-core` (`attr.rs` and `invoke.rs`) still
   pass `ImError::from` to `map_err` (see "Pass a closure to `map_err`").
-- The layout tests (`code_is_one_byte`, `tlv_codes_keep_their_values`) were
-  run with rustc 1.100 only, not with the MSRV.
 
 ## The struct builders and the `ImClient` closures (step 7c, planned)
 

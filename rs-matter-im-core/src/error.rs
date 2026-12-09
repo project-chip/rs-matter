@@ -145,18 +145,6 @@ impl From<ErrorCode> for ImStatusErrorCode {
     }
 }
 
-impl From<ErrorCode> for ImStatusCode {
-    fn from(e: ErrorCode) -> Self {
-        Self::Error(ImStatusErrorCode::from(e))
-    }
-}
-
-impl From<Error> for ImStatusCode {
-    fn from(value: Error) -> Self {
-        Self::from(value.code())
-    }
-}
-
 impl ImStatusErrorCode {
     /// Convert a failure status to the legacy `ErrorCode`.
     ///
