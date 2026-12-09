@@ -75,8 +75,9 @@ A step is one PR made of small commits, each reviewed on its own.
   which `rs-matter-codegen/src/idl.rs` checks against a snapshot
   (`TOKEN_STREAM_OUTPUT`). To regenerate it, have `test_unit_testing_cluster`
   write `cluster_internal(..).to_string()` to a file, then put that in place of
-  the snapshot. Before that, compare the two token by token (one token per line,
-  then `diff`): every difference should come from the template change.
+  the snapshot. Before that, compare the two: format both with `rustfmt` and
+  compare them word by word (`git diff --no-index --word-diff`). Every
+  difference should come from the template change.
 - To measure flash, build `bloat-check` with `cargo build --release` before and
   after, and compare `size -A`. Build both from paths of the same length: the
   source paths in panic locations go into `.rodata`.
@@ -1230,26 +1231,11 @@ The module is private: `rs-matter-im` glob-re-exports this crate, and a public
 
 ### Left for step 7c
 
-This was first left for the `dm-core` step. It does not depend on `dm-core`, so
-it became a step of its own, 7c, after `dm-core`.
-
 The build closures of `ImClient` (and of `Exchange::group_invoke_with` in
-`transport`) still return the legacy `Error`, the one use of it in `im-core`
-outside of the bridge. They should return `TlvError`, as they only build the
-request. But the closure of a command with fields fills them with the builders
-that `codegen` generates for the cluster structs, which still return `Error`, and
-converting those touches the tail of most cluster handlers (see "Handlers that
-end on a builder call"). Once they return `TlvError`:
-
-1. Switch the 17 closure bounds in `im-core/src/client.rs` and
-   `transport/src/proto/im.rs`, and the bound of the `request` closure of the
-   generated command clients (`codegen/src/idl/client.rs`).
-2. Remove the `Ok(..?)` wraps around closures that end on a builder call: search
-   for `TODO: Ok(..?)`. There are four in the `codegen` templates, and others
-   in `dm/src/clusters/time_sync/client.rs`, `rs-matter/tests/binding.rs`,
-   `tests/src/bin/light_tests.rs` and `examples/src/bin/onoff_light_switch.rs`.
-3. Make the re-export of `Error` in `im-core/src/error.rs` private, like
-   `ErrorCode`.
+`transport`) returned the legacy `Error`. They should return `TlvError`, as they
+only build the request. But they could not until the builders that `codegen`
+generates for the cluster structs returned `TlvError` too. Both were done in
+step 7c; see its record.
 
 ## `rs-matter-dm-core`
 
@@ -1647,91 +1633,59 @@ removed the consts.
 - The `responses` iterators in `im-core` (`attr.rs` and `invoke.rs`) still
   pass `ImError::from` to `map_err` (see "Pass a closure to `map_err`").
 
-## The struct builders and the `ImClient` closures (step 7c, in progress)
+## The struct builders and the closures that build TLV (step 7c)
 
-This step comes after step 7b. It finishes what the `im-core` step left
-(see "Left for step 7c" in its record): the build closures of `ImClient` should
-return `TlvError`, as they only build a request. They cannot while the builders
-that `codegen` generates for the cluster structs return the legacy `Error`,
-because a closure that fills the fields of a command calls those builders. So
-the builders change first.
+### What changed
 
-It was first planned as part of `dm-core`, but it does not depend on `dm-core`.
-It is also mostly mechanical: the change to the builders makes hundreds of
-handler tails need `Ok(..?)` (see "Handlers that end on a builder call"). In
-the same PR, these would hide the changes to `dm-core`.
+`codegen` generates a builder for each struct of a cluster. A builder writes
+the struct as TLV: one method per field, then `end`. Before this step, these
+builders returned the legacy `Error`, although writing TLV can only fail with a
+`TlvError`. They now return `TlvError`.
 
-### Plan
+Two kinds of closures use these builders, and only write TLV. They now return
+`TlvError` too:
 
-1. **The builders return `TlvError`.** Change the struct builder templates in
-   `codegen/src/idl/struct_out.rs` (`end`, `push` and the field setters) to
-   return `TlvError`, and update their tests and the snapshots in
-   `codegen/src/idl.rs`. In the same commit, wrap in `Ok(..?)` each tail that
-   ends on a builder. The wraps cannot go in a commit of their own before the
-   template change: while the builders still return the legacy `Error`, an
-   `Ok(x?)` is a clippy warning (`needless_question_mark`), and the checks fail.
-   A reviewer can look at the template change and then skim the wraps, which
-   are all the same change. Measure `bloat-check` on thumbv7em, as the wraps
-   cost flash.
+- The closures that build the request of an `ImClient` method, e.g. the
+  closure given to `invoke_with`, to `Exchange::group_invoke_with`, or to a
+  command method of a generated cluster client.
+- The closures that write the data of an event, given to
+  `EventEmitter::emit_event`, `OwnEventEmitter::emit_own_event`, and the
+  generated `emit_for` and `emit` of each event. The methods themselves still
+  return the legacy `Error`, because storing an event can also fail for other
+  reasons (see "Left for later" in the `dm-core` record).
 
-   **Done.** The commit adds 282 wraps:
-   251 in `rs-matter-dm`, and 31 in `rs-matter-onboard`, the examples, the
-   integration tests of `rs-matter` and the `tests` crate.
+### The cost: a wrap at the end of many handlers
 
-   Flash went down, not up. `bloat-check`, against the commit before:
-   thumbv7em `.text` -912 bytes (286,640 to 285,728), `.rodata` -16; x86_64
-   `.text` -480, `.rodata` +8. The wraps cost flash, but the builders no
-   longer convert the result of each `TLVBuilder` call with
-   `.map_err(Into::into)`, and in `bloat-check` that saves more than the
-   wraps cost.
-2. **The `ImClient` closures return `TlvError`.** Change the 17 closure bounds:
-   8 in `im-core/src/client.rs`, and 9 in `transport/src/proto/im.rs`. One of
-   the 9 is the closure of `Exchange::group_invoke_with`. Also change the bound
-   of the `request` closure in `codegen/src/idl/client.rs`. Update the snapshot.
+Many cluster handlers return the legacy `Error` and end on a builder call:
 
-   **Done, together with commits 3 and 4.** Neither could be a commit of its
-   own after this one, as the checks would fail in between:
-   - Once the closures return `TlvError`, each `Ok(..?)` around a closure's
-     tail is a clippy warning (`needless_question_mark`), as in commit 1.
-   - Once `client.rs` no longer imports the legacy `Error`, the re-export in
-     `error.rs` is an unused import. Nothing else in `error.rs` uses it since
-     `From<Error> for ImStatusCode` was removed at the end of step 7b.
+```rust
+fn read_foo<P: TLVBuilderParent>(..) -> Result<P, Error> {
+    builder.field(1)?.end()          // before: `end` returned `Error`
+}
+```
 
-   The snapshot: compared as in commit 1, the only differences are that 22
-   `request` bounds return `tlv::TlvError`, and that 197 `Ok(..?)` are gone
-   from the generated client methods.
+Now `end` returns a `TlvError`. A `?` converts an error in the middle of a
+function, but the last expression must already have the right type. So these
+handlers now end with `Ok(builder.field(1)?.end()?)`. This step added about
+220 such wraps, nearly all in `rs-matter-dm`. They stay when the handlers move
+to `DmError` in the `dm` step (16), because a `TlvError` still has to be
+converted into a `DmError` there.
 
-   Flash: no change beyond noise. `bloat-check`, against the commit before:
-   thumbv7em `.text` -40 bytes, `.rodata` -16; x86_64 `.text` +272, `.rodata`
-   +8. `bloat-check` links little of the code that changed. For scale, removing
-   the unused `From<Error> for ImStatusCode` alone moved thumbv7em `.text` by
-   40 to 80 bytes, depending on the length of the build path.
-3. **Remove the `TODO: Ok(..?)` wraps** around closures that end on a builder
-   call. Search for `` TODO: `Ok(..?)` ``. Three of them (in `light_tests.rs`,
-   `onoff_light_switch.rs` and `binding.rs`) are in `group_invoke_with`
-   closures, so they can go only because commit 2 changed that bound too.
+A wrap costs a few bytes of flash, as the value is copied from one `Result`
+into another. But the builders no longer convert each of their TLV calls into
+the legacy `Error`, which saves more. In `bloat-check` on thumbv7em, the change
+to the builders shrank `.text` by about 900 bytes.
 
-   **Done in commit 2.** `cargo clippy --fix` removed the 23 wraps outside
-   `codegen`, which were exactly the ones with the TODO comment. The 4 in the
-   `codegen` templates were removed by hand, as clippy does not lint generated
-   code.
-4. **Make the re-export of `Error` in `im-core/src/error.rs` private**, like
-   `ErrorCode`.
+Where a closure or a helper function only writes TLV, it was changed to
+return `TlvError` rather than given a wrap, e.g. `acl_entry_read_into` in
+`acl.rs` and `write_energy` in `elec_energy_meas.rs`.
 
-   **Done in commit 2.** The re-export was removed rather than made private.
-   Only the tests of `error.rs` still use the legacy `Error`, and they import
-   it themselves.
-5. **The event closures return `TlvError`.** Added to the step after commit 2.
-   The closure that `EventEmitter::emit_event` takes only writes the event, as
-   the closures of `ImClient` only write the request. So it can return
-   `TlvError`, which removes the `Ok(..?)` that commit 1 added around the
-   closures given to the event emitter. `emit_event` itself keeps returning
-   the legacy `Error` (see "Left for later" in the `dm-core` record).
+### How it was done
 
-   **Done.** The bound changed in `EventEmitter` and `OwnEventEmitter`
-   (`dm-core`), in the implementations in `rs-matter-im` (`context.rs`,
-   `lib.rs`, `report.rs`, `events.rs`) and `dm/src/clusters/app/test_util.rs`,
-   and in the `emit_for` and `emit` templates of `codegen/src/idl/event.rs`.
+Three commits, each building and passing the tests on its own:
 
-   The snapshot: the only differences are the bounds of `emit_for` and `emit`
-   for the 3 events of the UnitTesting cluster.
+1. The struct builders return `TlvError`, and the handlers that end on a
+   builder call get the wrap. The `ImClient` and event closures got a wrap
+   for now, as their bounds still asked for the legacy `Error`.
+2. The `ImClient` closures return `TlvError`, and their wraps go.
+3. The event closures return `TlvError`, and their wraps go.
