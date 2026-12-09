@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: `IMStatusCode` is renamed `ImStatusCode` and split in two, so that a type which holds a failure cannot hold `Success`. The new `ImStatusErrorCode` has every status except `Success`. `ImStatusCode` is an enum of `Success` and `Error(ImStatusErrorCode)`
+  * Breaking: `ImErrorCode::Status` and `DmErrorCode::Status` hold an `ImStatusErrorCode`. A handler returns e.g. `DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)`
+  * Breaking: `ImStatusCode` has no `#[repr(u8)]`, so `status as u8` no longer gives the value on the wire. Use `ImStatusCode::to_u8`. `ImStatusErrorCode` keeps `#[repr(u8)]`, and `as u8` on it gives the wire value
+  * Breaking: `ImStatusErrorCode::to_error_code` returns an `ErrorCode`. `ImStatusCode::to_error_code` still returns an `Option`, which is `None` for `Success`
+  * New: `ImStatusCode::error` returns the failure, or `None` for `Success`. `ImStatusCode::result` returns `Ok(())` for `Success` and `Err` with the failure otherwise, for use with `?`. `ImStatusCode` converts from an `ImStatusErrorCode` and from a `Result<(), ImStatusErrorCode>`
+  * New: an `ImStatusErrorCode` converts to `ImError` with `?`. `rs-matter-dm-core` re-exports `ImStatusErrorCode` next to `ImStatusCode`
+  * No status sent to a peer changes
 * Fix: `rs-matter-stack` compiles the operational stack once also in a firmware that runs both `run` (`run_thread`, `run_wifi`) and `run_*_oper`, rather than twice since #700 (#707)
 * Fix: `ConnectNetwork` retries a failed connect too, within `NetCtl::connect_max_time_seconds`, and cancels an attempt still running then, so `NetCtl::connect` is one attempt and needs no retries of its own (#705)
   * Breaking: `connect_with_retries` takes the pauses between the attempts and an optional timeout; `ConnectNetwork` uses `CONNECT_NETWORK_DELAYS_MS`
