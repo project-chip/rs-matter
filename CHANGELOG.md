@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
-* New: `MatterStack::run_wifi_oper_no_net_comm` runs operationally over Wi-Fi without the Network Commissioning handler, for nodes that provision their network out of band (#711)
+* New: a node whose Wi-Fi or Thread network is configured by other means than Matter can run without the Network Commissioning cluster: `MatterStack::run_wifi_no_net_comm` and `run_thread_no_net_comm`, with `wifi_no_net_comm_root_endpoint` and `thread_no_net_comm_root_endpoint`. Their drivers (`WifiNoNetCommDriver`, `ThreadNoNetCommDriver`) give only the diagnostics, no network controller. `rs-matter-dm` adds the `wifi_no_net_comm` and `thread_no_net_comm` tokens of `root_endpoint!` and `clusters!`, and `wifi_no_net_comm_handler` and `thread_no_net_comm_handler`
 * Fix: soundness and robustness fixes from a review of the `unsafe` code
   * Fix: `Vec`'s `IntoIter` dropped elements twice when the `Drop` of one panicked
   * Fix: `IfMutexGuard` and `IfMultiMutexGuard` were `Sync` for data that is not `Sync`

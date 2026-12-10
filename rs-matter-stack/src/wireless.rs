@@ -734,6 +734,9 @@ pub struct PreexistingWireless<S, N, C, M, G> {
 impl<S, N, C, M, G> PreexistingWireless<S, N, C, M, G> {
     /// Create a new `PreexistingWireless` instance with the given network stack,
     /// network interface, network controller and GATT peripheral.
+    ///
+    /// For `run_wifi_no_net_comm` and `run_thread_no_net_comm`, `net_ctl` only has to
+    /// serve the Wi-Fi or Thread diagnostics.
     pub const fn new(net_stack: S, netif: N, net_ctl: C, mdns: M, gatt: G) -> Self {
         Self {
             net_stack,
@@ -756,11 +759,6 @@ where
     pub(crate) gen_diag: &'a dyn GenDiag,
     pub(crate) comm_policy: &'a dyn CommPolicy,
     pub(crate) networks: &'a mut S::Store,
-    /// Whether the operational Network Commissioning handler is chained
-    /// and the deferred-connect replay runs. `false` only on the
-    /// `run_wifi_oper_no_net_comm` path, for nodes that provision their
-    /// network out of band and must not advertise Network Commissioning.
-    pub(crate) net_comm: bool,
     /// The network the task runs.
     pub(crate) net_type: NetworkType,
     /// The BTP transport of the runs that commission over BLE, in the bump arena.
@@ -771,6 +769,22 @@ where
     pub(crate) user_task: U,
     pub(crate) _network: PhantomData<fn() -> T>,
     pub(crate) _net_ctl: PhantomData<fn() -> Q>,
+}
+
+/// The task of `run_wifi_no_net_comm` and `run_thread_no_net_comm`: the operational network
+/// without the Network Commissioning cluster, and so without the networks store.
+pub(crate) struct MatterStackNoNetCommTask<'a, const B: usize, S, E, C, H, K, U>
+where
+    S: StackNetwork,
+    E: Embedding,
+{
+    pub(crate) stack: &'a MatterStack<'a, B, S, E>,
+    pub(crate) gen_diag: &'a dyn GenDiag,
+    pub(crate) comm_policy: &'a dyn CommPolicy,
+    pub(crate) crypto: C,
+    pub(crate) handler: H,
+    pub(crate) kv: K,
+    pub(crate) user_task: U,
 }
 
 /// Runs an operational task until a commissioning window has to be advertised over BLE,

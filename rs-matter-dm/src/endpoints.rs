@@ -31,7 +31,9 @@
 //!   [`wifi_net_handler`] and [`thread_net_handler`] return a chain with these,
 //!   chained on top of a caller-provided handler. [`any_net_handler`] serves the
 //!   Ethernet, Wifi and Thread diagnostics, for a node that picks its network at
-//!   runtime.
+//!   runtime. [`wifi_no_net_comm_handler`] and [`thread_no_net_comm_handler`]
+//!   leave out Network Commissioning, for a node whose network is configured by
+//!   other means than Matter.
 //!
 //! [`eth_sys_handler`], [`wifi_sys_handler`] and [`thread_sys_handler`] combine
 //! the two groups into a single chain for the whole root endpoint. Use the split
@@ -82,6 +84,9 @@ use crate::persist::NETWORKS_KEY;
 ///   cluster. Usually you want `eth;` / `wifi;` / `thread;` instead.
 /// - `eth;` / `wifi;` / `thread;` - same as `sys;` plus the matching Network
 ///   Diagnostics cluster.
+/// - `wifi_no_net_comm;` / `thread_no_net_comm;` - same as `wifi;` / `thread;`
+///   without the Network Commissioning cluster, for a node whose network is
+///   configured by other means than Matter.
 ///
 /// Optional cluster-shape modifiers — supply zero or more, in the order
 /// shown, after the net-type token:
@@ -102,11 +107,11 @@ use crate::persist::NETWORKS_KEY;
 ///   1:1 to [`crate::dm::clusters::eth_diag::Options`]; `packet_counts` and `error_counts` claim
 ///   the Matter `PKTCNT` and `ERRCNT` features.
 /// - `thread_diag(error_counts | mle_counts | mac_counts | active_timestamp | pending_timestamp |
-///   delay, …)` - `thread;` only; shape the Thread Network Diagnostics cluster. Tokens map 1:1 to
-///   [`crate::dm::clusters::thread_diag::Options`]; the `*_counts` ones claim the Matter
-///   `ERRCNT`, `MLECNT` and `MACCNT` features.
-/// - `wifi_diag(error_counts | packet_counts | current_max_rate, …)` - `wifi;` only; shape the
-///   Wi-Fi Network Diagnostics cluster. Tokens map 1:1 to
+///   delay, …)` - `thread;` / `thread_no_net_comm;` only; shape the Thread Network Diagnostics
+///   cluster. Tokens map 1:1 to [`crate::dm::clusters::thread_diag::Options`]; the `*_counts`
+///   ones claim the Matter `ERRCNT`, `MLECNT` and `MACCNT` features.
+/// - `wifi_diag(error_counts | packet_counts | current_max_rate, …)` - `wifi;` /
+///   `wifi_no_net_comm;` only; shape the Wi-Fi Network Diagnostics cluster. Tokens map 1:1 to
 ///   [`crate::dm::clusters::wifi_diag::Options`]; the `*_counts` ones claim the Matter `ERRCNT`
 ///   and `PKTCNT` features.
 ///
@@ -203,6 +208,44 @@ macro_rules! clusters {
             $(, time_sync($($ts_opt),*))?
             ;
             $crate::dm::clusters::net_comm::cluster($crate::dm::clusters::net_comm::NetworkType::Wifi),
+            $crate::dm::clusters::wifi_diag::cluster::<{
+                $crate::__wifi_diag_options!( $($($wd_opt),*)? ).bits()
+            }>(),
+            $($cluster,)*
+        )
+    };
+    (thread_no_net_comm
+        $(, acl($($acl_opt:ident),* $(,)?))?
+        $(, sw_diag($($sw_opt:ident),* $(,)?))?
+        $(, time_sync($($ts_opt:ident),* $(,)?))?
+        $(, thread_diag($($td_opt:ident),* $(,)?))?
+        ; $($cluster:expr $(,)?)*
+    ) => {
+        $crate::clusters!(
+            sys
+            $(, acl($($acl_opt),*))?
+            $(, sw_diag($($sw_opt),*))?
+            $(, time_sync($($ts_opt),*))?
+            ;
+            $crate::dm::clusters::thread_diag::cluster::<{
+                $crate::__thread_diag_options!( $($($td_opt),*)? ).bits()
+            }>(),
+            $($cluster,)*
+        )
+    };
+    (wifi_no_net_comm
+        $(, acl($($acl_opt:ident),* $(,)?))?
+        $(, sw_diag($($sw_opt:ident),* $(,)?))?
+        $(, time_sync($($ts_opt:ident),* $(,)?))?
+        $(, wifi_diag($($wd_opt:ident),* $(,)?))?
+        ; $($cluster:expr $(,)?)*
+    ) => {
+        $crate::clusters!(
+            sys
+            $(, acl($($acl_opt),*))?
+            $(, sw_diag($($sw_opt),*))?
+            $(, time_sync($($ts_opt),*))?
+            ;
             $crate::dm::clusters::wifi_diag::cluster::<{
                 $crate::__wifi_diag_options!( $($($wd_opt),*)? ).bits()
             }>(),
@@ -416,8 +459,9 @@ macro_rules! __time_sync_option_bit {
 
 /// A macro to generate the meta-data for the root endpoint (Endpoint 0).
 ///
-/// Net-type token (pick one): `sys`, `eth`, `wifi`, `thread` — same meaning
-/// as the corresponding tokens on the [`crate::clusters!`] macro.
+/// Net-type token (pick one): `sys`, `eth`, `wifi`, `thread`, `wifi_no_net_comm`,
+/// `thread_no_net_comm` — same meaning as the corresponding tokens on the
+/// [`crate::clusters!`] macro.
 ///
 /// Optional cluster-shape modifiers (in order):
 /// - `acl(aux)` — makes the Access Control cluster advertise the provisional
@@ -430,9 +474,10 @@ macro_rules! __time_sync_option_bit {
 /// - `eth_diag(phy_rate | full_duplex | carrier_detect | time_since_reset | packet_counts |
 ///   error_counts, …)` — `eth` only; shapes the Ethernet Network Diagnostics cluster.
 /// - `thread_diag(error_counts | mle_counts | mac_counts | active_timestamp | pending_timestamp |
-///   delay, …)` — `thread` only; shapes the Thread Network Diagnostics cluster.
-/// - `wifi_diag(error_counts | packet_counts | current_max_rate, …)` — `wifi` only; shapes the
-///   Wi-Fi Network Diagnostics cluster.
+///   delay, …)` — `thread` / `thread_no_net_comm` only; shapes the Thread Network Diagnostics
+///   cluster.
+/// - `wifi_diag(error_counts | packet_counts | current_max_rate, …)` — `wifi` /
+///   `wifi_no_net_comm` only; shapes the Wi-Fi Network Diagnostics cluster.
 ///
 /// See the [`crate::clusters!`] docs for the token semantics.
 ///
@@ -517,18 +562,17 @@ pub type EthNetHandler<'a, H> = NetHandler<
 pub type WifiNetHandler<'a, S, T, H> =
     NetHandler<'a, S, T, wifi_diag::HandlerAdaptor<WifiDiagHandler<'a>>, H>;
 
-/// A type alias for the handler chain returned by
-/// `wifi_oper_handler_no_net_comm()`: the operational root clusters
-/// (General Commissioning, General Diagnostics, Wi-Fi Network Diagnostics)
-/// on top of the handler `H`, without Network Commissioning.
-pub type WifiOperNetHandler<'a, H> = handler_chain_type!(
-    FnMatcher => Async<OperNetHandler<'a, wifi_diag::HandlerAdaptor<WifiDiagHandler<'a>>>>
-    | H
-);
-
 /// A type alias for the handler chain returned by `thread_net_handler()`.
 pub type ThreadNetHandler<'a, S, T, H> =
     NetHandler<'a, S, T, thread_diag::HandlerAdaptor<ThreadDiagHandler<'a>>, H>;
+
+/// A type alias for the handler chain returned by `wifi_no_net_comm_handler()`.
+pub type WifiNoNetCommHandler<'a, H> =
+    NoNetCommHandler<'a, wifi_diag::HandlerAdaptor<WifiDiagHandler<'a>>, H>;
+
+/// A type alias for the handler chain returned by `thread_no_net_comm_handler()`.
+pub type ThreadNoNetCommHandler<'a, H> =
+    NoNetCommHandler<'a, thread_diag::HandlerAdaptor<ThreadDiagHandler<'a>>, H>;
 
 /// A type alias for the handler chain returned by `any_net_handler()`.
 pub type AnyNetHandler<'a, S, T, H> = NetHandler<'a, S, T, AnyDiagHandler<'a>, H>;
@@ -547,7 +591,14 @@ pub type AnyDiagHandler<'a> = handler_chain_type!(
 ///
 /// `S` is the networks store of the primary network interface.
 pub type NetHandler<'a, S, T, N, H> = handler_chain_type!(
-    FnMatcher => net_comm::HandlerAsyncAdaptor<NetCommHandler<'a, S, T>>,
+    FnMatcher => net_comm::HandlerAsyncAdaptor<NetCommHandler<'a, S, T>>
+    | NoNetCommHandler<'a, N, H>
+);
+
+/// A type alias for the operational network clusters of the root endpoint without
+/// Network Commissioning, on top of the handler `H`, which receives everything they
+/// do not match.
+pub type NoNetCommHandler<'a, N, H> = handler_chain_type!(
     FnMatcher => Async<OperNetHandler<'a, N>>
     | H
 );
@@ -692,59 +743,6 @@ where
 }
 
 /// Return a handler for the root endpoint operational network clusters,
-/// chained on top of `next`, **without** the Network Commissioning cluster
-/// and without any access to the persisted networks store.
-///
-/// Use this for nodes that provision their network interface out of band
-/// and must not advertise Network Commissioning at all: with no
-/// Network Commissioning handler in the chain, its commands are not
-/// dispatched, its lifecycle hooks never run, and the deferred-connect
-/// replay from a persisted networks store never happens. Compare
-/// `wifi_net_handler()`, which chains the operational handler underneath
-/// the Network Commissioning handler.
-///
-/// # Arguments:
-/// - `matter`: The `Matter` instance the clusters serve.
-/// - `comm_policy`: The `CommPolicy` implementation.
-/// - `gen_diag`: The `GenDiag` implementation.
-/// - `netif_diag`: The `NetifDiag` implementation.
-/// - `wifi_diag`: The `WifiDiag` implementation.
-/// - `next`: The handler to chain on top of; receives everything not matched here.
-/// - `rand`: A random number generator.
-#[allow(clippy::too_many_arguments)]
-pub fn wifi_oper_handler_no_net_comm<'a, R: Rng, H>(
-    matter: &'a Matter<'a>,
-    comm_policy: &'a dyn CommPolicy,
-    gen_diag: &'a dyn GenDiag,
-    netif_diag: &'a dyn NetifDiag,
-    wifi_diag: &'a dyn WifiDiag,
-    next: H,
-    mut rand: R,
-) -> WifiOperNetHandler<'a, H> {
-    let net_matcher: FnMatcher = |e, c| {
-        e == ROOT_ENDPOINT_ID
-            && (c == GenCommHandler::CLUSTER.id
-                || c == GenDiagHandler::CLUSTER.id
-                || c == WifiDiagHandler::CLUSTER.id)
-    };
-
-    ChainedHandler::new(
-        net_matcher,
-        Async(oper_net_handler(
-            matter,
-            comm_policy,
-            gen_diag,
-            netif_diag,
-            net_matcher,
-            WifiDiagHandler::new(Dataver::new_rand(&mut rand), wifi_diag).adapt(),
-            EmptyHandler,
-            &mut rand,
-        )),
-        next,
-    )
-}
-
-/// Return a handler for the root endpoint operational network clusters,
 /// chained on top of `next`.
 /// Use this handler for devices that use Thread as the Matter Operational Network.
 ///
@@ -873,6 +871,90 @@ where
                     || c == ThreadDiagHandler::CLUSTER.id)
         },
         netw_diag,
+        next,
+        rand,
+    )
+}
+
+/// Return a handler for the root endpoint operational network clusters without
+/// Network Commissioning, chained on top of `next`.
+/// Use this handler for devices that use Wifi as the Matter Operational Network
+/// and have it configured by other means than Matter.
+///
+/// The root endpoint metadata has to leave out Network Commissioning too: see the
+/// `wifi_no_net_comm` token of `root_endpoint!`.
+///
+/// # Arguments:
+/// - `matter`: The `Matter` instance the clusters serve.
+/// - `comm_policy`: The `CommPolicy` implementation.
+/// - `gen_diag`: The `GenDiag` implementation.
+/// - `netif_diag`: The `NetifDiag` implementation.
+/// - `wifi_diag`: The `WifiDiag` implementation.
+/// - `next`: The handler to chain on top of; receives everything not matched here.
+/// - `rand`: A random number generator.
+pub fn wifi_no_net_comm_handler<'a, R: Rng, H>(
+    matter: &'a Matter<'a>,
+    comm_policy: &'a dyn CommPolicy,
+    gen_diag: &'a dyn GenDiag,
+    netif_diag: &'a dyn NetifDiag,
+    wifi_diag: &'a dyn WifiDiag,
+    next: H,
+    mut rand: R,
+) -> WifiNoNetCommHandler<'a, H> {
+    no_net_comm_handler(
+        matter,
+        comm_policy,
+        gen_diag,
+        netif_diag,
+        |e, c| {
+            e == ROOT_ENDPOINT_ID
+                && (c == GenCommHandler::CLUSTER.id
+                    || c == GenDiagHandler::CLUSTER.id
+                    || c == WifiDiagHandler::CLUSTER.id)
+        },
+        WifiDiagHandler::new(Dataver::new_rand(&mut rand), wifi_diag).adapt(),
+        next,
+        rand,
+    )
+}
+
+/// Return a handler for the root endpoint operational network clusters without
+/// Network Commissioning, chained on top of `next`.
+/// Use this handler for devices that use Thread as the Matter Operational Network
+/// and have it configured by other means than Matter.
+///
+/// The root endpoint metadata has to leave out Network Commissioning too: see the
+/// `thread_no_net_comm` token of `root_endpoint!`.
+///
+/// # Arguments:
+/// - `matter`: The `Matter` instance the clusters serve.
+/// - `comm_policy`: The `CommPolicy` implementation.
+/// - `gen_diag`: The `GenDiag` implementation.
+/// - `netif_diag`: The `NetifDiag` implementation.
+/// - `thread_diag`: The `ThreadDiag` implementation.
+/// - `next`: The handler to chain on top of; receives everything not matched here.
+/// - `rand`: A random number generator.
+pub fn thread_no_net_comm_handler<'a, R: Rng, H>(
+    matter: &'a Matter<'a>,
+    comm_policy: &'a dyn CommPolicy,
+    gen_diag: &'a dyn GenDiag,
+    netif_diag: &'a dyn NetifDiag,
+    thread_diag: &'a dyn ThreadDiag,
+    next: H,
+    mut rand: R,
+) -> ThreadNoNetCommHandler<'a, H> {
+    no_net_comm_handler(
+        matter,
+        comm_policy,
+        gen_diag,
+        netif_diag,
+        |e, c| {
+            e == ROOT_ENDPOINT_ID
+                && (c == GenCommHandler::CLUSTER.id
+                    || c == GenDiagHandler::CLUSTER.id
+                    || c == ThreadDiagHandler::CLUSTER.id)
+        },
+        ThreadDiagHandler::new(Dataver::new_rand(&mut rand), thread_diag).adapt(),
         next,
         rand,
     )
@@ -1079,11 +1161,7 @@ fn oper_net_handler<'a, R: Rng, N, T>(
 /// Use `eth_net_handler()`, `wifi_net_handler()` or `thread_net_handler()` instead to get the
 /// appropriate Network Diagnostic handler included in the handler.
 ///
-/// # Arguments:
-/// - `net_matcher`: A matcher for exactly the General Commissioning, General Diagnostics and
-///   `netw_diag` clusters on the root endpoint. It guards the `Async` sub-chain with the three,
-///   and - as the network diagnostics link is at the bottom of that sub-chain - also serves
-///   as the matcher of that link.
+/// See `no_net_comm_handler()` for `net_matcher`.
 #[allow(clippy::too_many_arguments)]
 fn net_handler<'a, R: Rng, S, T, N, H>(
     matter: &'a Matter<'a>,
@@ -1115,20 +1193,54 @@ where
             wireless_diag,
         )
         .adapt(),
-        ChainedHandler::new(
+        no_net_comm_handler(
+            matter,
+            comm_policy,
+            gen_diag,
+            netif_diag,
             net_matcher,
-            Async(oper_net_handler(
-                matter,
-                comm_policy,
-                gen_diag,
-                netif_diag,
-                net_matcher,
-                netw_diag,
-                EmptyHandler,
-                &mut rand,
-            )),
+            netw_diag,
             next,
+            rand,
         ),
+    )
+}
+
+/// Return a handler for the root endpoint operational network clusters without
+/// Network Commissioning, chained on top of `next`.
+///
+/// Use `wifi_no_net_comm_handler()` or `thread_no_net_comm_handler()` instead to get the
+/// appropriate Network Diagnostic handler included in the handler.
+///
+/// # Arguments:
+/// - `net_matcher`: A matcher for exactly the General Commissioning, General Diagnostics and
+///   `netw_diag` clusters on the root endpoint. It guards the `Async` sub-chain with the three,
+///   and - as the network diagnostics link is at the bottom of that sub-chain - also serves
+///   as the matcher of that link.
+#[allow(clippy::too_many_arguments)]
+fn no_net_comm_handler<'a, R: Rng, N, H>(
+    matter: &'a Matter<'a>,
+    comm_policy: &'a dyn CommPolicy,
+    gen_diag: &'a dyn GenDiag,
+    netif_diag: &'a dyn NetifDiag,
+    net_matcher: FnMatcher,
+    netw_diag: N,
+    next: H,
+    rand: R,
+) -> NoNetCommHandler<'a, N, H> {
+    ChainedHandler::new(
+        net_matcher,
+        Async(oper_net_handler(
+            matter,
+            comm_policy,
+            gen_diag,
+            netif_diag,
+            net_matcher,
+            netw_diag,
+            EmptyHandler,
+            rand,
+        )),
+        next,
     )
 }
 
@@ -1415,5 +1527,39 @@ where
             self.net_ctl,
             rand,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::dm::clusters::net_comm;
+    use crate::dm::Endpoint;
+
+    #[test]
+    fn no_net_comm_root_endpoints_leave_out_only_network_commissioning() {
+        const ENDPOINTS: &[(Endpoint, Endpoint)] = &[
+            (
+                root_endpoint!(wifi, wifi_diag(error_counts)),
+                root_endpoint!(wifi_no_net_comm, wifi_diag(error_counts)),
+            ),
+            (
+                root_endpoint!(thread, thread_diag(mle_counts)),
+                root_endpoint!(thread_no_net_comm, thread_diag(mle_counts)),
+            ),
+        ];
+
+        let net_comm_id = net_comm::FULL_CLUSTER.id;
+
+        for (with, without) in ENDPOINTS {
+            assert!(with.clusters.iter().any(|c| c.id == net_comm_id));
+
+            let rest = with
+                .clusters
+                .iter()
+                .filter(|c| c.id != net_comm_id)
+                .map(|c| (c.id, c.feature_map));
+
+            assert!(rest.eq(without.clusters.iter().map(|c| (c.id, c.feature_map))));
+        }
     }
 }
