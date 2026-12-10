@@ -517,6 +517,15 @@ pub type EthNetHandler<'a, H> = NetHandler<
 pub type WifiNetHandler<'a, S, T, H> =
     NetHandler<'a, S, T, wifi_diag::HandlerAdaptor<WifiDiagHandler<'a>>, H>;
 
+/// A type alias for the handler chain returned by
+/// `wifi_oper_handler_no_net_comm()`: the operational root clusters
+/// (General Commissioning, General Diagnostics, Wi-Fi Network Diagnostics)
+/// on top of the handler `H`, without Network Commissioning.
+pub type WifiOperNetHandler<'a, H> = handler_chain_type!(
+    FnMatcher => Async<OperNetHandler<'a, wifi_diag::HandlerAdaptor<WifiDiagHandler<'a>>>>
+    | H
+);
+
 /// A type alias for the handler chain returned by `thread_net_handler()`.
 pub type ThreadNetHandler<'a, S, T, H> =
     NetHandler<'a, S, T, thread_diag::HandlerAdaptor<ThreadDiagHandler<'a>>, H>;
@@ -679,6 +688,59 @@ where
         WifiDiagHandler::new(Dataver::new_rand(&mut rand), wifi_diag).adapt(),
         next,
         rand,
+    )
+}
+
+/// Return a handler for the root endpoint operational network clusters,
+/// chained on top of `next`, **without** the Network Commissioning cluster
+/// and without any access to the persisted networks store.
+///
+/// Use this for nodes that provision their network interface out of band
+/// and must not advertise Network Commissioning at all: with no
+/// Network Commissioning handler in the chain, its commands are not
+/// dispatched, its lifecycle hooks never run, and the deferred-connect
+/// replay from a persisted networks store never happens. Compare
+/// `wifi_net_handler()`, which chains the operational handler underneath
+/// the Network Commissioning handler.
+///
+/// # Arguments:
+/// - `matter`: The `Matter` instance the clusters serve.
+/// - `comm_policy`: The `CommPolicy` implementation.
+/// - `gen_diag`: The `GenDiag` implementation.
+/// - `netif_diag`: The `NetifDiag` implementation.
+/// - `wifi_diag`: The `WifiDiag` implementation.
+/// - `next`: The handler to chain on top of; receives everything not matched here.
+/// - `rand`: A random number generator.
+#[allow(clippy::too_many_arguments)]
+pub fn wifi_oper_handler_no_net_comm<'a, R: Rng, H>(
+    matter: &'a Matter<'a>,
+    comm_policy: &'a dyn CommPolicy,
+    gen_diag: &'a dyn GenDiag,
+    netif_diag: &'a dyn NetifDiag,
+    wifi_diag: &'a dyn WifiDiag,
+    next: H,
+    mut rand: R,
+) -> WifiOperNetHandler<'a, H> {
+    let net_matcher: FnMatcher = |e, c| {
+        e == ROOT_ENDPOINT_ID
+            && (c == GenCommHandler::CLUSTER.id
+                || c == GenDiagHandler::CLUSTER.id
+                || c == WifiDiagHandler::CLUSTER.id)
+    };
+
+    ChainedHandler::new(
+        net_matcher,
+        Async(oper_net_handler(
+            matter,
+            comm_policy,
+            gen_diag,
+            netif_diag,
+            net_matcher,
+            WifiDiagHandler::new(Dataver::new_rand(&mut rand), wifi_diag).adapt(),
+            EmptyHandler,
+            &mut rand,
+        )),
+        next,
     )
 }
 

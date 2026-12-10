@@ -756,6 +756,11 @@ where
     pub(crate) gen_diag: &'a dyn GenDiag,
     pub(crate) comm_policy: &'a dyn CommPolicy,
     pub(crate) networks: &'a mut S::Store,
+    /// Whether the operational Network Commissioning handler is chained
+    /// and the deferred-connect replay runs. `false` only on the
+    /// `run_wifi_oper_no_net_comm` path, for nodes that provision their
+    /// network out of band and must not advertise Network Commissioning.
+    pub(crate) net_comm: bool,
     /// The network the task runs.
     pub(crate) net_type: NetworkType,
     /// The BTP transport of the runs that commission over BLE, in the bump arena.
