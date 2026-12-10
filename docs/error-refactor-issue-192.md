@@ -1716,7 +1716,7 @@ Three commits, each building and passing the tests on its own:
 2. The `ImClient` closures return `TlvError`, and their wraps go.
 3. The event closures return `TlvError`, and their wraps go.
 
-## `KvBlobStore` and `Persist` (step 7d) - in progress
+## `KvBlobStore` and `Persist` (step 7d)
 
 ### The codes
 
@@ -1780,10 +1780,6 @@ name its associated types, so the type would be fixed anyway.
 only with `std`, so it costs no flash on embedded targets. Without it, each of
 the 11 `?` in the two stores would need a `map_err`, for the same result.
 
-The other in-memory stores (`MemKvBlobStore` with `std`, and the test stores in
-`node`, `im`, `dm` and `rs-matter/tests`) return no error. Their `load` panics
-when the value is larger than `buf`. It should return `BufferTooSmall`.
-
 ### Which error each method of `Persist` returns
 
 - `store`, `load` and `load_logged` are generic: they return the error of the
@@ -1798,38 +1794,12 @@ when the value is larger than `buf`. It should return `BufferTooSmall`.
     converted.
   - Any other closure returns the error of its crate: the legacy `Error` until
     the crate is converted.
-- `run` still returns the legacy `Error`. It does nothing, and is called in
-  about 45 places.
 
-### Plan
+### Left for later
 
-1. `KvBlobStoreError` and `KvBlobStoreErrorCode`, and `KvBlobStore` returns
-   `KvBlobStoreError`. Its implementations change with it: in `dm-core`, and
-   the test ones in `node`, `im`, `dm` and `rs-matter/tests`. `Persist` and
-   `load_logged` still return the legacy `Error`, and convert the errors of the
-   store through the bridge.
-
-   **Done.** Two things differed from the plan:
-   - `dm-core` has no `backtrace` feature, so it cannot decide by itself
-     whether to keep the `io::Error`. `utils` got
-     `Error2::new_with_source(code, source)`, which keeps `source` with `alloc`
-     and `backtrace` and drops it otherwise.
-   - Functions that return the legacy `Error` and end on a store call got a
-     wrap, `Ok(store.remove(..)?)`: 8 places in `node-core`, `im`
-     and `dm`, and 3 in `tests`. Where the store call is inside
-     `result.and(..)`, it got `.map_err(Into::into)` instead: `factory_reset`
-     in `node`, and the factory reset in `ota_req.rs`.
-2. The closures of `Persist` and `load_logged` keep the caller's error, and
-   the rest of `Persist` returns `PersistError`. See "Which error each method
-   of `Persist` returns".
-
-   **Done.** It also renamed `KvBlobStoreError` to `PersistError`, added
-   `InvalidValue`, and moved `NoSpace` to the value of the legacy
-   `ResourceExhausted`. The callers:
-   - 18 functions that end on `store_tlv` or `remove` got the wrap
-     `Ok(..?)`: 14 in `dm`, 4 in `node-core`.
-   - 4 decode closures return `PersistError` (`events.rs`, `subscriptions.rs`,
-     `lit.rs`, `session.rs`), and so does the closure of `next_fab_idx` in
-     `fabric.rs`. The closure of `add_load` in `fabric.rs` returns the legacy
-     `Error`, as it also fails when the table of fabrics is full.
-3. Replace this section with a record of the step, and update the CHANGELOG.
+- `Persist::run` returns the legacy `Error`. It does nothing, and is called in
+  about 45 places. Remove it, or give it `PersistError`, when the crates that
+  call it are converted.
+- The in-memory stores (`MemKvBlobStore` with `std`, and the test stores in
+  `node`, `im`, `dm` and `rs-matter/tests`) panic in `load` when the value is
+  larger than `buf`, rather than returning `BufferTooSmall`.

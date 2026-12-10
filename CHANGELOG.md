@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: `KvBlobStore` and `Persist` report the new `PersistError` rather than the legacy `Error`. (#713)
+  * Breaking: an implementation of `KvBlobStore` returns `PersistError`.
+  * Breaking: `Persist::store`, `Persist::load` and `load_logged` return the error of the closure they are given, which a `PersistError` must convert into. `Persist::store_tlv`, `load_tlv` and `remove` return `PersistError`.
+  * Fix: when a cluster handler stores a value with a strict `Persist`, a full storage now converts to the legacy `ResourceExhausted`, which the IM reports as `RESOURCE_EXHAUSTED`. A value too large for the buffer of `Persist` converts to the legacy `BufferTooSmall`, reported as `FAILURE`. Both used to convert to the legacy `NoSpace`, which the IM reads as "the reply is full", so it did not report the failure as the command's status
+  * New: `Error2::new_with_source`, which creates an error for an error of another kind, and keeps it as the source with `alloc` and `backtrace`
 * Breaking: the builders that `codegen` generates for the cluster structs (their field methods, `push` and `end`) return `TlvError` rather than the legacy `Error`. A function that returns `Result<_, Error>` and ends on a builder call converts its result, e.g. `Ok(builder.end()?)` (#709)
   * Breaking: the closures that build a request return `TlvError`: those of `ImClient::read_with`, `write_with`, `invoke_with` and `subscribe_with`, of `read_attr`, `read_attr_with`, `write_attr` and `invoke_cmd`, of `Exchange::group_invoke_with`, and the `request` closure of the command methods of the generated cluster clients. A closure written as `Ok(x?)` returns `x` instead
   * Breaking: the closures that write the data of an event return `TlvError`: those of `EventEmitter::emit_event`, `OwnEventEmitter::emit_own_event`, `Events::push` and the generated `emit_for` and `emit`. The methods still return the legacy `Error`
