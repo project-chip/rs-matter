@@ -213,7 +213,7 @@ pub(crate) fn write_audio_stream<P: TLVBuilderParent>(
     builder: AudioStreamStructBuilder<P>,
     s: &AudioStream,
 ) -> Result<P, Error> {
-    builder
+    Ok(builder
         .audio_stream_id(s.audio_stream_id)?
         .stream_usage(s.stream_usage)?
         .audio_codec(s.audio_codec)?
@@ -222,7 +222,7 @@ pub(crate) fn write_audio_stream<P: TLVBuilderParent>(
         .bit_rate(s.bit_rate)?
         .bit_depth(s.bit_depth)?
         .reference_count(s.reference_count)?
-        .end()
+        .end()?)
 }
 
 pub(crate) fn write_audio_capabilities<P: TLVBuilderParent>(
@@ -244,7 +244,7 @@ pub(crate) fn write_audio_capabilities<P: TLVBuilderParent>(
     for depth in caps.supported_bit_depths {
         depths = depths.push(depth)?;
     }
-    depths.end()?.end()
+    Ok(depths.end()?.end()?)
 }
 
 /// Result of an atomic stream allocation resolution.

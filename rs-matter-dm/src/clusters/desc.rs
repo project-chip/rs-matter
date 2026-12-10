@@ -122,12 +122,12 @@ impl<'a> DescHandler<'a> {
         builder: SemanticTagStructBuilder<P>,
         tag: &SemanticTag<'_>,
     ) -> Result<P, Error> {
-        builder
+        Ok(builder
             .mfg_code(Nullable::new(tag.mfg_code))?
             .namespace_id(tag.namespace_id)?
             .tag(tag.tag)?
             .label(tag.label.map(Nullable::some))?
-            .end()
+            .end()?)
     }
 
     fn with_endpoint<F, R>(ctx: impl ReadContext, f: F) -> Result<R, Error>
@@ -202,19 +202,19 @@ impl ClusterHandler for DescHandler<'_> {
                         .end()?;
                 }
 
-                builder.end()
+                Ok(builder.end()?)
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let Some(dev_type) = endpoint.device_types.get(index as usize) else {
                     return Err(ErrorCode::ConstraintError.into());
                 };
 
-                builder
+                Ok(builder
                     .device_type(dev_type.dtype as _)?
                     .revision(dev_type.drev)?
-                    .end()
+                    .end()?)
             }
-            ArrayAttributeRead::ReadNone(builder) => builder.end(),
+            ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         })
     }
 
@@ -275,7 +275,7 @@ impl ClusterHandler for DescHandler<'_> {
                     builder = Self::push_tag(builder.push()?, tag)?;
                 }
 
-                builder.end()
+                Ok(builder.end()?)
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let Some(tag) = endpoint.semantic_tags.get(index as usize) else {
@@ -284,7 +284,7 @@ impl ClusterHandler for DescHandler<'_> {
 
                 Self::push_tag(builder, tag)
             }
-            ArrayAttributeRead::ReadNone(builder) => builder.end(),
+            ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         })
     }
 

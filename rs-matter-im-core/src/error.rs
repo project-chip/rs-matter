@@ -23,11 +23,6 @@ use crate::{ImStatusCode, ImStatusErrorCode};
 // Only for the bridge to the legacy `Error` below
 use rs_matter_utils::error::ErrorCode;
 
-// TODO: Re-exported for the build closures of `ImClient` (`client.rs`), which return
-// it until the builders that `codegen` generates for the cluster structs return
-// `TlvError`. Make it private then, like `ErrorCode`.
-pub(crate) use rs_matter_utils::error::Error;
-
 rs_matter_utils::error_type!(
     /// The error of `rs-matter-im-core`.
     pub ImError, ImErrorCode
@@ -190,6 +185,8 @@ impl ImStatusCode {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    use rs_matter_utils::error::Error;
 
     #[test]
     fn code_is_one_byte() {

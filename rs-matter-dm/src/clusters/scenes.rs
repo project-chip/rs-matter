@@ -284,7 +284,8 @@ where
 {
     /// Push one AVP element with a `valueUnsigned8` value.
     fn push_u8(self, attr_id: AttrId, value: u8) -> Result<Self, Error> {
-        self.push()?
+        Ok(self
+            .push()?
             .attribute_id(attr_id)?
             .value_unsigned_8(Some(value))?
             .value_signed_8(None)?
@@ -294,12 +295,13 @@ where
             .value_signed_32(None)?
             .value_unsigned_64(None)?
             .value_signed_64(None)?
-            .end()
+            .end()?)
     }
 
     /// Push one AVP element with a `valueUnsigned16` value.
     fn push_u16(self, attr_id: AttrId, value: u16) -> Result<Self, Error> {
-        self.push()?
+        Ok(self
+            .push()?
             .attribute_id(attr_id)?
             .value_unsigned_8(None)?
             .value_signed_8(None)?
@@ -309,7 +311,7 @@ where
             .value_signed_32(None)?
             .value_unsigned_64(None)?
             .value_signed_64(None)?
-            .end()
+            .end()?)
     }
 }
 
@@ -980,7 +982,7 @@ where
         match builder {
             ArrayAttributeRead::ReadAll(arr) => {
                 if !has_state {
-                    return arr.end();
+                    return Ok(arr.end()?);
                 }
 
                 let arr = arr
@@ -993,9 +995,9 @@ where
                     .fabric_index(Some(accessor_fab_idx.get()))?
                     .end()?;
 
-                arr.end()
+                Ok(arr.end()?)
             }
-            ArrayAttributeRead::ReadNone(arr) => arr.end(),
+            ArrayAttributeRead::ReadNone(arr) => Ok(arr.end()?),
             ArrayAttributeRead::ReadOne(_idx, _entry) => {
                 // Indexed single-row reads aren't useful here (we only
                 // emit one row); reject as not found.
@@ -1022,19 +1024,19 @@ where
             || scene_id == RESERVED_SCENE_ID
             || transition_time > MAX_TRANSITION_TIME_MS
         {
-            return response
+            return Ok(response
                 .status(SC_CONSTRAINT_ERROR)?
                 .group_id(group_id)?
                 .scene_id(scene_id)?
-                .end();
+                .end()?);
         }
 
         if !self.group_in_table(fab_idx, endpoint_id, group_id)? {
-            return response
+            return Ok(response
                 .status(SC_INVALID_COMMAND)?
                 .group_id(group_id)?
                 .scene_id(scene_id)?
-                .end();
+                .end()?);
         }
 
         // EFS array payload — stored as the array's value bytes
@@ -1061,11 +1063,11 @@ where
                     let avp = avp?;
                     let aid = avp.attribute_id()?;
                     if let Some(false) = self.clusters.check_scenable(cid, aid) {
-                        return response
+                        return Ok(response
                             .status(SC_INVALID_COMMAND)?
                             .group_id(group_id)?
                             .scene_id(scene_id)?
-                            .end();
+                            .end()?);
                     }
                 }
             }
@@ -1080,11 +1082,11 @@ where
         // An oversized EFS payload is a per-scene capacity failure,
         // surfaced via `SC_INSUFFICIENT_SPACE` (not a transaction error).
         if raw.len() > M {
-            return response
+            return Ok(response
                 .status(SC_INSUFFICIENT_SPACE)?
                 .group_id(group_id)?
                 .scene_id(scene_id)?
-                .end();
+                .end()?);
         }
 
         let status_code = self.state.with(|inner| {
@@ -1111,11 +1113,11 @@ where
             ctx.notify_own_attr_changed(AttributeId::FabricSceneInfo as _);
         }
 
-        response
+        Ok(response
             .status(status_code)?
             .group_id(group_id)?
             .scene_id(scene_id)?
-            .end()
+            .end()?)
     }
 
     /// Insert (or replace) one scene record. `fill` populates the
@@ -1189,7 +1191,7 @@ where
 
         // `SceneID = 0x00` (Global Scene) and `0xFF` are reserved.
         if scene_id == GLOBAL_SCENE_ID || scene_id == RESERVED_SCENE_ID {
-            return response
+            return Ok(response
                 .status(SC_CONSTRAINT_ERROR)?
                 .group_id(group_id)?
                 .scene_id(scene_id)?
@@ -1197,11 +1199,11 @@ where
                 .scene_name(None)?
                 .extension_field_set_structs()?
                 .none()
-                .end();
+                .end()?);
         }
 
         if !self.group_in_table(fab_idx, endpoint_id, group_id)? {
-            return response
+            return Ok(response
                 .status(SC_INVALID_COMMAND)?
                 .group_id(group_id)?
                 .scene_id(scene_id)?
@@ -1209,7 +1211,7 @@ where
                 .scene_name(None)?
                 .extension_field_set_structs()?
                 .none()
-                .end();
+                .end()?);
         }
 
         // Build the response inside the lock so the stored
@@ -1222,7 +1224,7 @@ where
                 .find(|e| e.matches(fab_idx, endpoint_id, group_id, scene_id));
 
             let Some(e) = entry else {
-                return response
+                return Ok(response
                     .status(SC_NOT_FOUND)?
                     .group_id(group_id)?
                     .scene_id(scene_id)?
@@ -1230,7 +1232,7 @@ where
                     .scene_name(None)?
                     .extension_field_set_structs()?
                     .none()
-                    .end();
+                    .end()?);
             };
 
             let opt = response
@@ -1241,7 +1243,7 @@ where
                 .scene_name(Some(""))?
                 .extension_field_set_structs()?;
 
-            Self::write_blob_or_none(opt, &e.extension_fields)?.end()
+            Ok(Self::write_blob_or_none(opt, &e.extension_fields)?.end()?)
         })
     }
 
@@ -1275,19 +1277,19 @@ where
 
         // `SceneID = 0x00` (Global Scene) and `0xFF` are reserved.
         if scene_id == GLOBAL_SCENE_ID || scene_id == RESERVED_SCENE_ID {
-            return response
+            return Ok(response
                 .status(SC_CONSTRAINT_ERROR)?
                 .group_id(group_id)?
                 .scene_id(scene_id)?
-                .end();
+                .end()?);
         }
 
         if !self.group_in_table(fab_idx, endpoint_id, group_id)? {
-            return response
+            return Ok(response
                 .status(SC_INVALID_COMMAND)?
                 .group_id(group_id)?
                 .scene_id(scene_id)?
-                .end();
+                .end()?);
         }
 
         let status: u8 = self.state.with(|inner| {
@@ -1309,11 +1311,11 @@ where
             ctx.notify_own_attr_changed(AttributeId::FabricSceneInfo as _);
         }
 
-        response
+        Ok(response
             .status(status)?
             .group_id(group_id)?
             .scene_id(scene_id)?
-            .end()
+            .end()?)
     }
 
     fn remove_all_scenes<P: TLVBuilderParent>(
@@ -1327,10 +1329,10 @@ where
         let group_id = request.group_id()?;
 
         if !self.group_in_table(fab_idx, endpoint_id, group_id)? {
-            return response
+            return Ok(response
                 .status(SC_INVALID_COMMAND)?
                 .group_id(group_id)?
-                .end();
+                .end()?);
         }
 
         let removed = self.state.with(|inner| {
@@ -1350,7 +1352,7 @@ where
             ctx.notify_own_attr_changed(AttributeId::FabricSceneInfo as _);
         }
 
-        response.status(0)?.group_id(group_id)?.end()
+        Ok(response.status(0)?.group_id(group_id)?.end()?)
     }
 
     /// `StoreScene` capture + commit. Walks the
@@ -1369,19 +1371,19 @@ where
 
         // `SceneID = 0x00` (Global Scene) and `0xFF` are reserved.
         if scene_id == GLOBAL_SCENE_ID || scene_id == RESERVED_SCENE_ID {
-            return response
+            return Ok(response
                 .status(SC_CONSTRAINT_ERROR)?
                 .group_id(group_id)?
                 .scene_id(scene_id)?
-                .end();
+                .end()?);
         }
 
         if !self.group_in_table(fab_idx, endpoint_id, group_id)? {
-            return response
+            return Ok(response
                 .status(SC_INVALID_COMMAND)?
                 .group_id(group_id)?
                 .scene_id(scene_id)?
-                .end();
+                .end()?);
         }
 
         // Capture each scene-aware cluster's EFS struct into the
@@ -1443,11 +1445,11 @@ where
             ctx.notify_own_attr_changed(AttributeId::FabricSceneInfo as _);
         }
 
-        response
+        Ok(response
             .status(status_code)?
             .group_id(group_id)?
             .scene_id(scene_id)?
-            .end()
+            .end()?)
     }
 
     /// `RecallScene` parse + apply: snapshot the stored EFS under
@@ -1542,13 +1544,13 @@ where
         // Reject unknown group with `INVALID_COMMAND`; spec allows
         // `null` for `Capacity` on this failure path.
         if !self.group_in_table(fab_idx, endpoint_id, group_id)? {
-            return response
+            return Ok(response
                 .status(SC_INVALID_COMMAND)?
                 .capacity(Nullable::none())?
                 .group_id(group_id)?
                 .scene_list()?
                 .none()
-                .end();
+                .end()?);
         }
 
         // Build the response inside the lock so scene IDs can be
@@ -1571,7 +1573,7 @@ where
                     e.fab_idx == fab_idx && e.endpoint_id == endpoint_id && e.group_id == group_id
                 })
                 .try_fold(list, |list, e| list.push(&e.scene_id))?;
-            list.end()?.end()
+            Ok(list.end()?.end()?)
         })
     }
 
@@ -1601,21 +1603,21 @@ where
                 || scene_to == GLOBAL_SCENE_ID
                 || scene_to == RESERVED_SCENE_ID)
         {
-            return response
+            return Ok(response
                 .status(SC_CONSTRAINT_ERROR)?
                 .group_identifier_from(group_from)?
                 .scene_identifier_from(scene_from)?
-                .end();
+                .end()?);
         }
 
         if !self.group_in_table(fab_idx, endpoint_id, group_from)?
             || !self.group_in_table(fab_idx, endpoint_id, group_to)?
         {
-            return response
+            return Ok(response
                 .status(SC_INVALID_COMMAND)?
                 .group_identifier_from(group_from)?
                 .scene_identifier_from(scene_from)?
-                .end();
+                .end()?);
         }
 
         let status = self.state.with(|inner| {
@@ -1636,11 +1638,11 @@ where
             ctx.notify_own_attr_changed(AttributeId::FabricSceneInfo as _);
         }
 
-        response
+        Ok(response
             .status(status)?
             .group_identifier_from(group_from)?
             .scene_identifier_from(scene_from)?
-            .end()
+            .end()?)
     }
 }
 

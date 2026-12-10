@@ -70,7 +70,8 @@ impl<'a> ImClient for Exchange<'a> {
         build: B,
     ) -> impl Future<Output = Result<Self::ReadChunk, Error>> + MaybeSend
     where
-        B: FnMut(ReadReqBuilder<Self::ReadSender>) -> Result<Self::ReadSender, Error> + MaybeSend,
+        B: FnMut(ReadReqBuilder<Self::ReadSender>) -> Result<Self::ReadSender, TlvError>
+            + MaybeSend,
     {
         read_with(self, build)
     }
@@ -85,7 +86,7 @@ impl<'a> ImClient for Exchange<'a> {
         build: B,
     ) -> impl Future<Output = Result<Self::WriteHandle, Error>> + MaybeSend
     where
-        B: FnMut(WriteReqBuilder<Self::WriteSender>) -> Result<Self::WriteSender, Error>
+        B: FnMut(WriteReqBuilder<Self::WriteSender>) -> Result<Self::WriteSender, TlvError>
             + MaybeSend,
     {
         write_with(self, timed_timeout_ms, build)
@@ -104,7 +105,7 @@ impl<'a> ImClient for Exchange<'a> {
         build: B,
     ) -> impl Future<Output = Result<Self::InvokeChunk, Error>> + MaybeSend
     where
-        B: FnMut(InvReqBuilder<Self::InvokeSender>) -> Result<Self::InvokeSender, Error>
+        B: FnMut(InvReqBuilder<Self::InvokeSender>) -> Result<Self::InvokeSender, TlvError>
             + MaybeSend,
     {
         invoke_with(self, timed_timeout_ms, build)
@@ -124,7 +125,7 @@ impl<'a> ImClient for Exchange<'a> {
     where
         B: FnMut(
                 SubscribeReqBuilder<Self::SubscribeSender>,
-            ) -> Result<Self::SubscribeSender, Error>
+            ) -> Result<Self::SubscribeSender, TlvError>
             + MaybeSend,
     {
         subscribe_with(self, build)
@@ -152,7 +153,7 @@ impl Exchange<'_> {
     where
         B: for<'x, 'y> FnMut(
             GroupInvokeRequestsBuilder<'x, 'y>,
-        ) -> Result<GroupInvokeRequestsBuilder<'x, 'y>, Error>,
+        ) -> Result<GroupInvokeRequestsBuilder<'x, 'y>, TlvError>,
     {
         self.send_with(|_, wb| {
             let builder =
@@ -1203,7 +1204,7 @@ pub struct SubscribeEstablished {
 
 async fn read_with<'a, B>(exchange: Exchange<'a>, mut build: B) -> Result<ReadRespChunk<'a>, Error>
 where
-    B: FnMut(ReadReqBuilder<ReadSender<'a>>) -> Result<ReadSender<'a>, Error>,
+    B: FnMut(ReadReqBuilder<ReadSender<'a>>) -> Result<ReadSender<'a>, TlvError>,
 {
     // Drives the retransmit loop on the caller's behalf
     // (build closure idempotency contract — same TLV bytes on
@@ -1233,7 +1234,7 @@ async fn write_with<'a, B>(
     mut build: B,
 ) -> Result<WriteRespHandle<'a>, Error>
 where
-    B: FnMut(WriteReqBuilder<WriteSender<'a>>) -> Result<WriteSender<'a>, Error>,
+    B: FnMut(WriteReqBuilder<WriteSender<'a>>) -> Result<WriteSender<'a>, TlvError>,
 {
     let mut sender = write_sender(exchange, timed_timeout_ms).await?;
     loop {
@@ -1265,7 +1266,7 @@ async fn invoke_with<'a, B>(
     mut build: B,
 ) -> Result<InvokeRespChunk<'a>, Error>
 where
-    B: FnMut(InvReqBuilder<InvokeSender<'a>>) -> Result<InvokeSender<'a>, Error>,
+    B: FnMut(InvReqBuilder<InvokeSender<'a>>) -> Result<InvokeSender<'a>, TlvError>,
 {
     // Drives the retransmit loop on the caller's behalf:
     // the `build` closure is (re-)run on every framework attempt
@@ -1301,7 +1302,7 @@ async fn subscribe_with<'a, B>(
     mut build: B,
 ) -> Result<SubscribePrimingChunk<'a>, Error>
 where
-    B: FnMut(SubscribeReqBuilder<SubscribeSender<'a>>) -> Result<SubscribeSender<'a>, Error>,
+    B: FnMut(SubscribeReqBuilder<SubscribeSender<'a>>) -> Result<SubscribeSender<'a>, TlvError>,
 {
     let mut sender = subscribe_sender(exchange).await?;
     loop {

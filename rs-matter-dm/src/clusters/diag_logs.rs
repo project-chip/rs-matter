@@ -488,10 +488,10 @@ fn reply_status<Q: TLVBuilderParent>(
     response: RetrieveLogsResponseBuilder<Q>,
     status: StatusEnum,
 ) -> Result<Q, Error> {
-    response
+    Ok(response
         .status(status)?
         .log_content(Octets(&[]))?
         .utc_time_stamp(None)?
         .time_since_boot(None)?
-        .end()
+        .end()?)
 }

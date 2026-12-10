@@ -1329,12 +1329,12 @@ impl ClusterHandler for TimeSyncHandler<'_> {
             .matter
             .with_state(|state| state.rtc.trusted_time_source())
         {
-            Some(tts) => builder
+            Some(tts) => Ok(builder
                 .non_null()?
                 .fabric_index(tts.fab_idx.get())?
                 .node_id(tts.node_id)?
                 .endpoint(tts.endpoint)?
-                .end(),
+                .end()?),
             None => builder.null().map_err(Into::into),
         }
     }
@@ -1388,7 +1388,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                         array_opt = Some(next);
                         Ok(())
                     })?;
-                unwrap!(array_opt.take()).end()
+                Ok(unwrap!(array_opt.take()).end()?)
             }
             ArrayAttributeRead::ReadOne(index, item_builder) => {
                 let mut item_opt = Some(item_builder);
@@ -1411,7 +1411,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                     })?;
                 returned.ok_or_else(|| ErrorCode::ConstraintError.into())
             }
-            ArrayAttributeRead::ReadNone(array) => array.end(),
+            ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 
@@ -1436,7 +1436,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                         array_opt = Some(next);
                         Ok(())
                     })?;
-                unwrap!(array_opt.take()).end()
+                Ok(unwrap!(array_opt.take()).end()?)
             }
             ArrayAttributeRead::ReadOne(index, item_builder) => {
                 let mut item_opt = Some(item_builder);
@@ -1459,7 +1459,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                     })?;
                 returned.ok_or_else(|| ErrorCode::ConstraintError.into())
             }
-            ArrayAttributeRead::ReadNone(array) => array.end(),
+            ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 
@@ -1634,7 +1634,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         ctx.notify_own_attr_changed(AttributeId::TimeZone as _);
         ctx.notify_own_attr_changed(AttributeId::DSTOffset as _);
 
-        response.dst_offset_required(dst_offset_required)?.end()
+        Ok(response.dst_offset_required(dst_offset_required)?.end()?)
     }
 
     fn handle_set_dst_offset(

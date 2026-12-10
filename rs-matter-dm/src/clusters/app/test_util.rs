@@ -24,6 +24,7 @@ use crate::dm::{AttrChangeNotifier, AttrId, ClusterId, EndptId, EventEmitter, Ev
 use crate::error::Error;
 use crate::im::{EventData, EventNumber, EventPriority};
 use crate::persist::{DummyKvBlobStore, SharedKvBlobStore};
+use crate::tlv::TlvError;
 use crate::utils::storage::Vec;
 use crate::utils::sync::blocking::Mutex;
 use rs_matter_im::events::Events;
@@ -107,7 +108,7 @@ impl EventEmitter for RecordingEvents {
         f: F,
     ) -> Result<EventNumber, Error>
     where
-        F: FnOnce(EventTLVWrite<'_>) -> Result<(), Error>,
+        F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
         let buf = Mutex::new(crate::utils::cell::RefCell::new([0; 64]));
         let kv = SharedKvBlobStore::new(DummyKvBlobStore, &buf);

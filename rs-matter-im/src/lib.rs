@@ -55,7 +55,8 @@ use crate::subscriptions::{
     Subscriptions, SubscriptionsBuffers, DEFAULT_MAX_SUBSCRIPTIONS,
 };
 use crate::tlv::{
-    get_root_node_struct, FromTLV, Nullable, TLVElement, TLVTag, TLVWrite, TlvErrorCode, ToTLV,
+    get_root_node_struct, FromTLV, Nullable, TLVElement, TLVTag, TLVWrite, TlvError, TlvErrorCode,
+    ToTLV,
 };
 use crate::transport::exchange::{Exchange, ExchangeId};
 use crate::transport::MAX_TX_UDP_PAYLOAD_SIZE;
@@ -491,7 +492,7 @@ where
             EventPriority::Critical,
             |mut tw| {
                 tw.start_struct(&EVENT_DATA_TAG)?;
-                Ok(tw.end_container()?)
+                tw.end_container()
             },
         )?;
 
@@ -1805,7 +1806,7 @@ where
         f: F,
     ) -> Result<u64, Error>
     where
-        F: FnOnce(EventTLVWrite<'_>) -> Result<(), Error>,
+        F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
         let event_number =
             self.state
@@ -1833,7 +1834,7 @@ where
         let result = self.emit_event(endpoint_id, cluster_id, event_id, priority, |mut tw| {
             tw.start_struct(&EVENT_DATA_TAG)?;
             tw.u32(&TLVTag::Context(0), value)?;
-            Ok(tw.end_container()?)
+            tw.end_container()
         });
 
         if let Err(e) = &result {

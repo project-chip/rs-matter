@@ -246,15 +246,15 @@ impl ClusterHandler for GroupsHandler<'_> {
 
         // Validate constraints
         if (group_id == 0) || (group_name.len() > 16) {
-            return response
+            return Ok(response
                 .status(ImStatusErrorCode::ConstraintError as u8)?
                 .group_id(group_id)?
-                .end();
+                .end()?);
         }
 
         let status = self.add_group(&ctx, fab_idx, group_id, group_name)?;
 
-        response.status(status.to_u8())?.group_id(group_id)?.end()
+        Ok(response.status(status.to_u8())?.group_id(group_id)?.end()?)
     }
 
     fn handle_view_group<P: TLVBuilderParent>(
@@ -268,11 +268,11 @@ impl ClusterHandler for GroupsHandler<'_> {
 
         // Validate constraints
         if group_id == 0 {
-            return response
+            return Ok(response
                 .status(ImStatusErrorCode::ConstraintError as u8)?
                 .group_id(group_id)?
                 .group_name("")?
-                .end();
+                .end()?);
         }
 
         ctx.transaction_id().with_state(self.matter, |state| {
@@ -282,19 +282,19 @@ impl ClusterHandler for GroupsHandler<'_> {
             let endpoint_id = ctx.cmd().endpoint_id;
             if let Some(entry) = fabric.groups().get(group_id) {
                 if entry.endpoints.contains(&endpoint_id) {
-                    return response
+                    return Ok(response
                         .status(ImStatusCode::Success.to_u8())?
                         .group_id(group_id)?
                         .group_name(entry.group_name.as_str())?
-                        .end();
+                        .end()?);
                 }
             }
 
-            response
+            Ok(response
                 .status(ImStatusErrorCode::NotFound as u8)?
                 .group_id(group_id)?
                 .group_name("")?
-                .end()
+                .end()?)
         })
     }
 
@@ -334,7 +334,7 @@ impl ClusterHandler for GroupsHandler<'_> {
                 }
             }
 
-            group_list.end()?.end()
+            Ok(group_list.end()?.end()?)
         })
     }
 
@@ -388,7 +388,7 @@ impl ClusterHandler for GroupsHandler<'_> {
             self.notify_aux(&ctx, fab_idx);
         }
 
-        response.status(status.to_u8())?.group_id(group_id)?.end()
+        Ok(response.status(status.to_u8())?.group_id(group_id)?.end()?)
     }
 
     fn handle_remove_all_groups(&self, ctx: impl InvokeContext) -> Result<(), Error> {

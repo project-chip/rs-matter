@@ -481,7 +481,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
                 for s in snapshot.iter() {
                     b = write_audio_stream(b.push()?, s)?;
                 }
-                b.end()
+                Ok(b.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(s) = snapshot.get(idx as usize) else {
@@ -489,7 +489,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
                 };
                 write_audio_stream(b, s)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -598,7 +598,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
             self.validate(request.bit_depth())?,
         );
         let stream_id = self.allocate_stream(&params).await?;
-        response.audio_stream_id(stream_id)?.end()
+        Ok(response.audio_stream_id(stream_id)?.end()?)
     }
 
     async fn handle_audio_stream_deallocate(

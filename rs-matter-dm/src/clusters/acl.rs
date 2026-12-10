@@ -29,7 +29,7 @@ use crate::dm::{
 };
 use crate::error::{Error, ErrorCode};
 use crate::fabric::{Fabric, FabricPersist, Fabrics};
-use crate::tlv::{Nullable, TLVArray, TLVBuilderParent};
+use crate::tlv::{Nullable, TLVArray, TLVBuilderParent, TlvError};
 use crate::utils::init::{stack_try_pin_init, Init, IntoFallibleInit};
 use crate::utils::storage::Vec;
 use crate::{with, Matter};
@@ -84,16 +84,21 @@ impl<'a> AclHandler<'a> {
                     )?;
                 }
 
-                builder.end()
+                Ok(builder.end()?)
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let Some((fab_idx, entry)) = acls.nth(index as usize) else {
                     return Err(ErrorCode::ConstraintError.into());
                 };
 
-                acl_entry_read_into(entry, attr.fab_idx, Some(fab_idx.get()), builder)
+                Ok(acl_entry_read_into(
+                    entry,
+                    attr.fab_idx,
+                    Some(fab_idx.get()),
+                    builder,
+                )?)
             }
-            ArrayAttributeRead::ReadNone(builder) => builder.end(),
+            ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
     }
 
@@ -159,7 +164,7 @@ impl<'a> AclHandler<'a> {
 
         let same_fab_idx = accessing_fab_idx == fab_idx.get();
 
-        builder
+        Ok(builder
             .privilege(same_fab_idx.then_some(AccessControlEntryPrivilegeEnum::Operate))?
             .auth_mode(same_fab_idx.then_some(AccessControlEntryAuthModeEnum::Group))?
             .subjects()?
@@ -192,7 +197,7 @@ impl<'a> AclHandler<'a> {
             })?
             .auxiliary_type(same_fab_idx.then_some(AccessControlAuxiliaryTypeEnum::Groupcast))?
             .fabric_index(Some(fab_idx.get()))?
-            .end()
+            .end()?)
     }
 }
 
@@ -271,7 +276,7 @@ impl ClusterHandler for AclHandler<'_> {
                             )?;
                         }
 
-                        builder.end()
+                        Ok(builder.end()?)
                     }
                     ArrayAttributeRead::ReadOne(index, builder) => {
                         let Some((fabric, group_id, endpoints)) = entries.nth(index as usize)
@@ -287,7 +292,7 @@ impl ClusterHandler for AclHandler<'_> {
                             builder,
                         )
                     }
-                    ArrayAttributeRead::ReadNone(builder) => builder.end(),
+                    ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
                 }
             })
         }
@@ -297,9 +302,9 @@ impl ClusterHandler for AclHandler<'_> {
             let _ = ctx;
 
             match builder {
-                ArrayAttributeRead::ReadAll(builder) => builder.end(),
+                ArrayAttributeRead::ReadAll(builder) => Ok(builder.end()?),
                 ArrayAttributeRead::ReadOne(_, _) => Err(ErrorCode::ConstraintError.into()),
-                ArrayAttributeRead::ReadNone(builder) => builder.end(),
+                ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
             }
         }
     }
@@ -637,7 +642,7 @@ fn acl_entry_read_into<P: TLVBuilderParent>(
     accessing_fab_idx: u8,
     fab_idx: Option<u8>,
     builder: AccessControlEntryStructBuilder<P>,
-) -> Result<P, Error> {
+) -> Result<P, TlvError> {
     let same_fab_idx = Some(accessing_fab_idx) == fab_idx;
 
     builder

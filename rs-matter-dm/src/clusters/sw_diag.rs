@@ -374,7 +374,7 @@ impl ClusterHandler for SwDiagHandler<'_> {
                     array_opt = Some(next);
                     Ok(())
                 })?;
-                unwrap!(array_opt.take()).end()
+                Ok(unwrap!(array_opt.take()).end()?)
             }
             ArrayAttributeRead::ReadOne(index, item_builder) => {
                 // Walk the implementor's thread list looking for the
@@ -403,7 +403,7 @@ impl ClusterHandler for SwDiagHandler<'_> {
                 })?;
                 returned.ok_or_else(|| ErrorCode::ConstraintError.into())
             }
-            ArrayAttributeRead::ReadNone(array) => array.end(),
+            ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 

@@ -296,7 +296,7 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
 
         self.set_state(PlaybackStateEnum::Playing, ctx);
 
-        response.status(StatusEnum::Success)?.data(None)?.end()
+        Ok(response.status(StatusEnum::Success)?.data(None)?.end()?)
     }
 
     async fn handle_pause<P: TLVBuilderParent>(
@@ -308,7 +308,7 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
 
         self.set_state(PlaybackStateEnum::Paused, ctx);
 
-        response.status(StatusEnum::Success)?.data(None)?.end()
+        Ok(response.status(StatusEnum::Success)?.data(None)?.end()?)
     }
 
     async fn handle_stop<P: TLVBuilderParent>(
@@ -320,7 +320,7 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
 
         self.set_state(PlaybackStateEnum::NotPlaying, ctx);
 
-        response.status(StatusEnum::Success)?.data(None)?.end()
+        Ok(response.status(StatusEnum::Success)?.data(None)?.end()?)
     }
 
     async fn handle_start_over<P: TLVBuilderParent>(
@@ -514,10 +514,10 @@ impl content_launcher::ClusterAsyncHandler for ContentHandler {
     ) -> Result<P, Error> {
         info!("Launching URL: {}", request.content_url()?);
 
-        response
+        Ok(response
             .status(content_launcher::StatusEnum::Success)?
             .data(None)?
-            .end()
+            .end()?)
     }
 
     async fn handle_launch_content<P: TLVBuilderParent>(
@@ -528,10 +528,10 @@ impl content_launcher::ClusterAsyncHandler for ContentHandler {
     ) -> Result<P, Error> {
         info!("Launching content: {:?}", request.data()?);
 
-        response
+        Ok(response
             .status(content_launcher::StatusEnum::Success)?
             .data(None)?
-            .end()
+            .end()?)
     }
 
     // `ContentReplicationRequest` and `PlayPreset` are `ContentLauncher`
@@ -597,8 +597,8 @@ impl keypad_input::ClusterAsyncHandler for KeypadInputHandler {
             request.key_code()?
         );
 
-        response
+        Ok(response
             .status(keypad_input::StatusEnum::UnsupportedKey)?
-            .end()
+            .end()?)
     }
 }

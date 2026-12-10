@@ -679,7 +679,7 @@ where
                     array = Self::write_option(array.push()?, option)?;
                 }
 
-                array.end()
+                Ok(array.end()?)
             }
             ArrayAttributeRead::ReadOne(index, item) => {
                 let Some(option) = modes.get(index as usize) else {
@@ -688,7 +688,7 @@ where
 
                 Self::write_option(item, option)
             }
-            ArrayAttributeRead::ReadNone(array) => array.end(),
+            ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 
@@ -710,7 +710,7 @@ where
                 .end()?;
         }
 
-        tags.end()?.end()
+        Ok(tags.end()?.end()?)
     }
 
     /// Serve a `ChangeToMode` invocation.
@@ -994,7 +994,7 @@ macro_rules! derived_mode_cluster {
                 P: TLVBuilderParent,
             {
                 fn write_response(self, status: u8, text: Option<&str>) -> Result<P, Error> {
-                    self.status(status)?.status_text(text)?.end()
+                    Ok(self.status(status)?.status_text(text)?.end()?)
                 }
             }
 

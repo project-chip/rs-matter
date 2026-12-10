@@ -125,7 +125,7 @@ impl NeighborTable {
         &self,
         builder: NeighborTableStructBuilder<P>,
     ) -> Result<P, Error> {
-        builder
+        Ok(builder
             .ext_address(self.ext_address)?
             .age(self.age)?
             .rloc_16(self.rloc16)?
@@ -140,7 +140,7 @@ impl NeighborTable {
             .full_thread_device(self.full_thread_device)?
             .full_network_data(self.full_network_data)?
             .is_child(self.is_child)?
-            .end()
+            .end()?)
     }
 }
 
@@ -166,7 +166,7 @@ impl RouteTable {
         &self,
         builder: RouteTableStructBuilder<P>,
     ) -> Result<P, Error> {
-        builder
+        Ok(builder
             .ext_address(self.ext_address)?
             .rloc_16(self.rloc16)?
             .router_id(self.router_id)?
@@ -177,7 +177,7 @@ impl RouteTable {
             .age(self.age)?
             .allocated(self.allocated)?
             .link_established(self.link_established)?
-            .end()
+            .end()?)
     }
 }
 
@@ -213,7 +213,7 @@ impl OperationalDatasetComponents {
         &self,
         builder: OperationalDatasetComponentsBuilder<P>,
     ) -> Result<P, Error> {
-        builder
+        Ok(builder
             .active_timestamp_present(self.active_timestamp_present)?
             .pending_timestamp_present(self.pending_timestamp_present)?
             .master_key_present(self.master_key_present)?
@@ -226,7 +226,7 @@ impl OperationalDatasetComponents {
             .pskc_present(self.pskc_present)?
             .security_policy_present(self.security_policy_present)?
             .channel_mask_present(self.channel_mask_present)?
-            .end()
+            .end()?)
     }
 }
 
@@ -755,7 +755,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
                     Ok(())
                 })?;
 
-                unwrap!(builder).end()
+                Ok(unwrap!(builder).end()?)
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let mut builder = Some(builder);
@@ -778,7 +778,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
                     Err(ErrorCode::ConstraintError.into())
                 }
             }
-            ArrayAttributeRead::ReadNone(builder) => builder.end(),
+            ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
     }
 
@@ -797,7 +797,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
                     Ok(())
                 })?;
 
-                unwrap!(builder).end()
+                Ok(unwrap!(builder).end()?)
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let mut builder = Some(builder);
@@ -820,7 +820,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
                     Err(ErrorCode::ConstraintError.into())
                 }
             }
-            ArrayAttributeRead::ReadNone(builder) => builder.end(),
+            ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
     }
 
@@ -851,11 +851,11 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
     ) -> Result<P, Error> {
         let security_policy = self.diag.security_policy()?;
         if let Some(security_policy) = security_policy {
-            builder
+            Ok(builder
                 .non_null()?
                 .rotation_time(security_policy.rotation_time)?
                 .flags(security_policy.flags)?
-                .end()
+                .end()?)
         } else {
             Ok(builder.null()?)
         }

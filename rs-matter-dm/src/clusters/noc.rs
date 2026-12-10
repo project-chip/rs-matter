@@ -129,14 +129,14 @@ impl ClusterHandler for NocHandler<'_> {
             fabric: &Fabric,
             builder: NOCStructBuilder<P>,
         ) -> Result<P, Error> {
-            builder
+            Ok(builder
                 .noc(Octets::new(fabric.noc()))?
                 .icac(Nullable::new(
                     (!fabric.icac().is_empty()).then(|| Octets::new(fabric.icac())),
                 ))?
                 .vvsc((!fabric.vvsc().is_empty()).then(|| Octets::new(fabric.vvsc())))?
                 .fabric_index(Some(fabric.fab_idx().get()))?
-                .end()
+                .end()?)
         }
 
         let attr = ctx.attr();
@@ -162,7 +162,7 @@ impl ClusterHandler for NocHandler<'_> {
                         builder = read_into(fabric, builder.push()?)?;
                     }
 
-                    builder.end()
+                    Ok(builder.end()?)
                 }
                 ArrayAttributeRead::ReadOne(index, builder) => {
                     if let Some(fabric) = fabrics.nth(index as _) {
@@ -171,7 +171,7 @@ impl ClusterHandler for NocHandler<'_> {
                         Err(ErrorCode::ConstraintError.into())
                     }
                 }
-                ArrayAttributeRead::ReadNone(builder) => builder.end(),
+                ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
             }
         })
     }
@@ -191,7 +191,7 @@ impl ClusterHandler for NocHandler<'_> {
             // Empty `root_ca` might happen in the E2E tests
             let root_ca_cert = CertRef::new(TLVElement::new(fabric.root_ca()));
 
-            builder
+            Ok(builder
                 .root_public_key(Octets::new(root_ca_cert.pubkey()?))?
                 .vendor_id(fabric.vendor_id())?
                 .fabric_id(fabric.fabric_id())?
@@ -202,7 +202,7 @@ impl ClusterHandler for NocHandler<'_> {
                         .then(|| Octets::new(fabric.vid_verification_statement())),
                 )?
                 .fabric_index(Some(fabric.fab_idx().get()))?
-                .end()
+                .end()?)
         }
 
         let attr = ctx.attr();
@@ -219,7 +219,7 @@ impl ClusterHandler for NocHandler<'_> {
                         builder = read_into(fabric, builder.push()?)?;
                     }
 
-                    builder.end()
+                    Ok(builder.end()?)
                 }
                 ArrayAttributeRead::ReadOne(index, builder) => {
                     let fabric = fabrics.nth(index as _);
@@ -230,7 +230,7 @@ impl ClusterHandler for NocHandler<'_> {
                         Err(ErrorCode::ConstraintError.into())
                     }
                 }
-                ArrayAttributeRead::ReadNone(builder) => builder.end(),
+                ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
             }
         })
     }
@@ -585,11 +585,11 @@ impl ClusterHandler for NocHandler<'_> {
             )?;
         }
 
-        response
+        Ok(response
             .status_code(status)?
             .fabric_index(added_fab_idx)?
             .debug_text(None)?
-            .end()
+            .end()?)
     }
 
     fn handle_update_noc<P: TLVBuilderParent>(
@@ -632,11 +632,11 @@ impl ClusterHandler for NocHandler<'_> {
         // UpdateNOC mutates the NOCs / Fabrics lists for the calling fabric
         ctx.notify_own_cluster_changed();
 
-        response
+        Ok(response
             .status_code(status)?
             .fabric_index(Some(ctx.cmd().fab_idx))?
             .debug_text(None)?
-            .end()
+            .end()?)
     }
 
     fn handle_update_fabric_label<P: TLVBuilderParent>(
@@ -686,11 +686,11 @@ impl ClusterHandler for NocHandler<'_> {
         // UpdateFabricLabel mutates the Fabrics list
         ctx.notify_own_cluster_changed();
 
-        response
+        Ok(response
             .status_code(status)?
             .fabric_index(updated_fab_idx)?
             .debug_text(None)?
-            .end()
+            .end()?)
     }
 
     fn handle_remove_fabric<P: TLVBuilderParent>(
@@ -725,11 +725,11 @@ impl ClusterHandler for NocHandler<'_> {
             NodeOperationalCertStatusEnum::InvalidFabricIndex
         };
 
-        response
+        Ok(response
             .status_code(status)?
             .fabric_index(Some(fab_idx.get()))?
             .debug_text(None)?
-            .end()
+            .end()?)
     }
 
     fn handle_add_trusted_root_certificate(
@@ -952,11 +952,11 @@ impl ClusterHandler for NocHandler<'_> {
                 .secret_key(fabric.secret_key())?
                 .sign(&tbs_buf[..len], signature)?;
 
-            response
+            Ok(response
                 .fabric_index(fab_idx.get())?
                 .fabric_binding_version(FABRIC_BINDING_VERSION_1)?
                 .signature(Octets::new(signature.access()))?
-                .end()
+                .end()?)
         })
     }
 }

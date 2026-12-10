@@ -50,7 +50,7 @@ use crate::dm::{
 };
 use crate::error::Error;
 use crate::im::EnergyMilliWh;
-use crate::tlv::{Nullable, NullableBuilder, TLVBuilderParent};
+use crate::tlv::{Nullable, NullableBuilder, TLVBuilderParent, TlvError};
 use crate::utils::futures::{select, Either};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Signal};
 
@@ -497,10 +497,10 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, EnergyMeasurementStructBuilder<P>>,
     ) -> Result<P, Error> {
-        match self.cumulative_imported() {
-            Some(reading) => write_energy(builder.non_null()?, &reading),
-            None => builder.null().map_err(Into::into),
-        }
+        Ok(match self.cumulative_imported() {
+            Some(reading) => write_energy(builder.non_null()?, &reading)?,
+            None => builder.null()?,
+        })
     }
 
     /// Energy imported during the most recent measurement period.
@@ -509,10 +509,10 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, EnergyMeasurementStructBuilder<P>>,
     ) -> Result<P, Error> {
-        match self.periodic_imported() {
-            Some(reading) => write_energy(builder.non_null()?, &reading),
-            None => builder.null().map_err(Into::into),
-        }
+        Ok(match self.periodic_imported() {
+            Some(reading) => write_energy(builder.non_null()?, &reading)?,
+            None => builder.null()?,
+        })
     }
 
     /// When the lifetime counters were last reset, or null if never.
@@ -528,13 +528,13 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
             return builder.null().map_err(Into::into);
         };
 
-        builder
+        Ok(builder
             .non_null()?
             .imported_reset_timestamp(Some(Nullable::new(reset.utc)))?
             .exported_reset_timestamp(None)?
             .imported_reset_systime(Some(Nullable::new(reset.systime)))?
             .exported_reset_systime(None)?
-            .end()
+            .end()?)
     }
 }
 
@@ -545,7 +545,7 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
 fn write_energy<P>(
     builder: EnergyMeasurementStructBuilder<P>,
     reading: &EnergyMeasurement,
-) -> Result<P, Error>
+) -> Result<P, TlvError>
 where
     P: TLVBuilderParent,
 {

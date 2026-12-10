@@ -527,7 +527,7 @@ impl Providers {
                 .iter()
                 .filter(|p| fab_filter.is_none_or(|f| p.fab_idx == f));
 
-            match builder {
+            Ok(match builder {
                 ArrayAttributeRead::ReadAll(mut array) => {
                     for p in iter {
                         array = array
@@ -537,7 +537,7 @@ impl Providers {
                             .fabric_index(Some(p.fab_idx.get()))?
                             .end()?;
                     }
-                    array.end()
+                    array.end()?
                 }
                 ArrayAttributeRead::ReadOne(index, item) => {
                     let Some(p) = iter.nth(index as usize) else {
@@ -546,10 +546,10 @@ impl Providers {
                     item.provider_node_id(p.node_id)?
                         .endpoint(p.endpoint)?
                         .fabric_index(Some(p.fab_idx.get()))?
-                        .end()
+                        .end()?
                 }
-                ArrayAttributeRead::ReadNone(array) => array.end(),
-            }
+                ArrayAttributeRead::ReadNone(array) => array.end()?,
+            })
         })
     }
 }

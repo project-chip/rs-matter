@@ -62,7 +62,7 @@ fn event(e: &Event, entities: &EntityContext, context: &IdlGenerateContext) -> T
 
             pub fn emit_for<F>(emitter: impl #krate::dm::EventEmitter, endpoint_id: #krate::dm::EndptId, f: F) -> Result<#krate::dm::EventNumber, #krate::error::Error>
             where
-                F: FnOnce(#name_builder<#krate::dm::EventTLVWrite<'_>>) -> Result<#krate::dm::EventTLVWrite<'_>, #krate::error::Error>,
+                F: FnOnce(#name_builder<#krate::dm::EventTLVWrite<'_>>) -> Result<#krate::dm::EventTLVWrite<'_>, #krate::tlv::TlvError>,
             {
                 emitter.emit_event(
                     endpoint_id,
@@ -79,7 +79,7 @@ fn event(e: &Event, entities: &EntityContext, context: &IdlGenerateContext) -> T
 
             pub fn emit<F>(emitter: impl #krate::dm::OwnEventEmitter, f: F) -> Result<#krate::dm::EventNumber, #krate::error::Error>
             where
-                F: FnOnce(#name_builder<#krate::dm::EventTLVWrite<'_>>) -> Result<#krate::dm::EventTLVWrite<'_>, #krate::error::Error>,
+                F: FnOnce(#name_builder<#krate::dm::EventTLVWrite<'_>>) -> Result<#krate::dm::EventTLVWrite<'_>, #krate::tlv::TlvError>,
             {
                 emitter.emit_own_event(
                     EventId::#name as _,

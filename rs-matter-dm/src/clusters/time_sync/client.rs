@@ -241,16 +241,14 @@ impl<'a, C: Crypto> TimeSyncClient<'a, C> {
 
         let mut chunk = exchange
             .read_with(|msg| {
-                // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError`
                 // (step 7 of the `im-core` plan)
-                Ok(msg
-                    .attr_requests()?
+                msg.attr_requests()?
                     .time_synchronization_read()
                     .utc_time(tts.endpoint)?
                     .granularity(tts.endpoint)?
                     .end()?
                     .fabric_filtered(true)?
-                    .end()?)
+                    .end()
             })
             .await?;
 

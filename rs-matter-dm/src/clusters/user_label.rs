@@ -431,17 +431,18 @@ impl<const E: usize, const N: usize> ClusterHandler for UserLabelHandler<'_, E, 
                             .value(entry.value.as_str())?
                             .end()?;
                     }
-                    array.end()
+                    Ok(array.end()?)
                 }
                 ArrayAttributeRead::ReadOne(index, item) => {
                     let Some(entry) = entries.get(index as usize) else {
                         return Err(ErrorCode::ConstraintError.into());
                     };
-                    item.label(entry.label.as_str())?
+                    Ok(item
+                        .label(entry.label.as_str())?
                         .value(entry.value.as_str())?
-                        .end()
+                        .end()?)
                 }
-                ArrayAttributeRead::ReadNone(array) => array.end(),
+                ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
             })
     }
 

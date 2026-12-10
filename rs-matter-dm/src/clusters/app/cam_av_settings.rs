@@ -617,7 +617,7 @@ where
         }
         self.ensure_seeded();
         let m = self.state.lock(|cell| cell.borrow().mptz);
-        builder.pan(m.pan)?.tilt(m.tilt)?.zoom(m.zoom)?.end()
+        Ok(builder.pan(m.pan)?.tilt(m.tilt)?.zoom(m.zoom)?.end()?)
     }
 
     async fn max_presets(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
@@ -641,7 +641,7 @@ where
                 for p in snapshot.iter() {
                     b = write_preset(b.push()?, p)?;
                 }
-                b.end()
+                Ok(b.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(p) = snapshot.get(idx as usize) else {
@@ -649,7 +649,7 @@ where
                 };
                 write_preset(b, p)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -667,7 +667,7 @@ where
                 for v in snapshot.iter() {
                     b = write_dptz(b.push()?, v)?;
                 }
-                b.end()
+                Ok(b.end()?)
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(v) = snapshot.get(idx as usize) else {
@@ -675,7 +675,7 @@ where
                 };
                 write_dptz(b, v)
             }
-            ArrayAttributeRead::ReadNone(b) => b.end(),
+            ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
         }
     }
 
@@ -1125,11 +1125,11 @@ fn write_preset<P: TLVBuilderParent>(
 ) -> Result<P, Error> {
     let b = builder.preset_id(p.preset_id)?.name(p.name.as_str())?;
     let s = b.settings()?;
-    s.pan(p.settings.pan)?
+    Ok(s.pan(p.settings.pan)?
         .tilt(p.settings.tilt)?
         .zoom(p.settings.zoom)?
         .end()?
-        .end()
+        .end()?)
 }
 
 fn write_dptz<P: TLVBuilderParent>(
@@ -1137,11 +1137,11 @@ fn write_dptz<P: TLVBuilderParent>(
     v: &DptzView,
 ) -> Result<P, Error> {
     let b = builder.video_stream_id(v.video_stream_id)?;
-    b.viewport()?
+    Ok(b.viewport()?
         .x_1(v.x1)?
         .y_1(v.y1)?
         .x_2(v.x2)?
         .y_2(v.y2)?
         .end()?
-        .end()
+        .end()?)
 }

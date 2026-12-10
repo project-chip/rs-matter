@@ -23,8 +23,7 @@
 
 use core::future::Future;
 
-use crate::error::Error;
-use crate::tlv::{FromTLV, TLVBuilderParent, TLVElement};
+use crate::tlv::{FromTLV, TLVBuilderParent, TLVElement, TlvError};
 use crate::utils::sync::MaybeSend;
 
 use super::{
@@ -49,9 +48,7 @@ use super::{
 /// The generated per-cluster `<Cluster>Client` traits build on this trait, and add
 /// single-shot methods for the commands and the attributes of the cluster.
 ///
-/// The `build` closures return the legacy `Error` for now: they fill the requests
-/// with the builders that `codegen` generates for the cluster structs, which still
-/// return it.
+/// The `build` closures return a `TlvError`, as they only write the request.
 pub trait ImClient: Sized {
     /// The error of the transaction: a failure of the exchange, or of the request
     /// or the response.
@@ -79,7 +76,8 @@ pub trait ImClient: Sized {
         build: B,
     ) -> impl Future<Output = Result<Self::ReadChunk, Self::Error>> + MaybeSend
     where
-        B: FnMut(ReadReqBuilder<Self::ReadSender>) -> Result<Self::ReadSender, Error> + MaybeSend;
+        B: FnMut(ReadReqBuilder<Self::ReadSender>) -> Result<Self::ReadSender, TlvError>
+            + MaybeSend;
 
     /// Return a sender for driving a Read request manually.
     fn read_sender(self)
@@ -95,7 +93,7 @@ pub trait ImClient: Sized {
         build: B,
     ) -> impl Future<Output = Result<Self::WriteHandle, Self::Error>> + MaybeSend
     where
-        B: FnMut(WriteReqBuilder<Self::WriteSender>) -> Result<Self::WriteSender, Error>
+        B: FnMut(WriteReqBuilder<Self::WriteSender>) -> Result<Self::WriteSender, TlvError>
             + MaybeSend;
 
     /// Return a sender for driving a Write request manually.
@@ -116,7 +114,7 @@ pub trait ImClient: Sized {
         build: B,
     ) -> impl Future<Output = Result<Self::InvokeChunk, Self::Error>> + MaybeSend
     where
-        B: FnMut(InvReqBuilder<Self::InvokeSender>) -> Result<Self::InvokeSender, Error>
+        B: FnMut(InvReqBuilder<Self::InvokeSender>) -> Result<Self::InvokeSender, TlvError>
             + MaybeSend;
 
     /// Return a sender for driving an Invoke request manually.
@@ -138,7 +136,7 @@ pub trait ImClient: Sized {
     where
         B: FnMut(
                 SubscribeReqBuilder<Self::SubscribeSender>,
-            ) -> Result<Self::SubscribeSender, Error>
+            ) -> Result<Self::SubscribeSender, TlvError>
             + MaybeSend;
 
     /// Return a sender for driving a Subscribe request manually.
@@ -190,7 +188,7 @@ pub trait ImWriteHandle {
 pub async fn read_attr<T, B, V>(tx: T, build: B) -> Result<V, T::Error>
 where
     T: ImClient,
-    B: FnMut(ReadReqBuilder<T::ReadSender>) -> Result<T::ReadSender, Error> + MaybeSend,
+    B: FnMut(ReadReqBuilder<T::ReadSender>) -> Result<T::ReadSender, TlvError> + MaybeSend,
     V: for<'a> FromTLV<'a>,
 {
     let mut chunk = tx.read_with(build).await?;
@@ -214,7 +212,7 @@ where
 pub async fn read_attr_with<T, B, F, R>(tx: T, build: B, f: F) -> Result<R, T::Error>
 where
     T: ImClient,
-    B: FnMut(ReadReqBuilder<T::ReadSender>) -> Result<T::ReadSender, Error> + MaybeSend,
+    B: FnMut(ReadReqBuilder<T::ReadSender>) -> Result<T::ReadSender, TlvError> + MaybeSend,
     F: for<'a> FnOnce(Result<TLVElement<'a>, ImError>) -> R,
 {
     let mut chunk = tx.read_with(build).await?;
@@ -236,7 +234,7 @@ pub async fn write_attr<T, B>(
 ) -> Result<(), T::Error>
 where
     T: ImClient,
-    B: FnMut(WriteReqBuilder<T::WriteSender>) -> Result<T::WriteSender, Error> + MaybeSend,
+    B: FnMut(WriteReqBuilder<T::WriteSender>) -> Result<T::WriteSender, TlvError> + MaybeSend,
 {
     let handle = tx.write_with(timed_timeout_ms, build).await?;
 
@@ -267,7 +265,7 @@ pub async fn invoke_cmd<T, B>(
 ) -> Result<(), T::Error>
 where
     T: ImClient,
-    B: FnMut(InvReqBuilder<T::InvokeSender>) -> Result<T::InvokeSender, Error> + MaybeSend,
+    B: FnMut(InvReqBuilder<T::InvokeSender>) -> Result<T::InvokeSender, TlvError> + MaybeSend,
 {
     let chunk = tx.invoke_with(timed_timeout_ms, build).await?;
 

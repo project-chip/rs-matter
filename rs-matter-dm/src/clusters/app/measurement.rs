@@ -224,7 +224,7 @@ where
             .end()?;
     }
 
-    ranges.end()?.end()
+    Ok(ranges.end()?.end()?)
 }
 
 #[cfg(test)]

@@ -314,7 +314,7 @@ impl<'a> GroupcastHandler<'a> {
             .key_map_get(entry.group_id)
             .unwrap_or(KEY_SET_ID_INVALID);
 
-        builder
+        Ok(builder
             .group_id(entry.group_id)?
             .endpoints()?
             .with_some_if(listener, |mut builder| {
@@ -328,7 +328,7 @@ impl<'a> GroupcastHandler<'a> {
             .has_auxiliary_acl(listener.then(|| entry.has_aux_acl()))?
             .mcast_addr_policy(mcast_policy_to_cluster(entry.effective_mcast_policy()))?
             .fabric_index(Some(fabric.fab_idx().get()))?
-            .end()
+            .end()?)
     }
 
     /// Common tail of the state-mutating commands: persist the fabric
@@ -510,7 +510,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
                         builder = Self::build_membership(listener, fabric, entry, builder.push()?)?;
                     }
 
-                    builder.end()
+                    Ok(builder.end()?)
                 }
                 ArrayAttributeRead::ReadOne(index, builder) => {
                     let Some((fabric, entry)) = entries.nth(index as usize) else {
@@ -519,7 +519,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
 
                     Self::build_membership(listener, fabric, entry, builder)
                 }
-                ArrayAttributeRead::ReadNone(builder) => builder.end(),
+                ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
             }
         })
     }
@@ -826,7 +826,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
             builder = builder.push(endpoint)?;
         }
 
-        builder.end()?.end()
+        Ok(builder.end()?.end()?)
     }
 
     fn handle_update_group_key(

@@ -370,7 +370,7 @@ impl<const N: usize> Bindings<N> {
                 .filter(|e| e.local_endpoint == endpoint_id)
                 .filter(|e| fab_filter.is_none_or(|f| e.fab_idx == f));
 
-            match builder {
+            Ok(match builder {
                 ArrayAttributeRead::ReadAll(mut array) => {
                     for e in iter {
                         let item = array.push()?;
@@ -380,7 +380,7 @@ impl<const N: usize> Bindings<N> {
                         let item = item.cluster(e.cluster)?;
                         array = item.fabric_index(Some(e.fab_idx.get()))?.end()?;
                     }
-                    array.end()
+                    array.end()?
                 }
                 ArrayAttributeRead::ReadOne(index, item) => {
                     let Some(e) = iter.nth(index as usize) else {
@@ -390,10 +390,10 @@ impl<const N: usize> Bindings<N> {
                     let item = item.group(e.group)?;
                     let item = item.endpoint(e.endpoint)?;
                     let item = item.cluster(e.cluster)?;
-                    item.fabric_index(Some(e.fab_idx.get()))?.end()
+                    item.fabric_index(Some(e.fab_idx.get()))?.end()?
                 }
-                ArrayAttributeRead::ReadNone(array) => array.end(),
-            }
+                ArrayAttributeRead::ReadNone(array) => array.end()?,
+            })
         })
     }
 }

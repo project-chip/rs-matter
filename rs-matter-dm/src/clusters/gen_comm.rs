@@ -341,10 +341,10 @@ impl ClusterHandler for GenCommHandler<'_> {
         _ctx: impl ReadContext,
         builder: BasicCommissioningInfoBuilder<P>,
     ) -> Result<P, Error> {
-        builder
+        Ok(builder
             .fail_safe_expiry_length_seconds(self.commissioning_policy.failsafe_expiry_len_secs())?
             .max_cumulative_failsafe_seconds(self.commissioning_policy.failsafe_max_cml_secs())?
-            .end()
+            .end()?)
     }
 
     fn regulatory_config(
@@ -473,7 +473,7 @@ impl ClusterHandler for GenCommHandler<'_> {
         // Breadcrumb (and possibly failsafe-arm state) may have changed
         ctx.notify_own_cluster_changed();
 
-        response.error_code(status)?.debug_text("")?.end()
+        Ok(response.error_code(status)?.debug_text("")?.end()?)
     }
 
     fn handle_set_regulatory_config<P: TLVBuilderParent>(
@@ -508,10 +508,10 @@ impl ClusterHandler for GenCommHandler<'_> {
         let location_type = match location_type {
             Ok(loc) if Self::is_regulatory_config_supported(self.commissioning_policy, loc) => loc,
             _ => {
-                return response
+                return Ok(response
                     .error_code(CommissioningErrorEnum::ValueOutsideRange)?
                     .debug_text("")?
-                    .end();
+                    .end()?);
             }
         };
 
@@ -536,7 +536,7 @@ impl ClusterHandler for GenCommHandler<'_> {
         // and Basic Information (Location) on the same endpoint
         ctx.notify_own_endpoint_changed();
 
-        response.error_code(status)?.debug_text("")?.end()
+        Ok(response.error_code(status)?.debug_text("")?.end()?)
     }
 
     fn handle_commissioning_complete<P: TLVBuilderParent>(
@@ -615,7 +615,7 @@ impl ClusterHandler for GenCommHandler<'_> {
         // The closed commissioning window was already notified via `notify_change`.
         ctx.notify_own_endpoint_changed();
 
-        response.error_code(status)?.debug_text("")?.end()
+        Ok(response.error_code(status)?.debug_text("")?.end()?)
     }
 
     fn handle_set_tc_acknowledgements<P: TLVBuilderParent>(

@@ -446,7 +446,7 @@ impl<H: ElecPwrMeasHooks> ClusterHandler for ElecPwrMeasHandler<H> {
                     array = write_accuracy(array.push()?, accuracy)?;
                 }
 
-                array.end()
+                Ok(array.end()?)
             }
             ArrayAttributeRead::ReadOne(index, item) => {
                 let Some(accuracy) = H::ACCURACY.get(index as usize) else {
@@ -455,7 +455,7 @@ impl<H: ElecPwrMeasHooks> ClusterHandler for ElecPwrMeasHandler<H> {
 
                 write_accuracy(item, accuracy)
             }
-            ArrayAttributeRead::ReadNone(array) => array.end(),
+            ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 

@@ -861,7 +861,7 @@ fn write_responses_trait(cluster: &Cluster, context: &IdlGenerateContext) -> Tok
 /// pub trait <ClusterName>Client: ImClient {
 ///     // DefaultSuccess command, parameterized:
 ///     async fn <cluster>_<cmd><F>(self, ep: EndptId, request: F) -> Result<(), Error>
-///     where F: FnMut(<Cmd>RequestBuilder<...>) -> Result<<parent>, Error>;
+///     where F: FnMut(<Cmd>RequestBuilder<...>) -> Result<<parent>, TlvError>;
 ///
 ///     // DefaultSuccess command, empty-request:
 ///     async fn <cluster>_<cmd>(self, ep: EndptId) -> Result<(), Error>;
@@ -992,8 +992,7 @@ fn client_trait(
                 let view = msg.invoke_requests()?.#cmd_requests_entry();
                 let req_builder = view.#view_method_name(endpoint)?;
                 let cmd_data = request(req_builder)?;
-                // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError` (step 7 of the `im-core` plan)
-                Ok(cmd_data.end()?.end()?.end()?)
+                cmd_data.end()?.end()?.end()
             }));
 
             quote!(
@@ -1020,7 +1019,7 @@ fn client_trait(
                             >,
                             2,
                         >,
-                        #krate::error::Error,
+                        #krate::tlv::TlvError,
                     > + #krate::utils::sync::MaybeSend,
                 {
                     use self::#cmd_requests_trait_name as _Cmds;
@@ -1037,12 +1036,11 @@ fn client_trait(
                 // empty-request command (possibly `cmd_<cmd>`
                 // on collision — see `view_cmd_method_name`);
                 // `.end()?` on the view closes the array.
-                // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError` (step 7 of the `im-core` plan)
-                Ok(msg.invoke_requests()?
+                msg.invoke_requests()?
                     .#cmd_requests_entry()
                     .#view_method_name(endpoint)?
                     .end()?
-                    .end()?)
+                    .end()
             }));
 
             quote!(
@@ -1145,13 +1143,12 @@ fn client_trait(
         let snake = idl_field_name_to_rs_name(&attr.field.field.id);
 
         let read_build = quote!(move |msg| {
-            // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError` (step 7 of the `im-core` plan)
-            Ok(msg.attr_requests()?
+            msg.attr_requests()?
                 .#attr_reads_entry()
                 .#attr_method(endpoint)?
                 .end()?
                 .fabric_filtered(true)?
-                .end()?)
+                .end()
         });
 
         if is_non_scalar {
@@ -1256,12 +1253,11 @@ fn client_trait(
                 use self::#attr_writes_trait_name as _Writes;
 
                 #krate::im::write_attr(self.tx, None, move |msg| {
-                    // TODO: `Ok(..?)` until the `ImClient` build closures return `TlvError` (step 7 of the `im-core` plan)
-                    Ok(msg.write_requests()?
+                    msg.write_requests()?
                         .#attr_writes_entry()
                         .#attr_method(endpoint, value.clone())?
                         .end()?
-                        .end()?)
+                        .end()
                 })
             }
         ))

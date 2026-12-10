@@ -78,7 +78,7 @@ impl NetifInfo<'_> {
         &self,
         builder: NetworkInterfaceBuilder<P>,
     ) -> Result<P, Error> {
-        builder
+        Ok(builder
             .name(self.name)?
             .is_operational(self.operational)?
             .off_premise_services_reachable_i_pv_4(Nullable::new(self.offprem_svc_reachable_ipv4))?
@@ -101,7 +101,7 @@ impl NetifInfo<'_> {
                 builder.end()
             })?
             .r#type(self.netif_type)?
-            .end()
+            .end()?)
     }
 }
 
@@ -256,7 +256,7 @@ impl ClusterHandler for GenDiagHandler<'_> {
                     Ok(())
                 })?;
 
-                builder.take().unwrap().end()
+                Ok(builder.take().unwrap().end()?)
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let mut builder = Some(builder);
@@ -277,7 +277,7 @@ impl ClusterHandler for GenDiagHandler<'_> {
                     .take()
                     .ok_or_else(|| ErrorCode::ConstraintError.into())
             }
-            ArrayAttributeRead::ReadNone(builder) => builder.end(),
+            ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
     }
 
@@ -309,13 +309,13 @@ impl ClusterHandler for GenDiagHandler<'_> {
             .im_stats()
             .device_load(NonZeroU8::new(ctx.attr().fab_idx));
 
-        builder
+        Ok(builder
             .current_subscriptions(load.current_subscriptions)?
             .current_subscriptions_for_fabric(load.current_subscriptions_for_fabric)?
             .total_subscriptions_established(load.total_subscriptions_established)?
             .total_interaction_model_messages_sent(load.total_im_messages_sent)?
             .total_interaction_model_messages_received(load.total_im_messages_received)?
-            .end()
+            .end()?)
     }
 
     fn test_event_triggers_enabled(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
@@ -352,10 +352,10 @@ impl ClusterHandler for GenDiagHandler<'_> {
                 .map(|ms| ms.saturating_add(MATTER_EPOCH_SECS.saturating_mul(1000))),
         );
 
-        response
+        Ok(response
             .system_time_ms(system_time_ms)?
             .posix_time_ms(posix_time_ms)?
-            .end()
+            .end()?)
     }
 
     fn handle_payload_test_request<P: TLVBuilderParent>(
