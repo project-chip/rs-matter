@@ -898,7 +898,7 @@ impl<const N: usize> Subscriptions<N> {
             result = result.and(kv.remove(key, buf));
         }
 
-        result
+        Ok(result?)
     }
 }
 
@@ -4788,6 +4788,8 @@ mod tests {
     // the `persistent-subscriptions` feature is enabled.
     #[cfg(feature = "persistent-subscriptions")]
     mod persistence {
+        use crate::persist::KvBlobStoreError;
+
         use super::*;
 
         /// A minimal multi-key in-memory store, enough to test the
@@ -4798,19 +4800,28 @@ mod tests {
         }
 
         impl KvBlobStore for &mut MemKv {
-            fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+            fn load<'a>(
+                &mut self,
+                key: u16,
+                buf: &'a mut [u8],
+            ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
                 Ok(self.blobs.get(&key).map(|v| {
                     buf[..v.len()].copy_from_slice(v);
                     &buf[..v.len()]
                 }))
             }
 
-            fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+            fn store(
+                &mut self,
+                key: u16,
+                data: &[u8],
+                _buf: &mut [u8],
+            ) -> Result<(), KvBlobStoreError> {
                 self.blobs.insert(key, data.to_vec());
                 Ok(())
             }
 
-            fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+            fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
                 self.blobs.remove(&key);
                 Ok(())
             }

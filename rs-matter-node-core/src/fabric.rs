@@ -1194,7 +1194,7 @@ impl Fabrics {
             info!("Removed all fabrics from storage");
         }
 
-        result
+        Ok(result?)
     }
 
     /// Load all fabrics from the provided BLOB store

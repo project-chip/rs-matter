@@ -572,7 +572,7 @@ impl LitIcd {
 
         self.reseed_counter(Self::random_counter_start(crypto)?);
 
-        result
+        Ok(result?)
     }
 
     // --- Sending Check-In messages ---
@@ -1115,7 +1115,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
 mod tests {
     use crate::crypto::test_only_crypto;
 
-    use crate::persist::SharedKvBlobStore;
+    use crate::persist::{KvBlobStoreError, SharedKvBlobStore};
 
     use super::super::tests::{force_idle, mode, notified};
     use super::*;
@@ -1359,7 +1359,11 @@ mod tests {
     }
 
     impl KvBlobStore for &mut MemKv {
-        fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+        fn load<'a>(
+            &mut self,
+            key: u16,
+            buf: &'a mut [u8],
+        ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
             let Some(v) = self.get(key) else {
                 return Ok(None);
             };
@@ -1369,14 +1373,19 @@ mod tests {
             Ok(Some(&buf[..v.len()]))
         }
 
-        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+        fn store(
+            &mut self,
+            key: u16,
+            data: &[u8],
+            _buf: &mut [u8],
+        ) -> Result<(), KvBlobStoreError> {
             self.entries.retain(|(k, _)| *k != key);
             self.entries.push((key, data.to_vec()));
 
             Ok(())
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
             self.entries.retain(|(k, _)| *k != key);
 
             Ok(())

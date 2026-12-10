@@ -21,7 +21,7 @@ use cfg_if::cfg_if;
 
 use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
 use crate::utils::cell::RefCell;
-use crate::utils::error::Error;
+use crate::utils::error::{Error, ErrorCode};
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
@@ -232,6 +232,50 @@ const SUBSCRIPTION_RANGE_PINNED: () = ::core::assert!(
 const _: () = SINGLETON_KEYS_FIT;
 const _: () = SUBSCRIPTION_RANGE_PINNED;
 
+rs_matter_utils::error_type!(
+    /// The error of a `KvBlobStore`.
+    pub KvBlobStoreError, KvBlobStoreErrorCode
+);
+
+/// The errors of a `KvBlobStore`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum KvBlobStoreErrorCode {
+    // TODO: Until the legacy `ErrorCode` is gone, each code is written as the
+    // value of the legacy code it maps to, so that the bridge below compiles to
+    // nothing. The test `code_values` below checks the values. When the bridge
+    // goes, remove the values.
+    /// The storage has no room for the value.
+    NoSpace = ErrorCode::NoSpace as u8,
+    /// The stored value is larger than the buffer it is loaded into.
+    BufferTooSmall = ErrorCode::BufferTooSmall as u8,
+    /// The storage failed to read, write or remove, for any other reason, e.g.
+    /// a failure of the device, or a corruption the storage detects itself.
+    Io = ErrorCode::StdIoError as u8,
+}
+
+// TODO: Remove this bridge once all dependent crates have been refactored to
+// explicitly handle `KvBlobStoreError`.
+impl From<KvBlobStoreErrorCode> for ErrorCode {
+    fn from(value: KvBlobStoreErrorCode) -> Self {
+        match value {
+            KvBlobStoreErrorCode::NoSpace => ErrorCode::NoSpace,
+            KvBlobStoreErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
+            KvBlobStoreErrorCode::Io => ErrorCode::StdIoError,
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl From<std::io::Error> for KvBlobStoreError {
+    rs_matter_utils::__error_track_caller! {
+        fn from(err: std::io::Error) -> Self {
+            crate::utils::error::Error2::new_with_source(KvBlobStoreErrorCode::Io, err).into()
+        }
+    }
+}
+
 /// A trait representing a key-value BLOB storage.
 ///
 /// NOTE: For now, the trait is deliberately modeled as non-async, so that it can be used from
@@ -249,7 +293,11 @@ pub trait KvBlobStore {
     /// - `Ok(Some(&[u8]))` if the BLOB was successfully loaded,
     /// - `Ok(None)` if the BLOB with the specified key does not exist,
     /// - `Err` if an error occurred during loading.
-    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error>;
+    fn load<'a>(
+        &mut self,
+        key: u16,
+        buf: &'a mut [u8],
+    ) -> Result<Option<&'a [u8]>, KvBlobStoreError>;
 
     /// Store a BLOB with the specified key in the storage.
     ///
@@ -261,7 +309,7 @@ pub trait KvBlobStore {
     /// # Returns
     /// - `Ok(())` if the BLOB was successfully stored,
     /// - `Err` if an error occurred during storing.
-    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), Error>;
+    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), KvBlobStoreError>;
 
     /// Remove a BLOB with the specified key from the storage.
     ///
@@ -272,36 +320,44 @@ pub trait KvBlobStore {
     /// # Returns
     /// - `Ok(())` if the BLOB was successfully removed or did not exist
     /// - `Err` if an error occurred during removing.
-    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), Error>;
+    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), KvBlobStoreError>;
 }
 
 impl<T> KvBlobStore for &mut T
 where
     T: KvBlobStore,
 {
-    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+    fn load<'a>(
+        &mut self,
+        key: u16,
+        buf: &'a mut [u8],
+    ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
         T::load(self, key, buf)
     }
 
-    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), Error> {
+    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
         T::store(self, key, data, buf)
     }
 
-    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), Error> {
+    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
         T::remove(self, key, buf)
     }
 }
 
 impl KvBlobStore for &mut dyn KvBlobStore {
-    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+    fn load<'a>(
+        &mut self,
+        key: u16,
+        buf: &'a mut [u8],
+    ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
         (**self).load(key, buf)
     }
 
-    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), Error> {
+    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
         (**self).store(key, data, buf)
     }
 
-    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), Error> {
+    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
         (**self).remove(key, buf)
     }
 }
@@ -310,15 +366,19 @@ impl KvBlobStore for &mut dyn KvBlobStore {
 pub struct DummyKvBlobStore;
 
 impl KvBlobStore for DummyKvBlobStore {
-    fn load<'a>(&mut self, _key: u16, _buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+    fn load<'a>(
+        &mut self,
+        _key: u16,
+        _buf: &'a mut [u8],
+    ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
         Ok(None)
     }
 
-    fn store(&mut self, _key: u16, _data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+    fn store(&mut self, _key: u16, _data: &[u8], _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
         Ok(())
     }
 
-    fn remove(&mut self, _key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+    fn remove(&mut self, _key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
         Ok(())
     }
 }
@@ -535,6 +595,7 @@ where
 {
     let result = store
         .load(key, buf)
+        .map_err(Error::from)
         .and_then(|data| data.map(decode).transpose());
 
     if let Err(e) = &result {
@@ -569,9 +630,7 @@ mod fileio {
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
 
-    use crate::utils::error::{Error, ErrorCode};
-
-    use super::KvBlobStore;
+    use super::{KvBlobStore, KvBlobStoreError, KvBlobStoreErrorCode};
 
     extern crate std;
 
@@ -597,7 +656,7 @@ mod fileio {
         }
 
         /// Load a BLOB with the specified key from the directory.
-        pub fn load(&self, key: u16, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+        pub fn load(&self, key: u16, buf: &mut [u8]) -> Result<Option<usize>, KvBlobStoreError> {
             let path = self.key_path(key);
 
             match File::open(path) {
@@ -611,7 +670,7 @@ mod fileio {
                             let mut probe = [0u8; 1];
 
                             if file.read(&mut probe)? != 0 {
-                                Err(ErrorCode::BufferTooSmall)?;
+                                Err(KvBlobStoreErrorCode::BufferTooSmall)?;
                             }
 
                             break;
@@ -637,7 +696,7 @@ mod fileio {
         }
 
         /// Store a BLOB with the specified key in the directory.
-        pub fn store(&self, key: u16, data: &[u8]) -> Result<(), Error> {
+        pub fn store(&self, key: u16, data: &[u8]) -> Result<(), KvBlobStoreError> {
             let path = self.key_path(key);
 
             std::fs::create_dir_all(unwrap!(path.parent()))?;
@@ -653,7 +712,7 @@ mod fileio {
 
         /// Remove a BLOB with the specified key from the directory.
         /// If the BLOB does not exist, this method does nothing.
-        pub fn remove(&self, key: u16) -> Result<(), Error> {
+        pub fn remove(&self, key: u16) -> Result<(), KvBlobStoreError> {
             let path = self.key_path(key);
 
             if std::fs::remove_file(path).is_ok() {
@@ -675,15 +734,24 @@ mod fileio {
     }
 
     impl KvBlobStore for DirKvBlobStore {
-        fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+        fn load<'a>(
+            &mut self,
+            key: u16,
+            buf: &'a mut [u8],
+        ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
             Ok(Self::load(self, key, buf)?.map(|len| &buf[..len]))
         }
 
-        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+        fn store(
+            &mut self,
+            key: u16,
+            data: &[u8],
+            _buf: &mut [u8],
+        ) -> Result<(), KvBlobStoreError> {
             Self::store(self, key, data)
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
             Self::remove(self, key)
         }
     }
@@ -713,14 +781,18 @@ mod fileio {
         }
 
         /// Load a BLOB with the specified key from the file.
-        pub fn load(&mut self, key: u16, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+        pub fn load(
+            &mut self,
+            key: u16,
+            buf: &mut [u8],
+        ) -> Result<Option<usize>, KvBlobStoreError> {
             self.initialize()?;
 
             let blobs = self.blobs.as_ref().unwrap();
 
             if let Some(blob) = blobs.get(&key) {
                 if blob.len() > buf.len() {
-                    Err(ErrorCode::BufferTooSmall)?;
+                    Err(KvBlobStoreErrorCode::BufferTooSmall)?;
                 }
 
                 buf[..blob.len()].copy_from_slice(blob);
@@ -732,7 +804,7 @@ mod fileio {
         }
 
         /// Store a BLOB with the specified key in the directory.
-        pub fn store(&mut self, key: u16, data: &[u8]) -> Result<(), Error> {
+        pub fn store(&mut self, key: u16, data: &[u8]) -> Result<(), KvBlobStoreError> {
             self.initialize()?;
 
             let blobs = self.blobs.as_mut().unwrap();
@@ -744,7 +816,7 @@ mod fileio {
 
         /// Remove a BLOB with the specified key from the directory.
         /// If the BLOB does not exist, this method does nothing.
-        pub fn remove(&mut self, key: u16) -> Result<(), Error> {
+        pub fn remove(&mut self, key: u16) -> Result<(), KvBlobStoreError> {
             self.initialize()?;
 
             let blobs = self.blobs.as_mut().unwrap();
@@ -754,7 +826,7 @@ mod fileio {
             Self::save_all(&self.path, blobs)
         }
 
-        fn initialize(&mut self) -> Result<(), Error> {
+        fn initialize(&mut self) -> Result<(), KvBlobStoreError> {
             if self.blobs.is_none() {
                 let mut blobs = HashMap::new();
 
@@ -766,7 +838,10 @@ mod fileio {
             Ok(())
         }
 
-        fn load_all(path: &Path, blobs: &mut HashMap<u16, Vec<u8>>) -> Result<(), Error> {
+        fn load_all(
+            path: &Path,
+            blobs: &mut HashMap<u16, Vec<u8>>,
+        ) -> Result<(), KvBlobStoreError> {
             if let Ok(mut file) = File::open(path) {
                 loop {
                     let mut key_buf = [0; 2];
@@ -794,7 +869,7 @@ mod fileio {
             Ok(())
         }
 
-        fn save_all(path: &Path, blobs: &HashMap<u16, Vec<u8>>) -> Result<(), Error> {
+        fn save_all(path: &Path, blobs: &HashMap<u16, Vec<u8>>) -> Result<(), KvBlobStoreError> {
             let mut file = File::create(path)?;
 
             for (key, data) in blobs {
@@ -814,15 +889,24 @@ mod fileio {
     }
 
     impl KvBlobStore for FileKvBlobStore {
-        fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+        fn load<'a>(
+            &mut self,
+            key: u16,
+            buf: &'a mut [u8],
+        ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
             Ok(Self::load(self, key, buf)?.map(|len| &buf[..len]))
         }
 
-        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+        fn store(
+            &mut self,
+            key: u16,
+            data: &[u8],
+            _buf: &mut [u8],
+        ) -> Result<(), KvBlobStoreError> {
             Self::store(self, key, data)
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
             Self::remove(self, key)
         }
     }
@@ -834,9 +918,7 @@ mod mem {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::vec::Vec;
 
-    use crate::utils::error::Error;
-
-    use super::{KvBlobStore, KvBlobStoreAccess};
+    use super::{KvBlobStore, KvBlobStoreAccess, KvBlobStoreError};
 
     /// An in-memory `KvBlobStore`, for tests.
     ///
@@ -876,7 +958,11 @@ mod mem {
     }
 
     impl KvBlobStore for MemKvBlobStore {
-        fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+        fn load<'a>(
+            &mut self,
+            key: u16,
+            buf: &'a mut [u8],
+        ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
             Ok(self
                 .blobs
                 .lock()
@@ -888,7 +974,12 @@ mod mem {
                 }))
         }
 
-        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+        fn store(
+            &mut self,
+            key: u16,
+            data: &[u8],
+            _buf: &mut [u8],
+        ) -> Result<(), KvBlobStoreError> {
             self.blobs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -897,7 +988,7 @@ mod mem {
             Ok(())
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
             self.blobs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -949,7 +1040,10 @@ mod tests {
     use crate::utils::error::{Error, ErrorCode};
     use crate::utils::sync::blocking::Mutex;
 
-    use super::{DummyKvBlobStore, KvBlobStore, KvBlobStoreAccess, Persist, SharedKvBlobStore};
+    use super::{
+        DummyKvBlobStore, KvBlobStore, KvBlobStoreAccess, KvBlobStoreError, KvBlobStoreErrorCode,
+        Persist, SharedKvBlobStore,
+    };
 
     /// A minimal in-memory `KvBlobStore` whose contents can be inspected
     /// from outside via the shared `Rc`.
@@ -971,11 +1065,15 @@ mod tests {
     }
 
     impl KvBlobStore for MemKvBlobStore {
-        fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+        fn load<'a>(
+            &mut self,
+            key: u16,
+            buf: &'a mut [u8],
+        ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
             match self.blobs.borrow().get(&key) {
                 Some(v) => {
                     if v.len() > buf.len() {
-                        return Err(ErrorCode::NoSpace.into());
+                        return Err(KvBlobStoreErrorCode::BufferTooSmall.into());
                     }
                     buf[..v.len()].copy_from_slice(v);
                     Ok(Some(&buf[..v.len()]))
@@ -984,15 +1082,20 @@ mod tests {
             }
         }
 
-        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+        fn store(
+            &mut self,
+            key: u16,
+            data: &[u8],
+            _buf: &mut [u8],
+        ) -> Result<(), KvBlobStoreError> {
             if self.fail_store {
-                return Err(ErrorCode::NoSpace.into());
+                return Err(KvBlobStoreErrorCode::NoSpace.into());
             }
             self.blobs.borrow_mut().insert(key, data.to_vec());
             Ok(())
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
             self.blobs.borrow_mut().remove(&key);
             Ok(())
         }
@@ -1020,6 +1123,34 @@ mod tests {
         assert_eq!(super::BASIC_INFO_KEY, 256);
         assert!(super::REBOOT_COUNT_KEY < super::PERSISTENT_SUBSCRIPTIONS_START);
         assert!(super::KV_BUF_SIZE >= 1024);
+    }
+
+    /// The values of the legacy codes, so that the bridge to the legacy `Error`
+    /// compiles to nothing. See the comment on `KvBlobStoreErrorCode`.
+    #[test]
+    fn code_values() {
+        assert_eq!(KvBlobStoreErrorCode::NoSpace as u8, 8);
+        assert_eq!(KvBlobStoreErrorCode::BufferTooSmall as u8, 12);
+        assert_eq!(KvBlobStoreErrorCode::Io as u8, 48);
+    }
+
+    #[test]
+    fn bridge_keeps_the_value() {
+        for code in [
+            KvBlobStoreErrorCode::NoSpace,
+            KvBlobStoreErrorCode::BufferTooSmall,
+            KvBlobStoreErrorCode::Io,
+        ] {
+            assert_eq!(ErrorCode::from(code) as u8, code as u8);
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn io_error_is_io() {
+        let err = KvBlobStoreError::from(std::io::Error::other("disk on fire"));
+
+        assert_eq!(err.code(), KvBlobStoreErrorCode::Io);
     }
 
     #[test]
@@ -1262,8 +1393,7 @@ mod tests {
 
     #[cfg(feature = "std")]
     mod fileio {
-        use super::super::{DirKvBlobStore, FileKvBlobStore, KvBlobStore};
-        use crate::utils::error::ErrorCode;
+        use super::super::{DirKvBlobStore, FileKvBlobStore, KvBlobStore, KvBlobStoreErrorCode};
 
         fn exercise(store: &mut dyn KvBlobStore) {
             let mut buf = [0u8; 64];
@@ -1289,7 +1419,7 @@ mod tests {
             let mut small = [0u8; 10];
             assert_eq!(
                 store.load(2, &mut small).unwrap_err().code(),
-                ErrorCode::BufferTooSmall
+                KvBlobStoreErrorCode::BufferTooSmall
             );
             // Remove (twice) then load
             store.remove(1, &mut buf).unwrap();

@@ -632,7 +632,7 @@ impl<const N: usize, const M: usize> ScenesState<N, M> {
             inner.bump_info_dataver();
         });
 
-        store.remove(SCENES_KEY, buf)
+        Ok(store.remove(SCENES_KEY, buf)?)
     }
 
     /// Drop every scene-table row and `CurrentScene` slot belonging to

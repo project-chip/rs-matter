@@ -1717,68 +1717,84 @@ Three commits, each building and passing the tests on its own:
 
 ## `KvBlobStore` and `Persist` (step 7d) - in progress
 
-`persist.rs` is part of `dm-core`, so this step finishes `dm-core`. It comes
-before `node-core`, which calls `Persist` and `load_logged` in about 20 places
-(`fabric.rs`, `rtc.rs`, `basic_info.rs`, `networks.rs`, `failsafe.rs`). If
-`node-core` were converted first, `Persist` would still return the legacy
-`Error`, and `node-core` would need a `From<Error>` for its own error: a
-conversion that is thrown away later.
+### The codes
 
-It is a step of its own, rather than part of `node-core`, for three reasons:
+`KvBlobStoreError`, with `KvBlobStoreErrorCode`, in `dm-core`:
 
-- `KvBlobStore` is implemented by users for their own storage, so the change is
-  to a public API and needs its own CHANGELOG entry.
-- Most of what it changes is outside `node-core`. `KvBlobStore` is implemented
-  7 times in `dm-core` and once each in the tests of `node`, `im` and `dm`, and
-  twice in `rs-matter/tests`. `Persist` is used in `dm` (68 places), `node`,
-  `im`, `sc` and `transport`.
-- `node-core` brings decisions of its own, e.g. where its `Noc*` and
-  `GennComm*` codes belong.
+| Code | Value | Means | Returned by |
+|---|---|---|---|
+| `NoSpace` | 8 | The storage has no room for the value. | `store` |
+| `BufferTooSmall` | 12 | The stored value is larger than the buffer it is loaded into. | `load` |
+| `Io` | 48 | The storage failed to read, write or remove, for any other reason. | any method |
 
-### What it raises
+The enum is `#[repr(u8)]` and each code has the value of the legacy code it
+maps to (`NoSpace`, `BufferTooSmall`, `StdIoError`), so that the bridge to the
+legacy `Error` compiles to nothing. A test checks the values, as for
+`TlvErrorCode`.
 
-The storages fail in three ways:
+No caller branches on the code of a storage error. A `Persist` that is not
+strict logs the error and ignores it. A strict one passes the error up, and its
+caller passes it on. So the codes only need to tell a developer reading a log
+what to fix:
 
-| Failure | Where | Legacy code |
+- `BufferTooSmall`: increase `KV_BUF_SIZE`, or store less under the key.
+- `NoSpace`: make the storage larger.
+- `Io`: look at the storage itself. With `alloc` and `backtrace`, the error of
+  the implementation is kept as the source.
+
+A failure that the storage detects itself, e.g. a bad checksum or a truncated
+file, is `Io`. A value that loads but cannot be decoded is not a storage error:
+it is the error of the decode closure.
+
+`KvBlobStoreError` is one fixed type, not an associated `Error` of
+`KvBlobStore`. `KvBlobStoreAccess::access` passes a `&mut dyn KvBlobStore`, and
+a `dyn` must name its associated types, so the type would be fixed anyway.
+
+### Converting the old errors
+
+| Where | Old | New |
 |---|---|---|
-| The stored value does not fit in the buffer it is loaded into | `DirKvBlobStore`, `FileKvBlobStore` | `BufferTooSmall` |
-| The storage is full | the in-memory stores | `NoSpace` |
-| Reading or writing failed | the `std` stores (`std::io::Error`), the test `ReadOnlyStore` | `StdIoError` |
+| `DirKvBlobStore::load`, `FileKvBlobStore::load`: the value is larger than `buf` | `BufferTooSmall` | `BufferTooSmall` |
+| A `?` on a `std::io::Error` in `DirKvBlobStore` and `FileKvBlobStore` | `StdIoError` | `Io`, through `From<std::io::Error> for KvBlobStoreError` |
+| The test store in `persist.rs`: `load` of a value larger than `buf` | `NoSpace` | `BufferTooSmall`. The old code was the wrong one |
+| The test store in `persist.rs`: `store` with `fail_store` set | `NoSpace` | `NoSpace` |
+| `ReadOnlyStore` in `rs-matter/tests/unreadable_persistence.rs` | `StdIoError` | `Io` |
 
-`Persist` adds the errors of the closures it is given: the closure that writes
-the value (`store`), and the one that decodes it (`load`, `load_logged`). With
-`store_tlv` and `load_tlv` these are `TlvError`s; elsewhere they are whatever
-the caller's own code raises.
+`From<std::io::Error> for KvBlobStoreError` is written like the one for the
+legacy `Error`: with `backtrace` it keeps the `io::Error` as the source, and it
+is `track_caller`, so with `error-location` each `?` records its place. It
+exists only with `std`, so it costs no flash on embedded targets. Without it,
+each of the 11 `?` in the two stores would need a `map_err`, for the same
+result.
 
-Unless it is created with `Persist::strict`, `Persist` logs these errors and
-ignores them. Only the strict paths pass them up.
+The other in-memory stores (`MemKvBlobStore` with `std`, and the test stores in
+`node`, `im`, `dm` and `rs-matter/tests`) return no error. Their `load` panics
+when the value is larger than `buf`. It should return `BufferTooSmall`.
 
-### The proposed type
-
-One error, `KvError` with `KvErrorCode`, in `dm-core`. The codes are the three
-failures above, e.g. `BufferTooSmall`, `NoSpace` and `Io`. A `std` build gets
-`From<std::io::Error> for KvError`, keeping the `io::Error` as its source.
-
-It is a fixed type, not an associated `Error` of `KvBlobStore` as the `dm-core`
-record first planned. `KvBlobStoreAccess::access` passes a
-`&mut dyn KvBlobStore`, and a `dyn` trait object has to name its associated
-types. So the type would be fixed there anyway.
-
-The closures of `Persist` keep the caller's error, as the callbacks do in the
-`tlv` step (see "Callbacks keep the caller's error"). E.g. `Persist::load`
-takes `F: FnOnce(&[u8]) -> Result<T, E>`, with `E: From<KvError>`, and returns
-`Result<Option<T>, E>`. A crate not yet converted passes a closure that returns
-the legacy `Error`, and gets the legacy `Error` back through the bridge from
-`KvError`. When the crate gets its own error, its closures return that, with no
-change to `Persist`.
+The errors of the closures given to `Persist` are not storage errors, and keep
+the caller's type (see the plan).
 
 ### Plan
 
-1. `KvError` and `KvErrorCode`, and `KvBlobStore` returns `KvError`. Its
-   implementations change with it: in `dm-core`, and the test ones in `node`,
-   `im`, `dm` and `rs-matter/tests`. `Persist` and `load_logged` still return
-   the legacy `Error`, and convert the errors of the store through the bridge.
-2. The closures of `Persist` and `load_logged` keep the caller's error. Before
-   fixing the callers, measure how far the change spreads (the errors per crate
-   and file), and decide.
+1. `KvBlobStoreError` and `KvBlobStoreErrorCode`, and `KvBlobStore` returns
+   `KvBlobStoreError`. Its implementations change with it: in `dm-core`, and
+   the test ones in `node`, `im`, `dm` and `rs-matter/tests`. `Persist` and
+   `load_logged` still return the legacy `Error`, and convert the errors of the
+   store through the bridge.
+
+   **Done.** Two things differed from the plan:
+   - `dm-core` has no `backtrace` feature, so it cannot decide by itself
+     whether to keep the `io::Error`. `utils` got
+     `Error2::new_with_source(code, source)`, which keeps `source` with `alloc`
+     and `backtrace` and drops it otherwise.
+   - Functions that return the legacy `Error` and end on a store call got a
+     wrap, `Ok(store.remove(..)?)`: 8 places in `node-core`, `im`
+     and `dm`, and 3 in `tests`. Where the store call is inside
+     `result.and(..)`, it got `.map_err(Into::into)` instead: `factory_reset`
+     in `node`, and the factory reset in `ota_req.rs`.
+2. The closures of `Persist` and `load_logged` keep the caller's error, as the
+   callbacks do in the `tlv` step: e.g. `Persist::load` takes
+   `F: FnOnce(&[u8]) -> Result<T, E>` with `E: From<KvBlobStoreError>`, and
+   returns `E`. Before fixing the callers, measure how far this spreads (the
+   errors per crate and file), and decide.
 3. Replace this section with a record of the step, and update the CHANGELOG.

@@ -1183,7 +1183,7 @@ impl<'a> Matter<'a> {
 
                 *state.operational_hours = 0;
 
-                result.and(store.remove(OPERATIONAL_HOURS_KEY, buf))
+                result.and(store.remove(OPERATIONAL_HOURS_KEY, buf).map_err(Into::into))
             })
         });
 
@@ -1563,6 +1563,9 @@ impl NodeState {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod test {
+    use crate::error::Error;
+    #[cfg(feature = "groups")]
+    use crate::persist::{KvBlobStore, KvBlobStoreError};
     use crate::persist::{KvBlobStoreAccess, OPERATIONAL_HOURS_KEY};
     use crate::persist::{MemKv, MemKvBlobStore};
     use crate::tlv::{TLVTag, ToTLV};
@@ -1690,7 +1693,9 @@ pub mod test {
             let len = wb.get_tail();
             let (data, buf) = buf.split_at_mut(len);
 
-            store.store(OPERATIONAL_HOURS_KEY, data, buf)
+            store
+                .store(OPERATIONAL_HOURS_KEY, data, buf)
+                .map_err(Error::from)
         })
         .unwrap();
 
@@ -1718,12 +1723,12 @@ pub mod test {
     struct GroupCtrKv(std::collections::HashMap<u16, std::vec::Vec<u8>>);
 
     #[cfg(all(feature = "groups", feature = "std"))]
-    impl crate::persist::KvBlobStore for &mut GroupCtrKv {
+    impl KvBlobStore for &mut GroupCtrKv {
         fn load<'a>(
             &mut self,
             key: u16,
             buf: &'a mut [u8],
-        ) -> Result<Option<&'a [u8]>, crate::error::Error> {
+        ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
             Ok(self.0.get(&key).map(|v| {
                 buf[..v.len()].copy_from_slice(v);
                 &buf[..v.len()]
@@ -1735,12 +1740,12 @@ pub mod test {
             key: u16,
             data: &[u8],
             _buf: &mut [u8],
-        ) -> Result<(), crate::error::Error> {
+        ) -> Result<(), KvBlobStoreError> {
             self.0.insert(key, data.to_vec());
             Ok(())
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), crate::error::Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
             self.0.remove(&key);
             Ok(())
         }
