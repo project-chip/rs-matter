@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* New: `MatterStack::run_wifi_oper_no_net_comm` runs operationally over Wi-Fi without the Network Commissioning handler, for nodes that provision their network out of band (#711)
 * Fix: soundness and robustness fixes from a review of the `unsafe` code
   * Fix: `Vec`'s `IntoIter` dropped elements twice when the `Drop` of one panicked
   * Fix: `IfMutexGuard` and `IfMultiMutexGuard` were `Sync` for data that is not `Sync`

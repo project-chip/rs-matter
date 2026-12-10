@@ -24,7 +24,7 @@ use rs_matter_dm::clusters::gen_comm::CommPolicy;
 use rs_matter_dm::clusters::gen_diag::{GenDiag, NetifDiag};
 use rs_matter_dm::clusters::net_comm::{NetCtl, NetworkType};
 use rs_matter_dm::clusters::wifi_diag::WifiDiag;
-use rs_matter_dm::endpoints::wifi_net_handler;
+use rs_matter_dm::endpoints::{wifi_net_handler, wifi_oper_handler_no_net_comm};
 use rs_matter_dm::networks::wireless::{
     self, connect_once, NetCtlWithStatusImpl, NoopWirelessNetCtl, MAX_CREDS_SIZE,
 };
@@ -189,11 +189,78 @@ where
     /// - `options` - the optional settings: `()` for the defaults, a `UserTask`, or an `Options`
     pub async fn run_wifi_oper<W, C, H, K, O>(
         &self,
+        wifi: W,
+        crypto: C,
+        handler: H,
+        kv: K,
+        options: O,
+    ) -> Result<(), Error>
+    where
+        W: WifiDriver,
+        C: Crypto,
+        H: DataModel,
+        K: KvBlobStoreAccess,
+        O: RunOptions,
+    {
+        self.run_wifi_oper_inner(wifi, crypto, handler, kv, options, true)
+            .await
+    }
+
+    /// Run the Matter stack over the Wifi network only, without BLE and
+    /// **without the Network Commissioning cluster**.
+    ///
+    /// This is for nodes that provision their Wifi interface out of band
+    /// (the stack never scans, connects or disconnects on its own) and
+    /// must not advertise Network Commissioning at all. Compared to
+    /// [`run_wifi_oper`](MatterStack::run_wifi_oper):
+    ///
+    /// - the operational handler chain contains no Network Commissioning
+    ///   handler, so its commands answer `UNSUPPORTED_CLUSTER` like any
+    ///   other absent cluster and its lifecycle hooks never run;
+    /// - the deferred-connect replay from the persisted networks store is
+    ///   skipped, and the networks store is never handed to a handler (the
+    ///   stack's existing store lock is still taken, but nothing reads it);
+    /// - General Commissioning, General Diagnostics and Wi-Fi Network
+    ///   Diagnostics are served exactly as in `run_wifi_oper`.
+    ///
+    /// Commissioning, fabric removal and commissioning-window management
+    /// over CASE keep working; only network provisioning through Matter
+    /// is absent - by design, since the network is already provisioned.
+    ///
+    /// # Arguments
+    /// - `wifi` - a user-provided `WifiDriver` implementation
+    /// - `crypto` - a user-provided `Crypto` implementation
+    /// - `handler` - a user-provided DM handler implementation
+    /// - `kv` - a user-provided `KvBlobStoreAccess` implementation
+    /// - `options` - the optional settings: `()` for the defaults, a `UserTask`, or an `Options`
+    pub async fn run_wifi_oper_no_net_comm<W, C, H, K, O>(
+        &self,
+        wifi: W,
+        crypto: C,
+        handler: H,
+        kv: K,
+        options: O,
+    ) -> Result<(), Error>
+    where
+        W: WifiDriver,
+        C: Crypto,
+        H: DataModel,
+        K: KvBlobStoreAccess,
+        O: RunOptions,
+    {
+        self.run_wifi_oper_inner(wifi, crypto, handler, kv, options, false)
+            .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_wifi_oper_inner<W, C, H, K, O>(
+        &self,
         mut wifi: W,
         crypto: C,
         handler: H,
         kv: K,
         options: O,
+        net_comm: bool,
     ) -> Result<(), Error>
     where
         W: WifiDriver,
@@ -233,7 +300,8 @@ where
                 kv,
                 &gen_diag,
                 &comm_policy,
-                user
+                user,
+                net_comm,
             )
         );
 
@@ -251,6 +319,7 @@ where
         gen_diag: &'t dyn GenDiag,
         comm_policy: &'t dyn CommPolicy,
         mut user: U,
+        net_comm: bool,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
     where
         W: WifiDriver,
@@ -282,6 +351,7 @@ where
                     gen_diag,
                     comm_policy,
                     networks,
+                    net_comm,
                     crypto: &crypto,
                     handler: &handler,
                     kv: &kv,
@@ -328,6 +398,7 @@ where
                     gen_diag,
                     comm_policy,
                     networks,
+                    net_comm: true,
                     crypto: &crypto,
                     handler: &handler,
                     kv: &kv,
@@ -394,6 +465,7 @@ where
                             gen_diag,
                             comm_policy,
                             networks: &mut *networks,
+                            net_comm: true,
                             crypto: &crypto,
                             handler: &handler,
                             kv: &kv,
@@ -427,6 +499,7 @@ where
                             gen_diag,
                             comm_policy,
                             networks: &mut *networks,
+                            net_comm: true,
                             crypto: &crypto,
                             handler: &handler,
                             kv: &kv,
@@ -738,7 +811,10 @@ where
             state.is_prov_ready().then(|| state.network_id.clone())
         });
 
-        if let Some(network_id) = deferred_connect_id {
+        // On the no-network-commissioning path the network is provisioned
+        // out of band: the persisted store is never read and no deferred
+        // connect is replayed.
+        if let Some(network_id) = deferred_connect_id.filter(|_| self.net_comm) {
             info!("Non-concurrent commissioning: performing the deferred connect");
 
             let mut buf = [0u8; MAX_CREDS_SIZE];
@@ -754,23 +830,6 @@ where
 
         let comm_policy = StackCommPolicy::new(self.comm_policy, false);
 
-        // The Network Commissioning handler drives the maintenance `WirelessMgr`
-        // with the operational `net_ctl`.
-        let combined = wifi_net_handler(
-            &self.stack.matter,
-            &comm_policy,
-            self.gen_diag,
-            &netif,
-            &net_ctl_s,
-            &mut *self.networks,
-            &net_ctl_s,
-            &self.handler,
-            self.crypto.weak_rand()?,
-        );
-        let im = self
-            .stack
-            .im(&self.crypto, (&self.handler, combined), &self.kv);
-
         let stack = &self.stack;
 
         let mut net_task = pin!(stack.run_oper_net(
@@ -784,13 +843,54 @@ where
         let mut mdns_task =
             pin!(stack.run_oper_netif_mdns(&self.crypto, &net_stack, &netif, &mut mdns));
 
-        let mut im_task = pin!(self.stack.run_im(&im));
-
         let mut user_task = pin!(self.user_task.run(&net_stack, &netif));
 
-        select4(&mut net_task, &mut mdns_task, &mut im_task, &mut user_task)
-            .coalesce()
-            .await
+        if self.net_comm {
+            // The Network Commissioning handler drives the maintenance `WirelessMgr`
+            // with the operational `net_ctl`.
+            let combined = wifi_net_handler(
+                &self.stack.matter,
+                &comm_policy,
+                self.gen_diag,
+                &netif,
+                &net_ctl_s,
+                &mut *self.networks,
+                &net_ctl_s,
+                &self.handler,
+                self.crypto.weak_rand()?,
+            );
+            let im = self
+                .stack
+                .im(&self.crypto, (&self.handler, combined), &self.kv);
+
+            let mut im_task = pin!(self.stack.run_im(&im));
+
+            select4(&mut net_task, &mut mdns_task, &mut im_task, &mut user_task)
+                .coalesce()
+                .await
+        } else {
+            // No Network Commissioning handler is chained and the networks
+            // store is never touched: the node provisions its network out
+            // of band (see `run_wifi_oper_no_net_comm`).
+            let combined = wifi_oper_handler_no_net_comm(
+                &self.stack.matter,
+                &comm_policy,
+                self.gen_diag,
+                &netif,
+                &net_ctl_s,
+                &self.handler,
+                self.crypto.weak_rand()?,
+            );
+            let im = self
+                .stack
+                .im(&self.crypto, (&self.handler, combined), &self.kv);
+
+            let mut im_task = pin!(self.stack.run_im(&im));
+
+            select4(&mut net_task, &mut mdns_task, &mut im_task, &mut user_task)
+                .coalesce()
+                .await
+        }
     }
 }
 
