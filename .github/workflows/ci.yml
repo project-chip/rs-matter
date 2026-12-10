@@ -44,7 +44,7 @@ jobs:
         run: rustup target add thumbv7em-none-eabi
 
       - name: Install libdbus
-        run: sudo apt-get install -y libdbus-1-dev
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
 
       # For the `zeroconf` and `astro-dnssd` mDNS backends
       - name: Install Avahi
@@ -190,7 +190,7 @@ jobs:
           targets: riscv32imac-unknown-none-elf
 
       - name: Install libdbus
-        run: sudo apt-get install -y libdbus-1-dev
+        run: sudo apt-get update && sudo apt-get install -y libdbus-1-dev
 
       # For the `zeroconf` and `astro-dnssd` mDNS backends
       - name: Install Avahi
