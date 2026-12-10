@@ -61,7 +61,7 @@ A step is one PR made of small commits, each reviewed on its own.
   change; when a change turns out to spread into other crates, measure it first
   (make it, count the errors per crate and file) and decide before fixing them.
   A step may have to leave something for a later one; the record says what and
-  where (e.g. "Left for step 7c" in the `im-core` record).
+  where (e.g. "Left for later" in the `dm-core` record).
 - The checks for each commit:
   - `cargo check --workspace --all-targets` and
     `cargo clippy --workspace --all-targets -- -D warnings`
@@ -669,8 +669,10 @@ to nothing. See "The codes" in the `dm-core` record of Appendix B.
 
 ### Handlers that end on a builder call
 
+Done in step 7c (see its record).
+
 The builders that `codegen` generates for the cluster structs
-(`codegen/src/idl/struct_out.rs`) only do TLV work, but still return the legacy
+(`codegen/src/idl/struct_out.rs`) only do TLV work, but returned the legacy
 `Error`. They should return `TlvError`. Most handlers end on one of them:
 
 ```rust
@@ -697,20 +699,21 @@ value of the tail. Trying it showed 214 such places in `rs-matter-dm` and 4 in
   Not workable.
 - Have the builders return `DmError`, which holds every TLV code (see "The
   codes" in the `dm-core` record of Appendix B). But the builders also build the requests of `ImClient`, whose
-  closures should return `TlvError` (see "Left for step 7c" in the `im-core`
+  closures should return `TlvError` (see "Done in step 7c" in the `im-core`
   record). A handler error has no meaning in a request.
 
 So the wraps are the way, with their cost measured on thumbv7em for a realistic
 set of clusters.
 
-This is step 7c, after `dm-core`, not part of it. The builders are not part of
-`dm-core`, and nothing in the `dm-core` step depends on them. Each wrap is in its
-final form whenever it is made: when the handlers in `rs-matter-dm` move to
-`DmError` (step 16), a tail that ends on a builder needs a wrap either way,
-`TlvError` into `DmError` if the builders have changed, or the legacy `Error`
-into `DmError` if they have not. Once the struct builders return `TlvError`, the
-build closures of `ImClient` can return `TlvError` too, which finishes what the
-`im-core` step left (see "Left for step 7c" in its record).
+This was done in step 7c, after `dm-core`, not as part of it. The builders are
+not part of `dm-core`, and nothing in the `dm-core` step depends on them. Each
+wrap is in its final form whenever it is made: when the handlers in
+`rs-matter-dm` move to `DmError` (step 16), a tail that ends on a builder needs
+a wrap either way, `TlvError` into `DmError` if the builders have changed, or
+the legacy `Error` into `DmError` if they have not. With the struct builders
+returning `TlvError`, the build closures of `ImClient` return `TlvError` too,
+which finished what the `im-core` step left (see "Done in step 7c" in its
+record).
 
 ---
 
@@ -1229,10 +1232,11 @@ The module is private: `rs-matter-im` glob-re-exports this crate, and a public
 `error` module would clash with its own `error` import. `ImError` and
 `ImErrorCode` are re-exported at the root.
 
-### Left for step 7c
+### Done in step 7c
 
-The build closures of `ImClient` (and of `Exchange::group_invoke_with` in
-`transport`) returned the legacy `Error`. They should return `TlvError`, as they
+This was left by this step, and done in step 7c. The build closures of
+`ImClient` (and of `Exchange::group_invoke_with` in `transport`) returned the
+legacy `Error`. They should return `TlvError`, as they
 only build the request. But they could not until the builders that `codegen`
 generates for the cluster structs returned `TlvError` too. Both were done in
 step 7c; see its record.
@@ -1485,8 +1489,9 @@ code that the bridges add is small, and goes with them:
 
 ### Left for later
 
-- The struct builders that `codegen` generates, and the build closures of
-  `ImClient`, return the legacy `Error`: step 7c.
+- Done in step 7c: the struct builders that `codegen` generates, and the
+  build closures of `ImClient`, returned the legacy `Error`. They return
+  `TlvError`.
 - The IM acts on `DmError` in the `im` step (14). It splits a reply into chunks
   on `TlvNoSpace`, takes only `Status(ConstraintError)` as the end of a list,
   and picks the status of a TLV error as in "Which status, for the IM". After
@@ -1498,8 +1503,8 @@ code that the bridges add is small, and goes with them:
   the implementation in `rs-matter-im` (`Events::push`) also fails with
   `ResourceExhausted` when an event does not fit in the empty ring buffer, and
   with the error of the storage when it persists the event number. So their
-  error type is decided with the `im` step (14). The closures they take only
-  write the event, and return `TlvError` since step 7c.
+  error type is decided with the `im` step (14). Done in step 7c: the closures
+  they take only write the event, and return `TlvError`.
 - `Handler::run`, `Handler::lifecycle` and `HandlerContext::broadcast_lifecycle`
   still return the legacy `Error`. Their errors are not answers to a request:
   the error of `run` stops the stack, and the error of `lifecycle` goes to

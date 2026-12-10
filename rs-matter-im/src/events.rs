@@ -137,8 +137,9 @@ impl<const N: usize> Events<N> {
     /// - `event_id`: The event ID of the event source.
     /// - `priority`: The priority of the event.
     /// - `kv`: A key-value store access object for persisting event state as needed.
-    /// - `f`: A closure that takes an `EventTLVWrite` and writes
-    ///   the event data into it using TLV encoding. The closure should return an error if writing the event data fails for any reason, in which case the event will not be pushed into the queue.
+    /// - `f`: A closure that takes an `EventTLVWrite` and writes the event data
+    ///   into it using TLV encoding. It returns the `TlvError` of a TLV write that
+    ///   failed, and the event is then not pushed into the queue.
     ///
     /// # Returns
     /// - `Ok(EventNumber)`: The sequence number of the emitted event, if the event was successfully emitted.

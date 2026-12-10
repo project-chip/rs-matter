@@ -6,11 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
-* Breaking: the builders that `codegen` generates for the cluster structs (their field methods, `push` and `end`) return `TlvError` rather than the legacy `Error`. A function that returns `Result<_, Error>` and ends on a builder call converts its result, e.g. `Ok(builder.end()?)`
+* Breaking: the builders that `codegen` generates for the cluster structs (their field methods, `push` and `end`) return `TlvError` rather than the legacy `Error`. A function that returns `Result<_, Error>` and ends on a builder call converts its result, e.g. `Ok(builder.end()?)` (#709)
   * Breaking: the closures that build a request return `TlvError`: those of `ImClient::read_with`, `write_with`, `invoke_with` and `subscribe_with`, of `read_attr`, `read_attr_with`, `write_attr` and `invoke_cmd`, of `Exchange::group_invoke_with`, and the `request` closure of the command methods of the generated cluster clients. A closure written as `Ok(x?)` returns `x` instead
   * Breaking: the closures that write the data of an event return `TlvError`: those of `EventEmitter::emit_event`, `OwnEventEmitter::emit_own_event`, `Events::push` and the generated `emit_for` and `emit`. The methods still return the legacy `Error`
-  * `bloat-check` is about 900 bytes smaller on thumbv7em, as the builders no longer convert each TLV call into the legacy `Error`
-* Breaking: `IMStatusCode` is renamed `ImStatusCode` and split in two, so that a type which holds a failure cannot hold `Success`. The new `ImStatusErrorCode` has every status except `Success`. `ImStatusCode` is an enum of `Success` and `Error(ImStatusErrorCode)`
+* Breaking: `IMStatusCode` is renamed `ImStatusCode` and split in two, so that a type which holds a failure cannot hold `Success`. The new `ImStatusErrorCode` has every status except `Success`. `ImStatusCode` is an enum of `Success` and `Error(ImStatusErrorCode)` (#708)
   * Breaking: `ImErrorCode::Status` and `DmErrorCode::Status` hold an `ImStatusErrorCode`. A handler returns e.g. `DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)`
   * Breaking: `ImStatusCode` has no `#[repr(u8)]`, so `status as u8` no longer gives the value on the wire. Use `ImStatusCode::to_u8`. `ImStatusErrorCode` keeps `#[repr(u8)]`, and `as u8` on it gives the wire value
   * Breaking: an `ErrorCode` or `Error` no longer converts to `ImStatusCode`.
