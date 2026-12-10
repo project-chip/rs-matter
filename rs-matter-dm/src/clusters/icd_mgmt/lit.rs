@@ -33,8 +33,8 @@ use crate::error::{Error, ErrorCode};
 use crate::fabric::MAX_FABRICS;
 use crate::im::encoding::GenericPath;
 use crate::persist::{
-    load_logged, KvBlobStore, KvBlobStoreAccess, Persist, ICD_CHECK_IN_COUNTER_KEY,
-    ICD_REGISTERED_CLIENTS_KEY,
+    load_logged, KvBlobStore, KvBlobStoreAccess, Persist, PersistError, PersistErrorCode,
+    ICD_CHECK_IN_COUNTER_KEY, ICD_REGISTERED_CLIENTS_KEY,
 };
 use crate::sc::checkin::{CheckIn, CheckInCounter};
 use crate::tlv::{FromTLV, TLVBuilderParent, ToTLV};
@@ -515,8 +515,9 @@ impl LitIcd {
 
         let counter = kv.access(|store, buf| {
             load_logged(store, ICD_CHECK_IN_COUNTER_KEY, buf, |data| {
-                Ok(u32::from_le_bytes(
-                    data.try_into().map_err(|_| ErrorCode::Invalid)?,
+                Ok::<_, PersistError>(u32::from_le_bytes(
+                    data.try_into()
+                        .map_err(|_| PersistErrorCode::InvalidValue)?,
                 ))
             })
         });
@@ -1115,7 +1116,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
 mod tests {
     use crate::crypto::test_only_crypto;
 
-    use crate::persist::{KvBlobStoreError, SharedKvBlobStore};
+    use crate::persist::SharedKvBlobStore;
 
     use super::super::tests::{force_idle, mode, notified};
     use super::*;
@@ -1363,7 +1364,7 @@ mod tests {
             &mut self,
             key: u16,
             buf: &'a mut [u8],
-        ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
+        ) -> Result<Option<&'a [u8]>, PersistError> {
             let Some(v) = self.get(key) else {
                 return Ok(None);
             };
@@ -1373,19 +1374,14 @@ mod tests {
             Ok(Some(&buf[..v.len()]))
         }
 
-        fn store(
-            &mut self,
-            key: u16,
-            data: &[u8],
-            _buf: &mut [u8],
-        ) -> Result<(), KvBlobStoreError> {
+        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
             self.entries.retain(|(k, _)| *k != key);
             self.entries.push((key, data.to_vec()));
 
             Ok(())
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
             self.entries.retain(|(k, _)| *k != key);
 
             Ok(())

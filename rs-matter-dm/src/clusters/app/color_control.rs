@@ -837,7 +837,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         self.persist.clear();
 
-        Persist::new(kv).store_tlv(self.kv_key, self.persisted())
+        Ok(Persist::new(kv).store_tlv(self.kv_key, self.persisted())?)
     }
 
     /// Record a change of the non-volatile colour attributes, to be persisted
@@ -3071,7 +3071,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
             LifecycleOp::FactoryReset => {
                 self.factory_reset(&ctx);
 
-                Persist::new(ctx.kv()).remove(self.kv_key)
+                Ok(Persist::new(ctx.kv()).remove(self.kv_key)?)
             }
             LifecycleOp::FabricRemoval { .. }
             | LifecycleOp::FailSafeCommit

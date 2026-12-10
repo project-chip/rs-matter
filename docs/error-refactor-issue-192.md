@@ -1534,7 +1534,8 @@ code that the bridges add is small, and goes with them:
   tests), so it needs an error type that those implementations can fill in:
   step 7d. This entry first said it would be an associated `Error`, like that
   of `ImClient`. That does not work, as `KvBlobStoreAccess` passes a
-  `&mut dyn KvBlobStore`; see the step 7d record.
+  `&mut dyn KvBlobStore`; see the step 7d record, where it became
+  `PersistError`.
 - `GroupMembership::is_member` (`groups.rs`) still returns the legacy `Error`.
   It is implemented by `rs-matter-node`, from its group table: the `node` step.
 - The `ClusterHandler` traits that `codegen` generates for each cluster, and
@@ -1719,60 +1720,86 @@ Three commits, each building and passing the tests on its own:
 
 ### The codes
 
-`KvBlobStoreError`, with `KvBlobStoreErrorCode`, in `dm-core`:
+`PersistError`, with `PersistErrorCode`, in `dm-core`. It is the error of
+`KvBlobStore`, and of `Persist` storing or loading a value as TLV:
 
-| Code | Value | Means | Returned by |
-|---|---|---|---|
-| `NoSpace` | 8 | The storage has no room for the value. | `store` |
-| `BufferTooSmall` | 12 | The stored value is larger than the buffer it is loaded into. | `load` |
-| `Io` | 48 | The storage failed to read, write or remove, for any other reason. | any method |
+| Code | Value | Legacy code | Means | Returned by |
+|---|---|---|---|---|
+| `NoSpace` | 26 | `ResourceExhausted` | The storage has no room for the value. | `KvBlobStore::store` |
+| `BufferTooSmall` | 12 | `BufferTooSmall` | The value is larger than the buffer it is stored from or loaded into. | `KvBlobStore::load`, `Persist::store_tlv` |
+| `Io` | 48 | `StdIoError` | The storage failed to read, write or remove, for any other reason. | any `KvBlobStore` method |
+| `InvalidValue` | 2 | `InvalidData` | The value cannot be encoded or decoded as TLV. | `Persist::store_tlv`, `Persist::load_tlv` |
+
+A `KvBlobStore` returns only the first three. `InvalidValue` is in the same
+error because `Persist` and `KvBlobStore` are coupled, and a second error for
+one code is not worth it.
 
 The enum is `#[repr(u8)]` and each code has the value of the legacy code it
-maps to (`NoSpace`, `BufferTooSmall`, `StdIoError`), so that the bridge to the
-legacy `Error` compiles to nothing. A test checks the values, as for
-`TlvErrorCode`.
+maps to, so that the bridge to the legacy `Error` compiles to nothing. A test
+checks the values, as for `TlvErrorCode`.
 
-No caller branches on the code of a storage error. A `Persist` that is not
-strict logs the error and ignores it. A strict one passes the error up, and its
-caller passes it on. So the codes only need to tell a developer reading a log
-what to fix:
+`NoSpace` maps to the legacy `ResourceExhausted`, not to the legacy `NoSpace`.
+A cluster handler that returns the legacy `NoSpace` has its reply split into
+chunks by the IM (it becomes `DmErrorCode::TlvNoSpace`). A strict `Persist`
+inside a handler, e.g. `store_registrations` in `lit.rs`, would pass a full
+storage up as "split the reply". As `ResourceExhausted`, the handler answers
+`RESOURCE_EXHAUSTED`.
+
+No caller branches on the code. A `Persist` that is not strict logs the error
+and ignores it. A strict one passes the error up, and its caller passes it on.
+So the codes only need to tell a developer reading a log what to fix:
 
 - `BufferTooSmall`: increase `KV_BUF_SIZE`, or store less under the key.
 - `NoSpace`: make the storage larger.
 - `Io`: look at the storage itself. With `alloc` and `backtrace`, the error of
   the implementation is kept as the source.
+- `InvalidValue`: the stored value is of another format, e.g. written by other
+  firmware. With `alloc` and `backtrace`, the `TlvError` is kept as the source.
 
 A failure that the storage detects itself, e.g. a bad checksum or a truncated
-file, is `Io`. A value that loads but cannot be decoded is not a storage error:
-it is the error of the decode closure.
+file, is `Io`.
 
-`KvBlobStoreError` is one fixed type, not an associated `Error` of
-`KvBlobStore`. `KvBlobStoreAccess::access` passes a `&mut dyn KvBlobStore`, and
-a `dyn` must name its associated types, so the type would be fixed anyway.
+`PersistError` is one fixed type, not an associated `Error` of `KvBlobStore`.
+`KvBlobStoreAccess::access` passes a `&mut dyn KvBlobStore`, and a `dyn` must
+name its associated types, so the type would be fixed anyway.
 
 ### Converting the old errors
 
 | Where | Old | New |
 |---|---|---|
 | `DirKvBlobStore::load`, `FileKvBlobStore::load`: the value is larger than `buf` | `BufferTooSmall` | `BufferTooSmall` |
-| A `?` on a `std::io::Error` in `DirKvBlobStore` and `FileKvBlobStore` | `StdIoError` | `Io`, through `From<std::io::Error> for KvBlobStoreError` |
+| A `?` on a `std::io::Error` in `DirKvBlobStore` and `FileKvBlobStore` | `StdIoError` | `Io`, through `From<std::io::Error> for PersistError` |
 | The test store in `persist.rs`: `load` of a value larger than `buf` | `NoSpace` | `BufferTooSmall`. The old code was the wrong one |
 | The test store in `persist.rs`: `store` with `fail_store` set | `NoSpace` | `NoSpace` |
 | `ReadOnlyStore` in `rs-matter/tests/unreadable_persistence.rs` | `StdIoError` | `Io` |
+| A `TlvError` in `store_tlv` and `load_tlv` (`error_from!`) | the legacy code of the TLV code | `NoSpace` becomes `BufferTooSmall` (the TLV writer runs out of the buffer of `Persist`); any other becomes `InvalidValue` |
 
-`From<std::io::Error> for KvBlobStoreError` is written like the one for the
-legacy `Error`: with `backtrace` it keeps the `io::Error` as the source, and it
-is `track_caller`, so with `error-location` each `?` records its place. It
-exists only with `std`, so it costs no flash on embedded targets. Without it,
-each of the 11 `?` in the two stores would need a `map_err`, for the same
-result.
+`From<std::io::Error> for PersistError` is written like the one for the legacy
+`Error`: with `backtrace` it keeps the `io::Error` as the source, and it is
+`track_caller`, so with `error-location` each `?` records its place. It exists
+only with `std`, so it costs no flash on embedded targets. Without it, each of
+the 11 `?` in the two stores would need a `map_err`, for the same result.
 
 The other in-memory stores (`MemKvBlobStore` with `std`, and the test stores in
 `node`, `im`, `dm` and `rs-matter/tests`) return no error. Their `load` panics
 when the value is larger than `buf`. It should return `BufferTooSmall`.
 
-The errors of the closures given to `Persist` are not storage errors, and keep
-the caller's type (see the plan).
+### Which error each method of `Persist` returns
+
+- `store`, `load` and `load_logged` are generic: they return the error of the
+  closure they are given, `E`, with `E: From<PersistError>`.
+- `store_tlv`, `load_tlv` and `remove` return `PersistError`. The caller's `?`
+  converts it. They are not generic because they take no closure: Rust could
+  not infer `E` at their call sites that use `?` (about 40).
+- The closures given to `store`, `load` and `load_logged`:
+  - A closure that only decodes the stored value returns `PersistError`, as
+    `load_tlv` does, with `InvalidValue` for a value it cannot use. Its error
+    is only logged or matched, so it does not change when its crate is
+    converted.
+  - Any other closure returns the error of its crate: the legacy `Error` until
+    the crate is converted.
+- `run` still returns the legacy `Error`. It does nothing, and is called in
+  about 45 places.
 
 ### Plan
 
@@ -1792,9 +1819,17 @@ the caller's type (see the plan).
      and `dm`, and 3 in `tests`. Where the store call is inside
      `result.and(..)`, it got `.map_err(Into::into)` instead: `factory_reset`
      in `node`, and the factory reset in `ota_req.rs`.
-2. The closures of `Persist` and `load_logged` keep the caller's error, as the
-   callbacks do in the `tlv` step: e.g. `Persist::load` takes
-   `F: FnOnce(&[u8]) -> Result<T, E>` with `E: From<KvBlobStoreError>`, and
-   returns `E`. Before fixing the callers, measure how far this spreads (the
-   errors per crate and file), and decide.
+2. The closures of `Persist` and `load_logged` keep the caller's error, and
+   the rest of `Persist` returns `PersistError`. See "Which error each method
+   of `Persist` returns".
+
+   **Done.** It also renamed `KvBlobStoreError` to `PersistError`, added
+   `InvalidValue`, and moved `NoSpace` to the value of the legacy
+   `ResourceExhausted`. The callers:
+   - 18 functions that end on `store_tlv` or `remove` got the wrap
+     `Ok(..?)`: 14 in `dm`, 4 in `node-core`.
+   - 4 decode closures return `PersistError` (`events.rs`, `subscriptions.rs`,
+     `lit.rs`, `session.rs`), and so does the closure of `next_fab_idx` in
+     `fabric.rs`. The closure of `add_load` in `fabric.rs` returns the legacy
+     `Error`, as it also fails when the table of fabrics is full.
 3. Replace this section with a record of the step, and update the CHANGELOG.

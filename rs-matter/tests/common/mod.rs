@@ -27,7 +27,7 @@ use std::collections::HashMap;
 use rs_matter::dm::clusters::basic_info::BasicInfoConfig;
 use rs_matter::dm::devices::test::TEST_DEV_DET;
 use rs_matter::error::Error;
-use rs_matter::persist::{KvBlobStore, KvBlobStoreError};
+use rs_matter::persist::{KvBlobStore, PersistError};
 use rs_matter::transport::session::SessionMode;
 use rs_matter::utils::futures::{select, Either};
 use rs_matter::utils::timers::{Duration, Timer};
@@ -53,23 +53,19 @@ impl MemKvBlobStore {
 }
 
 impl KvBlobStore for MemKvBlobStore {
-    fn load<'a>(
-        &mut self,
-        key: u16,
-        buf: &'a mut [u8],
-    ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
+    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, PersistError> {
         Ok(self.blobs.borrow().get(&key).map(|v| {
             buf[..v.len()].copy_from_slice(v);
             &buf[..v.len()]
         }))
     }
 
-    fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
+    fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
         self.blobs.borrow_mut().insert(key, data.to_vec());
         Ok(())
     }
 
-    fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
+    fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
         self.blobs.borrow_mut().remove(&key);
         Ok(())
     }

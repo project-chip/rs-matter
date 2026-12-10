@@ -24,7 +24,7 @@ use crate::dm::DeviceLoad;
 use crate::error::Error;
 use crate::fabric::MAX_FABRICS;
 #[cfg(feature = "persistent-subscriptions")]
-use crate::persist::{load_logged, KvBlobStore, PERSISTENT_SUBSCRIPTIONS_START};
+use crate::persist::{load_logged, KvBlobStore, PersistError, PERSISTENT_SUBSCRIPTIONS_START};
 use crate::tlv::TLVElement;
 #[cfg(feature = "persistent-subscriptions")]
 use crate::tlv::{FromTLV, OctetStr, Octets, TLVTag, ToTLV};
@@ -810,7 +810,7 @@ impl<const N: usize> Subscriptions<N> {
             let key = PERSISTENT_SUBSCRIPTIONS_START + slot as u16;
 
             let record = match load_logged(&mut kv, key, buf, |data| {
-                Ok(PersistedSubscription::from_tlv(&TLVElement::new(data))?)
+                Ok::<_, PersistError>(PersistedSubscription::from_tlv(&TLVElement::new(data))?)
             }) {
                 Ok(Some(record)) => record,
                 // The range is contiguous: the first empty slot ends the set.
@@ -4788,8 +4788,6 @@ mod tests {
     // the `persistent-subscriptions` feature is enabled.
     #[cfg(feature = "persistent-subscriptions")]
     mod persistence {
-        use crate::persist::KvBlobStoreError;
-
         use super::*;
 
         /// A minimal multi-key in-memory store, enough to test the
@@ -4804,7 +4802,7 @@ mod tests {
                 &mut self,
                 key: u16,
                 buf: &'a mut [u8],
-            ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
+            ) -> Result<Option<&'a [u8]>, PersistError> {
                 Ok(self.blobs.get(&key).map(|v| {
                     buf[..v.len()].copy_from_slice(v);
                     &buf[..v.len()]
@@ -4816,12 +4814,12 @@ mod tests {
                 key: u16,
                 data: &[u8],
                 _buf: &mut [u8],
-            ) -> Result<(), KvBlobStoreError> {
+            ) -> Result<(), PersistError> {
                 self.blobs.insert(key, data.to_vec());
                 Ok(())
             }
 
-            fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
+            fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
                 self.blobs.remove(&key);
                 Ok(())
             }

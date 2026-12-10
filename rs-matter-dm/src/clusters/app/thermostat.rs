@@ -507,7 +507,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
     fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         self.persist.clear();
 
-        Persist::new(kv).store_tlv(self.kv_key, self.attrs())
+        Ok(Persist::new(kv).store_tlv(self.kv_key, self.attrs())?)
     }
 
     /// Reset the attributes to their initial values, drop any pending save and
@@ -520,7 +520,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
 
         ctx.notify_cluster_changed(self.endpoint_id, Self::CLUSTER.id);
 
-        Persist::new(ctx.kv()).remove(self.kv_key)
+        Ok(Persist::new(ctx.kv()).remove(self.kv_key)?)
     }
 
     fn supports_feature(features: u32) -> bool {

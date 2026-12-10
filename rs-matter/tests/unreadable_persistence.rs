@@ -61,8 +61,7 @@ use rs_matter::dm::{Async, Cluster, Dataver, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::persist::{
-    KvBlobStore, KvBlobStoreAccess, KvBlobStoreError, KvBlobStoreErrorCode, NETWORKS_KEY,
-    VENDOR_KEYS_START,
+    KvBlobStore, KvBlobStoreAccess, PersistError, PersistErrorCode, NETWORKS_KEY, VENDOR_KEYS_START,
 };
 use rs_matter::transport::MatterBuffers;
 use rs_matter::{clusters, devices, Matter};
@@ -181,20 +180,16 @@ impl ModeSelectHooks for Patterns {
 struct ReadOnlyStore(MemKvBlobStore);
 
 impl KvBlobStore for ReadOnlyStore {
-    fn load<'a>(
-        &mut self,
-        key: u16,
-        buf: &'a mut [u8],
-    ) -> Result<Option<&'a [u8]>, KvBlobStoreError> {
+    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, PersistError> {
         self.0.load(key, buf)
     }
 
-    fn store(&mut self, _key: u16, _data: &[u8], _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
-        Err(KvBlobStoreErrorCode::Io.into())
+    fn store(&mut self, _key: u16, _data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
+        Err(PersistErrorCode::Io.into())
     }
 
-    fn remove(&mut self, _key: u16, _buf: &mut [u8]) -> Result<(), KvBlobStoreError> {
-        Err(KvBlobStoreErrorCode::Io.into())
+    fn remove(&mut self, _key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
+        Err(PersistErrorCode::Io.into())
     }
 }
 

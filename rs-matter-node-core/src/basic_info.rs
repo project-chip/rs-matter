@@ -629,7 +629,7 @@ impl BasicInfoSettings {
         &self,
         persist: &mut Persist<S>,
     ) -> Result<(), Error> {
-        persist.store_tlv(BASIC_INFO_KEY, self)
+        Ok(persist.store_tlv(BASIC_INFO_KEY, self)?)
     }
 
     /// Load all basic info settings from the provided key-value store
