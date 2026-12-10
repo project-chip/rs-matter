@@ -21,6 +21,7 @@ use rs_matter::dm::clusters::app::on_off::{
     self, test::TestOnOffDeviceLogic, ClusterHandler as _, NoLevelControl, OnOffHandler, OnOffHooks,
 };
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _, DescHandler};
+use rs_matter::dm::clusters::gen_diag::GenDiag;
 use rs_matter::dm::devices::{DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::endpoints::{EthSysHandler, EthSysHandlerBuilder, ROOT_ENDPOINT_ID};
 use rs_matter::dm::DmError;
@@ -68,10 +69,20 @@ impl<'a, OH: OnOffHooks, LH: LevelControlHooks> E2eTestHandler<'a, OH, LH> {
 
     pub fn new(
         matter: &'a Matter<'a>,
-        mut rand: impl Rng + Copy,
+        rand: impl Rng + Copy,
         on_off: on_off::OnOffHandler<'a, OH, LH>,
     ) -> Self {
+        Self::new_with_gen_diag(matter, rand, on_off, &())
+    }
+
+    pub fn new_with_gen_diag(
+        matter: &'a Matter<'a>,
+        mut rand: impl Rng + Copy,
+        on_off: on_off::OnOffHandler<'a, OH, LH>,
+        gen_diag: &'a dyn GenDiag,
+    ) -> Self {
         let handler = EthSysHandlerBuilder::new()
+            .gen_diag(gen_diag)
             .build(matter, rand)
             .chain(
                 |e, c| e == ROOT_ENDPOINT_ID && c == echo_cluster::ID,
@@ -150,5 +161,23 @@ impl<C: Crypto> E2eRunner<C> {
         );
 
         E2eTestHandler::new(&self.matter, rand, on_off_handler)
+    }
+
+    /// Like [`handler`](Self::handler), but the General Diagnostics cluster
+    /// is served by the given `GenDiag` implementation.
+    pub fn handler_with_gen_diag(
+        &self,
+        gen_diag: &'static dyn GenDiag,
+    ) -> E2eTestHandler<'_, TestOnOffDeviceLogic, NoLevelControl> {
+        let mut rand = self.crypto.rand().unwrap();
+
+        let on_off_handler = on_off::OnOffHandler::new_standalone(
+            Dataver::new_rand(&mut rand),
+            1,
+            rs_matter::persist::VENDOR_KEYS_START + 0x10,
+            TestOnOffDeviceLogic::new(false),
+        );
+
+        E2eTestHandler::new_with_gen_diag(&self.matter, rand, on_off_handler, gen_diag)
     }
 }

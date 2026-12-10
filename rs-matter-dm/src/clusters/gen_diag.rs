@@ -24,7 +24,9 @@ use core::num::NonZeroU8;
 use crate::dm::ImStats;
 use crate::dm::{ArrayAttributeRead, Cluster, Dataver, InvokeContext, ReadContext};
 use crate::error::{Error, ErrorCode};
-use crate::tlv::{Nullable, Octets, TLVBuilder, TLVBuilderParent};
+use bitflags::bitflags;
+
+use crate::tlv::{Nullable, Octets, TLVBuilder, TLVBuilderParent, ToTLVArrayBuilder, ToTLVBuilder};
 use crate::utils::epoch::MATTER_EPOCH_SECS;
 use crate::utils::sync::MaybeSendSync;
 use crate::utils::timers::Instant;
@@ -111,6 +113,59 @@ impl NetifInfo<'_> {
 /// within it are tracked one layer down, by the transport.
 pub use crate::dm::DeviceLoad;
 
+bitflags! {
+    /// The hardware faults currently active on the device, one bit per
+    /// [`HardwareFaultEnum`]: bit *n* is set iff the fault with
+    /// discriminant *n* is active.
+    #[derive(Default, Debug, Copy, Clone, Eq, PartialEq, Hash)]
+    pub struct HardwareFaults: u16 {
+        /// `HardwareFaultEnum::Unspecified`
+        const UNSPECIFIED = 0x0001;
+        /// `HardwareFaultEnum::Radio`
+        const RADIO = 0x0002;
+        /// `HardwareFaultEnum::Sensor`
+        const SENSOR = 0x0004;
+        /// `HardwareFaultEnum::ResettableOverTemp`
+        const RESETTABLE_OVER_TEMP = 0x0008;
+        /// `HardwareFaultEnum::NonResettableOverTemp`
+        const NON_RESETTABLE_OVER_TEMP = 0x0010;
+        /// `HardwareFaultEnum::PowerSource`
+        const POWER_SOURCE = 0x0020;
+        /// `HardwareFaultEnum::VisualDisplayFault`
+        const VISUAL_DISPLAY_FAULT = 0x0040;
+        /// `HardwareFaultEnum::AudioOutputFault`
+        const AUDIO_OUTPUT_FAULT = 0x0080;
+        /// `HardwareFaultEnum::UserInterfaceFault`
+        const USER_INTERFACE_FAULT = 0x0100;
+        /// `HardwareFaultEnum::NonVolatileMemoryError`
+        const NON_VOLATILE_MEMORY_ERROR = 0x0200;
+        /// `HardwareFaultEnum::TamperDetected`
+        const TAMPER_DETECTED = 0x0400;
+    }
+}
+
+impl From<HardwareFaultEnum> for HardwareFaults {
+    fn from(fault: HardwareFaultEnum) -> Self {
+        Self::from_bits_retain(1 << fault as u16)
+    }
+}
+
+/// Every hardware fault, in `HardwareFaultEnum` discriminant order
+/// (the order faults are reported).
+const HARDWARE_FAULTS: [HardwareFaultEnum; 11] = [
+    HardwareFaultEnum::Unspecified,
+    HardwareFaultEnum::Radio,
+    HardwareFaultEnum::Sensor,
+    HardwareFaultEnum::ResettableOverTemp,
+    HardwareFaultEnum::NonResettableOverTemp,
+    HardwareFaultEnum::PowerSource,
+    HardwareFaultEnum::VisualDisplayFault,
+    HardwareFaultEnum::AudioOutputFault,
+    HardwareFaultEnum::UserInterfaceFault,
+    HardwareFaultEnum::NonVolatileMemoryError,
+    HardwareFaultEnum::TamperDetected,
+];
+
 /// A trait to which the system implementation of the General Diagnostics Matter cluster
 /// delegates for information.
 pub trait GenDiag: MaybeSendSync {
@@ -121,6 +176,24 @@ pub trait GenDiag: MaybeSendSync {
     /// Trigger a test event.
     /// Check the Matter Core spec for more info.
     fn test_event_trigger(&self, key: &[u8], trigger: u64) -> Result<(), Error>;
+
+    /// The hardware faults currently active on the device.
+    ///
+    /// Each fault is reported at most once: the returned [`HardwareFaults`]
+    /// bitset has one bit per fault, so duplicates are impossible by
+    /// construction. The default reports no faults, matching devices that
+    /// do not track hardware faults; implementations with a real fault
+    /// source override this to surface them in the `ActiveHardwareFaults`
+    /// attribute. Implementations whose fault source can fail may return
+    /// an error rather than reporting incorrect faults.
+    ///
+    /// When the set of active faults changes, the application must call
+    /// `notify_attr_changed` (endpoint 0, General Diagnostics,
+    /// `ActiveHardwareFaults`) — otherwise subscribers get no report and
+    /// the data version does not change.
+    fn active_hardware_faults(&self) -> Result<HardwareFaults, Error> {
+        Ok(HardwareFaults::empty())
+    }
 }
 
 impl<T> GenDiag for &T
@@ -133,6 +206,10 @@ where
 
     fn test_event_trigger(&self, key: &[u8], trigger: u64) -> Result<(), Error> {
         (**self).test_event_trigger(key, trigger)
+    }
+
+    fn active_hardware_faults(&self) -> Result<HardwareFaults, Error> {
+        (**self).active_hardware_faults()
     }
 }
 
@@ -222,13 +299,17 @@ impl ClusterHandler for GenDiagHandler<'_> {
         //
         // `TotalOperationalHours` and `BootReason` are kept by `Matter`.
         //
-        // Of the events, only `BootReason` is emitted: the fault change events
-        // go with the `Active*Faults` lists, which are not kept.
+        // `ActiveHardwareFaults` is served from the `GenDiag` fault hook
+        // (empty by default). The fault-change events are not emitted:
+        // nothing here tracks transitions, only the current set.
+        //
+        // Of the events, only `BootReason` is emitted.
         .with_attrs(with!(
             required;
             AttributeId::UpTime
                 | AttributeId::TotalOperationalHours
                 | AttributeId::BootReason
+                | AttributeId::ActiveHardwareFaults
                 | AttributeId::DeviceLoadStatus
         ))
         .with_cmds(with!(CommandId::TestEventTrigger | CommandId::TimeSnapshot))
@@ -276,6 +357,43 @@ impl ClusterHandler for GenDiagHandler<'_> {
                 parent_builder
                     .take()
                     .ok_or_else(|| ErrorCode::ConstraintError.into())
+            }
+            ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
+        }
+    }
+
+    fn active_hardware_faults<P: TLVBuilderParent>(
+        &self,
+        _ctx: impl ReadContext,
+        builder: ArrayAttributeRead<
+            ToTLVArrayBuilder<P, HardwareFaultEnum>,
+            ToTLVBuilder<P, HardwareFaultEnum>,
+        >,
+    ) -> Result<P, Error> {
+        let faults = self.diag.active_hardware_faults()?;
+
+        match builder {
+            ArrayAttributeRead::ReadAll(mut builder) => {
+                for fault in HARDWARE_FAULTS {
+                    if faults.contains(fault.into()) {
+                        builder = builder.push(&fault)?;
+                    }
+                }
+
+                Ok(builder.end()?)
+            }
+            ArrayAttributeRead::ReadOne(mut index, builder) => {
+                for fault in HARDWARE_FAULTS {
+                    if faults.contains(fault.into()) {
+                        if index == 0 {
+                            return Ok(builder.set(&fault)?);
+                        }
+
+                        index -= 1;
+                    }
+                }
+
+                Err(ErrorCode::ConstraintError.into())
             }
             ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
@@ -393,5 +511,63 @@ fn boot_reason_to_cluster(reason: NodeBootReason) -> BootReasonEnum {
         NodeBootReason::HardwareWatchdogReset => BootReasonEnum::HardwareWatchdogReset,
         NodeBootReason::SoftwareUpdateCompleted => BootReasonEnum::SoftwareUpdateCompleted,
         NodeBootReason::SoftwareReset => BootReasonEnum::SoftwareReset,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A diagnostics source with two active hardware faults.
+    struct FaultyDiag;
+
+    impl GenDiag for FaultyDiag {
+        fn test_event_triggers_enabled(&self) -> Result<bool, Error> {
+            Ok(false)
+        }
+
+        fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), Error> {
+            Err(ErrorCode::ConstraintError.into())
+        }
+
+        fn active_hardware_faults(&self) -> Result<HardwareFaults, Error> {
+            Ok(HardwareFaults::SENSOR | HardwareFaults::POWER_SOURCE)
+        }
+    }
+
+    #[test]
+    fn active_hardware_faults_is_advertised() {
+        assert!(
+            GenDiagHandler::CLUSTER
+                .attributes
+                .iter()
+                .any(|attr| attr.id == AttributeId::ActiveHardwareFaults as _),
+            "ActiveHardwareFaults must be in the served cluster"
+        );
+    }
+
+    #[test]
+    fn fault_hook_defaults_to_no_faults_and_forwards_through_refs() {
+        // Default impl (via `()`): no faults.
+        assert_eq!(
+            GenDiag::active_hardware_faults(&()).unwrap(),
+            HardwareFaults::empty()
+        );
+
+        let faulty = FaultyDiag;
+        let expected = HardwareFaults::SENSOR | HardwareFaults::POWER_SOURCE;
+
+        // Direct impl.
+        assert_eq!(faulty.active_hardware_faults().unwrap(), expected);
+
+        // Through the blanket `impl GenDiag for &T`: calling on `&&FaultyDiag`
+        // resolves to the `&T` impl (a plain `&dyn GenDiag` call would go
+        // through the vtable of the underlying impl instead).
+        let wrapped = &faulty;
+        assert_eq!(GenDiag::active_hardware_faults(&wrapped).unwrap(), expected);
+
+        // Through `&dyn GenDiag`, as handlers store it.
+        let dyn_diag: &dyn GenDiag = &faulty;
+        assert_eq!(dyn_diag.active_hardware_faults().unwrap(), expected);
     }
 }
