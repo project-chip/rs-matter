@@ -30,13 +30,13 @@ The per-crate process is:
    distinguishable failures, adding what is missing.
 3. `impl From<NewCrateError> for Error` **in the new crate**. `error_type!`
    generates it, given `impl From<NewCrateCode> for ErrorCode`. This bridge is
-   only needed until step 8.
+   only needed until the clean-up in point 8.
 4. Replace internal uses of `Error`/`ErrorCode` with `NewCrateError`, including
    function signatures.
 5. Fix dependents that break.
 6. Test, PR.
 7. Repeat.
-8. When every crate is done, delete `Error` and `ErrorCode` from `rs-matter-utils`,
+8. When every crate is done, clean up: delete `Error` and `ErrorCode` from `rs-matter-utils`,
    together with the bridges that `error_type!` generates and the
    `impl From<Code> for ErrorCode` of each crate.
 
@@ -100,8 +100,9 @@ Two consequences worth stating:
 
 - **`rs-matter-utils` goes first.** It has no internal dependencies, so
   it is the only crate needing no incoming conversion at all. `Error` and
-  `ErrorCode` stay in `utils` alongside its new error types until step 8 — everything
-  above keeps compiling against them until its own turn comes.
+  `ErrorCode` stay in `utils` alongside its new error types until the clean-up
+  at the end (point 8 above) — everything above keeps compiling against them
+  until its own turn comes.
 - **Step 5 is cheaper than the dependent count suggests.** With
   `From<NewCrateError> for Error` in place, a dependent doing `foo()?` into its own
   `Result<_, Error>` still compiles. Only sites that *name* the error type break —
@@ -121,6 +122,20 @@ not depend on the crate of a step, and especially mechanical work that touches
 many files, goes into a step of its own, so that it does not hide the changes
 that matter. Step 7c is an example: it was first planned as part of step 7.
 
+The other way round, two small crates can share a step when the crates they
+depend on, apart from each other, are already converted. Then the step still
+needs no throwaway conversion. Steps 10 and 11 do this:
+
+- `bdx` is tiny. Both it and `sc` depend on `transport`, and on nothing that
+  comes later.
+- `onboard` is small, and depends on `node`. Converting `node` first, in the
+  same step, gives `onboard` the conversion it keeps.
+
+A crate with nothing to convert, like `respond`, is not a step.
+
+The order was planned again after step 7c. The steps after it were renumbered, and
+step 7d was added for the storage of `dm-core`, which `node-core` uses.
+
 | # | crate / unit | distinct vars | `ErrorCode` mentions | `pub fn` | `pub(crate) fn` | notes |
 |---|---|---|---|---|---|---|
 | 1 | `utils` | 13 | 34 | 35 | 0 | no incoming conversion — the only such crate |
@@ -132,26 +147,29 @@ that matter. Step 7c is an example: it was first planned as part of step 7.
 | 7 | `dm-core` | 12 | 49 | 30 | 0 | + the `codegen` templates that emit against `dm-core`'s traits; `dm-clusters` recompiles as the check |
 | 7b | `ImStatusErrorCode` (`im-core`) | | | | | the `Status` of `ImError` and `DmError` can no longer hold `Success` |
 | 7c | the struct builders (`codegen`) | | | | | the `ImClient` closures left by `im-core`; mostly mechanical |
+| 7d | `KvBlobStore` and `Persist` (`dm-core`) | | | | | the storage error; `node-core` and the crates above it use `Persist` |
 | 8 | `node-core` | 21 | 74 | 67 | 0 |  |
-| 9 | `transport` | 21 | 167 | 116 | 19 |  |
-| 10 | `bdx` | 4 | 8 | 22 | 7 |  |
-| 11 | `sc` | 13 | 62 | 42 | 0 |  |
-| 12 | `node` | 6 | 9 | 18 | 0 |  |
-| 13 | `onboard` | 6 | 16 | 8 | 4 |  |
-| 14 | `im` | 7 | 23 | 19 | 7 |  |
-| 15 | `respond` | 0 | 0 | 4 | 0 | free — no `ErrorCode` usage |
-| 16 | `dm` | 31 | 624 | 58 | 4 | largest single step; only 2 dependents |
-| 17 | `stack` | 1 | 2 | 12 | 0 | **`StackError` is built here** — the collator |
-| 18 | `rs-matter` | 0 | 0 | 0 | 0 | free — re-exports `StackError` |
+| 9 | `transport` | 21 | 167 | 116 | 19 | the largest step before `dm` |
+| 10 | **`sc` + `bdx`** | 14 | 70 | 64 | 7 | both depend only on `transport` |
+| 11 | **`node` + `onboard`** | 9 | 25 | 26 | 4 | `onboard` depends on `node` |
+| 12 | `im` | 7 | 23 | 19 | 7 | small in mentions, but the IM starts acting on `DmError` here |
+| 13 | `dm` | 31 | 624 | 58 | 4 | largest single step; only 2 dependents |
+| 14 | `stack` | 1 | 2 | 12 | 0 | **`StackError` is built here** — the collator |
+| — | `respond` | 0 | 0 | 4 | 0 | not a step — no `ErrorCode` usage |
+| — | `rs-matter` | 0 | 0 | 0 | 0 | not a step — re-exports `StackError` |
 
 `pub fn` and `pub(crate) fn` count functions returning `Result<_, Error>`; those are
 the signatures step 4 changes. Comments and `#[cfg(test)]` items are excluded
 throughout. Unit rows sum their members and de-duplicate the variant set.
 
+The counts were taken before step 1. Some have changed since: after step 7c,
+`transport` has about 198 mentions in production code.
+
 ## Special cases
 
 **Zero-work crates — only two.** `respond` (a thin dispatcher) and `rs-matter` (a
-121-line facade) have no `ErrorCode` usage. Skip them in steps 2–4.
+121-line facade) have no `ErrorCode` usage. They are not steps of their own:
+they change only as far as their dependencies make them.
 
 `dm-clusters` is *not* free, despite showing zero mentions: its source is generated,
 and the generated output carries `ErrorCode` paths via `codegen`'s 25 template
@@ -185,8 +203,8 @@ step of the crate whose types it emits:
 |---|---|---|
 | Struct builders (`struct_out.rs`) | TLV, and the `ImClient` closures of `im-core` | 7c |
 | `HandlerAdaptor` and the id lookups (`handler.rs`, `cluster.rs`) | `dm-core`'s `Handler` trait and lookups | 7 |
-| Per-cluster handler traits (`handler.rs`) | the cluster handlers in `rs-matter-dm` | 16 (`dm`) |
-| Event helpers (`event.rs`) | the event emitter of `dm-core`, implemented in `rs-matter-im` | to decide, with `im` (14) |
+| Per-cluster handler traits (`handler.rs`) | the cluster handlers in `rs-matter-dm` | 13 (`dm`) |
+| Event helpers (`event.rs`) | the event emitter of `dm-core`, implemented in `rs-matter-im` | to decide, with `im` (12) |
 
 So `codegen` still emits the legacy `Error` after step 7, in the templates of the
 later steps.
@@ -207,7 +225,7 @@ signature churn is not. It is also the home of `ImStatusCode`, so this is where
 
 **`dm` is the largest single step**: 624 mentions, 31 distinct variants, 62
 signatures — but only 2 dependents (`rs-matter`, `stack`), so it ripples almost
-nowhere. It lands at #16 because it depends on nearly everything.
+nowhere. It lands at #13 because it depends on nearly everything.
 
 ## Naming and conversion convention
 
@@ -708,7 +726,7 @@ set of clusters.
 This was done in step 7c, after `dm-core`, not as part of it. The builders are
 not part of `dm-core`, and nothing in the `dm-core` step depends on them. Each
 wrap is in its final form whenever it is made: when the handlers in
-`rs-matter-dm` move to `DmError` (step 16), a tail that ends on a builder needs
+`rs-matter-dm` move to `DmError` (step 13), a tail that ends on a builder needs
 a wrap either way, `TlvError` into `DmError` if the builders have changed, or
 the legacy `Error` into `DmError` if they have not. With the struct builders
 returning `TlvError`, the build closures of `ImClient` return `TlvError` too,
@@ -1484,15 +1502,15 @@ code that the bridges add is small, and goes with them:
 
 | New code (thumbv7em) | Bytes | Goes in |
 |---|---|---|
-| The IM turns the `DmError` of a handler back into the legacy `Error` | 192 | the `im` step (14) |
-| `From<Error> for DmError` | 24, plus a call in each attribute and command arm of the generated `read`, `write` and `invoke` | the `dm` step (16) |
+| The IM turns the `DmError` of a handler back into the legacy `Error` | 192 | the `im` step (12) |
+| `From<Error> for DmError` | 24, plus a call in each attribute and command arm of the generated `read`, `write` and `invoke` | the `dm` step (13) |
 
 ### Left for later
 
 - Done in step 7c: the struct builders that `codegen` generates, and the
   build closures of `ImClient`, returned the legacy `Error`. They return
   `TlvError`.
-- The IM acts on `DmError` in the `im` step (14). It splits a reply into chunks
+- The IM acts on `DmError` in the `im` step (12). It splits a reply into chunks
   on `TlvNoSpace`, takes only `Status(ConstraintError)` as the end of a list,
   and picks the status of a TLV error as in "Which status, for the IM". After
   that, run the `TestCluster` YAML tests. The TODO in `invoker.rs` marks the
@@ -1503,7 +1521,7 @@ code that the bridges add is small, and goes with them:
   the implementation in `rs-matter-im` (`Events::push`) also fails with
   `ResourceExhausted` when an event does not fit in the empty ring buffer, and
   with the error of the storage when it persists the event number. So their
-  error type is decided with the `im` step (14). Done in step 7c: the closures
+  error type is decided with the `im` step (12). Done in step 7c: the closures
   they take only write the event, and return `TlvError`.
 - `Handler::run`, `Handler::lifecycle` and `HandlerContext::broadcast_lifecycle`
   still return the legacy `Error`. Their errors are not answers to a request:
@@ -1513,8 +1531,10 @@ code that the bridges add is small, and goes with them:
 - `KvBlobStore` and `Persist` (`persist.rs`) still use the legacy `Error`. Their
   errors come from storage, not from a request. `KvBlobStore` is implemented
   outside `dm-core` (in `rs-matter-node`, `rs-matter-im`, `rs-matter-dm` and the
-  tests), so it needs an error type that those implementations can fill in,
-  like the associated `Error` of `ImClient`: a separate step.
+  tests), so it needs an error type that those implementations can fill in:
+  step 7d. This entry first said it would be an associated `Error`, like that
+  of `ImClient`. That does not work, as `KvBlobStoreAccess` passes a
+  `&mut dyn KvBlobStore`; see the step 7d record.
 - `GroupMembership::is_member` (`groups.rs`) still returns the legacy `Error`.
   It is implemented by `rs-matter-node`, from its group table: the `node` step.
 - The `ClusterHandler` traits that `codegen` generates for each cluster, and
@@ -1673,7 +1693,7 @@ Now `end` returns a `TlvError`. A `?` converts an error in the middle of a
 function, but the last expression must already have the right type. So these
 handlers now end with `Ok(builder.field(1)?.end()?)`. This step added about
 220 such wraps, nearly all in `rs-matter-dm`. They stay when the handlers move
-to `DmError` in the `dm` step (16), because a `TlvError` still has to be
+to `DmError` in the `dm` step (13), because a `TlvError` still has to be
 converted into a `DmError` there.
 
 A wrap costs a few bytes of flash, as the value is copied from one `Result`
@@ -1694,3 +1714,71 @@ Three commits, each building and passing the tests on its own:
    for now, as their bounds still asked for the legacy `Error`.
 2. The `ImClient` closures return `TlvError`, and their wraps go.
 3. The event closures return `TlvError`, and their wraps go.
+
+## `KvBlobStore` and `Persist` (step 7d) - in progress
+
+`persist.rs` is part of `dm-core`, so this step finishes `dm-core`. It comes
+before `node-core`, which calls `Persist` and `load_logged` in about 20 places
+(`fabric.rs`, `rtc.rs`, `basic_info.rs`, `networks.rs`, `failsafe.rs`). If
+`node-core` were converted first, `Persist` would still return the legacy
+`Error`, and `node-core` would need a `From<Error>` for its own error: a
+conversion that is thrown away later.
+
+It is a step of its own, rather than part of `node-core`, for three reasons:
+
+- `KvBlobStore` is implemented by users for their own storage, so the change is
+  to a public API and needs its own CHANGELOG entry.
+- Most of what it changes is outside `node-core`. `KvBlobStore` is implemented
+  7 times in `dm-core` and once each in the tests of `node`, `im` and `dm`, and
+  twice in `rs-matter/tests`. `Persist` is used in `dm` (68 places), `node`,
+  `im`, `sc` and `transport`.
+- `node-core` brings decisions of its own, e.g. where its `Noc*` and
+  `GennComm*` codes belong.
+
+### What it raises
+
+The storages fail in three ways:
+
+| Failure | Where | Legacy code |
+|---|---|---|
+| The stored value does not fit in the buffer it is loaded into | `DirKvBlobStore`, `FileKvBlobStore` | `BufferTooSmall` |
+| The storage is full | the in-memory stores | `NoSpace` |
+| Reading or writing failed | the `std` stores (`std::io::Error`), the test `ReadOnlyStore` | `StdIoError` |
+
+`Persist` adds the errors of the closures it is given: the closure that writes
+the value (`store`), and the one that decodes it (`load`, `load_logged`). With
+`store_tlv` and `load_tlv` these are `TlvError`s; elsewhere they are whatever
+the caller's own code raises.
+
+Unless it is created with `Persist::strict`, `Persist` logs these errors and
+ignores them. Only the strict paths pass them up.
+
+### The proposed type
+
+One error, `KvError` with `KvErrorCode`, in `dm-core`. The codes are the three
+failures above, e.g. `BufferTooSmall`, `NoSpace` and `Io`. A `std` build gets
+`From<std::io::Error> for KvError`, keeping the `io::Error` as its source.
+
+It is a fixed type, not an associated `Error` of `KvBlobStore` as the `dm-core`
+record first planned. `KvBlobStoreAccess::access` passes a
+`&mut dyn KvBlobStore`, and a `dyn` trait object has to name its associated
+types. So the type would be fixed there anyway.
+
+The closures of `Persist` keep the caller's error, as the callbacks do in the
+`tlv` step (see "Callbacks keep the caller's error"). E.g. `Persist::load`
+takes `F: FnOnce(&[u8]) -> Result<T, E>`, with `E: From<KvError>`, and returns
+`Result<Option<T>, E>`. A crate not yet converted passes a closure that returns
+the legacy `Error`, and gets the legacy `Error` back through the bridge from
+`KvError`. When the crate gets its own error, its closures return that, with no
+change to `Persist`.
+
+### Plan
+
+1. `KvError` and `KvErrorCode`, and `KvBlobStore` returns `KvError`. Its
+   implementations change with it: in `dm-core`, and the test ones in `node`,
+   `im`, `dm` and `rs-matter/tests`. `Persist` and `load_logged` still return
+   the legacy `Error`, and convert the errors of the store through the bridge.
+2. The closures of `Persist` and `load_logged` keep the caller's error. Before
+   fixing the callers, measure how far the change spreads (the errors per crate
+   and file), and decide.
+3. Replace this section with a record of the step, and update the CHANGELOG.
