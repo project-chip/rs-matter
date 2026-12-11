@@ -23,6 +23,7 @@ mod commands;
 mod commissioning_window;
 mod events;
 mod fan_control;
+mod gen_diag;
 #[cfg(feature = "groups")]
 mod groups;
 mod grp_key_mgmt;
