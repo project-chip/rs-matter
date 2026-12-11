@@ -1565,7 +1565,7 @@ impl NodeState {
 pub mod test {
     use crate::error::Error;
     #[cfg(feature = "groups")]
-    use crate::persist::{KvBlobStore, PersistError};
+    use crate::persist::{KvBlobStore, PersistError, PersistErrorCode};
     use crate::persist::{KvBlobStoreAccess, OPERATIONAL_HOURS_KEY};
     use crate::persist::{MemKv, MemKvBlobStore};
     use crate::tlv::{TLVTag, ToTLV};
@@ -1729,10 +1729,16 @@ pub mod test {
             key: u16,
             buf: &'a mut [u8],
         ) -> Result<Option<&'a [u8]>, PersistError> {
-            Ok(self.0.get(&key).map(|v| {
-                buf[..v.len()].copy_from_slice(v);
-                &buf[..v.len()]
-            }))
+            let Some(v) = self.0.get(&key) else {
+                return Ok(None);
+            };
+
+            let dst = buf
+                .get_mut(..v.len())
+                .ok_or(PersistErrorCode::BufferTooSmall)?;
+            dst.copy_from_slice(v);
+
+            Ok(Some(dst))
         }
 
         fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {

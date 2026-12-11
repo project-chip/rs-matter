@@ -919,7 +919,7 @@ mod mem {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::vec::Vec;
 
-    use super::{KvBlobStore, KvBlobStoreAccess, PersistError};
+    use super::{KvBlobStore, KvBlobStoreAccess, PersistError, PersistErrorCode};
 
     /// An in-memory `KvBlobStore`, for tests.
     ///
@@ -964,15 +964,18 @@ mod mem {
             key: u16,
             buf: &'a mut [u8],
         ) -> Result<Option<&'a [u8]>, PersistError> {
-            Ok(self
-                .blobs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&key)
-                .map(|data| {
-                    buf[..data.len()].copy_from_slice(data);
-                    &buf[..data.len()]
-                }))
+            let blobs = self.blobs.lock().unwrap_or_else(PoisonError::into_inner);
+
+            let Some(data) = blobs.get(&key) else {
+                return Ok(None);
+            };
+
+            let dst = buf
+                .get_mut(..data.len())
+                .ok_or(PersistErrorCode::BufferTooSmall)?;
+            dst.copy_from_slice(data);
+
+            Ok(Some(dst))
         }
 
         fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {

@@ -1369,9 +1369,12 @@ mod tests {
                 return Ok(None);
             };
 
-            buf[..v.len()].copy_from_slice(v);
+            let dst = buf
+                .get_mut(..v.len())
+                .ok_or(PersistErrorCode::BufferTooSmall)?;
+            dst.copy_from_slice(v);
 
-            Ok(Some(&buf[..v.len()]))
+            Ok(Some(dst))
         }
 
         fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {

@@ -4788,6 +4788,8 @@ mod tests {
     // the `persistent-subscriptions` feature is enabled.
     #[cfg(feature = "persistent-subscriptions")]
     mod persistence {
+        use crate::persist::PersistErrorCode;
+
         use super::*;
 
         /// A minimal multi-key in-memory store, enough to test the
@@ -4803,10 +4805,16 @@ mod tests {
                 key: u16,
                 buf: &'a mut [u8],
             ) -> Result<Option<&'a [u8]>, PersistError> {
-                Ok(self.blobs.get(&key).map(|v| {
-                    buf[..v.len()].copy_from_slice(v);
-                    &buf[..v.len()]
-                }))
+                let Some(v) = self.blobs.get(&key) else {
+                    return Ok(None);
+                };
+
+                let dst = buf
+                    .get_mut(..v.len())
+                    .ok_or(PersistErrorCode::BufferTooSmall)?;
+                dst.copy_from_slice(v);
+
+                Ok(Some(dst))
             }
 
             fn store(

@@ -1800,6 +1800,3 @@ the 11 `?` in the two stores would need a `map_err`, for the same result.
 - `Persist::run` returns the legacy `Error`. It does nothing, and is called in
   about 45 places. Remove it, or give it `PersistError`, when the crates that
   call it are converted.
-- The in-memory stores (`MemKvBlobStore` with `std`, and the test stores in
-  `node`, `im`, `dm` and `rs-matter/tests`) panic in `load` when the value is
-  larger than `buf`, rather than returning `BufferTooSmall`.
