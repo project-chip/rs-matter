@@ -789,7 +789,8 @@ impl<'a> Matter<'a> {
             // The next fabric index is saved too, so that the removed one is not reused
             let mut persisted = persist
                 .store_next_fab_idx(state.fabrics.next_fab_idx())
-                .and(persist.remove(fab_idx));
+                .and(persist.remove(fab_idx))
+                .map_err(|err| -> Error { err.into() });
 
             // Matter Core spec: if the removed fabric is the
             // one that installed the TrustedTimeSource, the device SHALL
@@ -1175,7 +1176,8 @@ impl<'a> Matter<'a> {
                     .fabrics
                     .reset_persist(&mut store, buf)
                     .and(state.basic_info_settings.reset_persist(&mut store, buf))
-                    .and(state.rtc.reset_persist(&mut store, buf));
+                    .and(state.rtc.reset_persist(&mut store, buf))
+                    .map_err(|err| -> Error { err.into() });
                 #[cfg(feature = "case-resumption")]
                 let result = result.and(state.resumption.reset_persist(&mut store, buf));
                 #[cfg(feature = "groups")]

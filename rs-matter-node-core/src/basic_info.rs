@@ -22,9 +22,8 @@
 use core::str::FromStr;
 
 use crate::dm::{AttrId, ClusterId};
-use crate::error::Error;
 use crate::im::SubscribeReq;
-use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist, BASIC_INFO_KEY};
+use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist, PersistError, BASIC_INFO_KEY};
 use crate::session::CASE_SESSIONS_PER_FABRIC;
 use crate::tlv::{FromTLV, Nullable, TLVElement, ToTLV};
 use crate::utils::bitflags::bitflags;
@@ -589,7 +588,7 @@ impl BasicInfoSettings {
         &mut self,
         mut store: S,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.reset();
 
         store.remove(BASIC_INFO_KEY, buf)?;
@@ -600,7 +599,7 @@ impl BasicInfoSettings {
     }
 
     /// Load basic info settings from the provided byte slice
-    pub fn load(&mut self, data: &[u8]) -> Result<(), Error> {
+    pub fn load(&mut self, data: &[u8]) -> Result<(), PersistError> {
         let info = Self::from_tlv(&TLVElement::new(data))?;
 
         self.node_label = info.node_label;
@@ -628,12 +627,12 @@ impl BasicInfoSettings {
     pub fn store_persist<S: KvBlobStoreAccess>(
         &self,
         persist: &mut Persist<S>,
-    ) -> Result<(), Error> {
-        Ok(persist.store_tlv(BASIC_INFO_KEY, self)?)
+    ) -> Result<(), PersistError> {
+        persist.store_tlv(BASIC_INFO_KEY, self)
     }
 
     /// Load all basic info settings from the provided key-value store
-    pub fn load_persist<S: KvBlobStoreAccess>(&mut self, kv: S) -> Result<(), Error> {
+    pub fn load_persist<S: KvBlobStoreAccess>(&mut self, kv: S) -> Result<(), PersistError> {
         self.reset();
 
         if Persist::new(kv)

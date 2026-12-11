@@ -221,7 +221,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
                 .push_str(label)
                 .map_err(|_| ErrorCode::ConstraintError)?;
 
-            settings.store_persist(&mut persist)
+            Ok(settings.store_persist(&mut persist)?)
         })?;
 
         persist.run()
@@ -258,7 +258,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         self.with_settings(ctx.transaction_id(), |settings| {
             settings.set_location(location);
 
-            settings.store_persist(&mut persist)
+            Ok(settings.store_persist(&mut persist)?)
         })?;
 
         persist.run()
@@ -385,7 +385,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
                 settings.device_location = Some(Nullable::none());
             }
 
-            settings.store_persist(&mut persist)
+            Ok(settings.store_persist(&mut persist)?)
         })?;
 
         persist.run()
@@ -447,7 +447,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         self.with_settings(ctx.transaction_id(), |settings| {
             settings.local_config_disabled = value;
 
-            settings.store_persist(&mut persist)
+            Ok(settings.store_persist(&mut persist)?)
         })?;
 
         persist.run()

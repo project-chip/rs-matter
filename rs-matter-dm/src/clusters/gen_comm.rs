@@ -588,7 +588,7 @@ impl ClusterHandler for GenCommHandler<'_> {
                     .failsafe
                     .disarm_with(sess.get_session_mode(), state.fabrics, |fabric| {
                         persist.store_next_fab_idx(next_fab_idx)?;
-                        persist.store(fabric)
+                        Ok(persist.store(fabric)?)
                     })?;
 
                 state.pase.close_comm_window(notify_mdns, notify_change)?;

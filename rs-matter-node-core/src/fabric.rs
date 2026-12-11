@@ -1180,7 +1180,7 @@ impl Fabrics {
         &mut self,
         mut store: S,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.reset();
 
         let mut result = Ok(());
@@ -1195,7 +1195,7 @@ impl Fabrics {
             info!("Removed all fabrics from storage");
         }
 
-        Ok(result?)
+        result
     }
 
     /// Load all fabrics from the provided BLOB store
@@ -1207,7 +1207,7 @@ impl Fabrics {
         &mut self,
         mut store: S,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.reset();
 
         for fab_idx in 1..=255u8 {
@@ -1553,22 +1553,19 @@ where
     }
 
     /// Save the provided fabric in the persistent storage.
-    pub fn store(&mut self, fabric: &Fabric) -> Result<(), Error> {
-        Ok(self
-            .0
-            .store_tlv(FABRIC_KEYS_START + fabric.fab_idx().get() as u16, fabric)?)
+    pub fn store(&mut self, fabric: &Fabric) -> Result<(), PersistError> {
+        self.0
+            .store_tlv(FABRIC_KEYS_START + fabric.fab_idx().get() as u16, fabric)
     }
 
     /// Remove the fabric with the given index from the persistent storage.
-    pub fn remove(&mut self, fab_idx: NonZeroU8) -> Result<(), Error> {
-        Ok(self.0.remove(FABRIC_KEYS_START + fab_idx.get() as u16)?)
+    pub fn remove(&mut self, fab_idx: NonZeroU8) -> Result<(), PersistError> {
+        self.0.remove(FABRIC_KEYS_START + fab_idx.get() as u16)
     }
 
     /// Save [`Fabrics::next_fab_idx`] in the persistent storage.
-    pub fn store_next_fab_idx(&mut self, next_fab_idx: NonZeroU8) -> Result<(), Error> {
-        Ok(self
-            .0
-            .store_tlv(NEXT_FABRIC_INDEX_KEY, next_fab_idx.get())?)
+    pub fn store_next_fab_idx(&mut self, next_fab_idx: NonZeroU8) -> Result<(), PersistError> {
+        self.0.store_tlv(NEXT_FABRIC_INDEX_KEY, next_fab_idx.get())
     }
 
     /// Call at the end when finished with everything else
