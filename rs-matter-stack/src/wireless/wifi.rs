@@ -24,7 +24,7 @@ use rs_matter_dm::clusters::gen_comm::CommPolicy;
 use rs_matter_dm::clusters::gen_diag::{GenDiag, NetifDiag};
 use rs_matter_dm::clusters::net_comm::{NetCtl, NetworkType};
 use rs_matter_dm::clusters::wifi_diag::WifiDiag;
-use rs_matter_dm::endpoints::wifi_net_handler;
+use rs_matter_dm::endpoints::{wifi_net_handler, wifi_no_net_comm_handler};
 use rs_matter_dm::networks::wireless::{
     self, connect_once, NetCtlWithStatusImpl, NoopWirelessNetCtl, MAX_CREDS_SIZE,
 };
@@ -42,7 +42,8 @@ use crate::mdns::Mdns;
 use crate::net::NetStack;
 use crate::network::{Embedding, StackNetwork, WifiStackNetwork};
 use crate::wireless::{
-    GattPeripheral, MatterStackWirelessTask, UntilBleCommWindow, WirelessNetCtl,
+    GattPeripheral, MatterStackNoNetCommTask, MatterStackWirelessTask, UntilBleCommWindow,
+    WirelessNetCtl,
 };
 use crate::{alloc_init, pin_alloc, MatterStack, RunOptions, StackCommPolicy, UserTask};
 
@@ -296,6 +297,101 @@ where
         }
     }
 
+    /// Run the Matter stack over a Wifi network that is configured by other means than
+    /// Matter, without BLE.
+    ///
+    /// The node has no Network Commissioning cluster, so the stack never scans, connects or
+    /// disconnects the Wifi interface: the driver, or the user, has to bring it up and keep it
+    /// connected. A commissioning window is advertised over the Wifi network only.
+    ///
+    /// The root endpoint metadata has to leave out Network Commissioning too: use
+    /// `wifi_no_net_comm_root_endpoint()` or `root_endpoint!(wifi_no_net_comm)`.
+    ///
+    /// The networks store of the stack is not used, so `WifiNetworks<0>` is enough.
+    ///
+    /// # Arguments
+    /// - `wifi` - a user-provided `WifiNoNetCommDriver` implementation
+    /// - `crypto` - a user-provided `Crypto` implementation
+    /// - `handler` - a user-provided DM handler implementation
+    /// - `kv` - a user-provided `KvBlobStoreAccess` implementation
+    /// - `options` - the optional settings: `()` for the defaults, a `UserTask`, or an `Options`
+    pub async fn run_wifi_no_net_comm<W, C, H, K, O>(
+        &self,
+        mut wifi: W,
+        crypto: C,
+        handler: H,
+        kv: K,
+        options: O,
+    ) -> Result<(), Error>
+    where
+        W: WifiNoNetCommDriver,
+        C: Crypto,
+        H: DataModel,
+        K: KvBlobStoreAccess,
+        O: RunOptions,
+    {
+        let _lock = self.run_lock.lock().await;
+
+        info!("Matter Stack memory: {}b", core::mem::size_of_val(self));
+
+        // Since this is the last code executed in the method, resetting the allocator should be safe
+        // because all boxes returned by it should be dropped by then
+        let _defer = scopeguard::guard((), |_| unsafe {
+            self.bump.reset();
+        });
+
+        self.matter().reset_transport()?;
+
+        let (gen_diag, comm_policy, user) = options.into_parts();
+
+        let net_task = pin_alloc!(
+            self.bump,
+            self.wifi_no_net_comm_task(
+                &mut wifi,
+                crypto,
+                handler,
+                kv,
+                &gen_diag,
+                &comm_policy,
+                user
+            )
+        );
+
+        net_task.await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn wifi_no_net_comm_task<'t, W, C, H, K, U>(
+        &'t self,
+        wifi: &'t mut W,
+        crypto: C,
+        handler: H,
+        kv: K,
+        gen_diag: &'t dyn GenDiag,
+        comm_policy: &'t dyn CommPolicy,
+        user: U,
+    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
+    where
+        W: WifiNoNetCommDriver + 't,
+        C: Crypto + 't,
+        H: DataModel + 't,
+        K: KvBlobStoreAccess + 't,
+        U: UserTask + 't,
+    {
+        WifiNoNetCommDriver::run(
+            wifi,
+            MatterStackNoNetCommTask {
+                stack: self,
+                gen_diag,
+                comm_policy,
+                crypto,
+                handler,
+                kv,
+                user_task: user,
+            },
+        )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn wifi_coex_task<'t, W, C, H, K, U>(
         &'t self,
@@ -450,6 +546,15 @@ where
 
         ENDPOINT
     }
+
+    /// Return a metadata for the root (Endpoint 0) of the Matter Node
+    /// configured for a Wifi network without Network Commissioning, as
+    /// `run_wifi_no_net_comm` runs it.
+    pub const fn wifi_no_net_comm_root_endpoint() -> Endpoint<'static> {
+        const ENDPOINT: Endpoint<'static> = root_endpoint!(wifi_no_net_comm);
+
+        ENDPOINT
+    }
 }
 
 /// A trait representing a task that needs access to the operational wireless interface (Wifi or Thread)
@@ -596,6 +701,70 @@ where
     }
 }
 
+/// A trait representing a task that needs access to the operational Wifi interface (network
+/// stack, Netif and Wi-Fi diagnostics) of a node whose Wifi network is configured by other
+/// means than Matter.
+pub trait WifiNoNetCommTask: MaybeSend {
+    /// Run the task with the given network stack, network interface, Wi-Fi diagnostics and mDNS
+    fn run<S, N, D, M>(
+        &mut self,
+        net_stack: S,
+        netif: N,
+        wifi_diag: D,
+        mdns: M,
+    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    where
+        S: NetStack,
+        N: NetifDiag + NetChangeNotif,
+        D: WifiDiag,
+        M: Mdns;
+}
+
+impl<T> WifiNoNetCommTask for &mut T
+where
+    T: WifiNoNetCommTask,
+{
+    fn run<S, N, D, M>(
+        &mut self,
+        net_stack: S,
+        netif: N,
+        wifi_diag: D,
+        mdns: M,
+    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    where
+        S: NetStack,
+        N: NetifDiag + NetChangeNotif,
+        D: WifiDiag,
+        M: Mdns,
+    {
+        T::run(*self, net_stack, netif, wifi_diag, mdns)
+    }
+}
+
+/// A trait for running a task within a context where the Wifi interface is initialized, on a
+/// node whose Wifi network is configured by other means than Matter.
+///
+/// Unlike a `WifiDriver`, it has no network controller to give to the task: the driver, or the
+/// user, connects the Wifi interface and keeps it connected.
+pub trait WifiNoNetCommDriver: MaybeSend {
+    /// Setup the Wifi interface and run the given task.
+    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    where
+        T: WifiNoNetCommTask;
+}
+
+impl<T> WifiNoNetCommDriver for &mut T
+where
+    T: WifiNoNetCommDriver,
+{
+    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    where
+        A: WifiNoNetCommTask,
+    {
+        T::run(self, task)
+    }
+}
+
 impl<S, N, C, M, P> WifiDriver for PreexistingWireless<S, N, C, M, P>
 where
     P: MaybeSend,
@@ -614,6 +783,23 @@ where
     async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
     where
         T: WifiTask,
+    {
+        task.run(&self.net_stack, &self.netif, &self.net_ctl, &mut self.mdns)
+            .await
+    }
+}
+
+impl<S, N, C, M, P> WifiNoNetCommDriver for PreexistingWireless<S, N, C, M, P>
+where
+    P: MaybeSend,
+    S: NetStack,
+    N: NetifDiag + NetChangeNotif,
+    C: WifiDiag,
+    M: Mdns,
+{
+    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    where
+        T: WifiNoNetCommTask,
     {
         task.run(&self.net_stack, &self.netif, &self.net_ctl, &mut self.mdns)
             .await
@@ -764,6 +950,69 @@ where
             &net_ctl_s,
             &mut *self.networks,
             &net_ctl_s,
+            &self.handler,
+            self.crypto.weak_rand()?,
+        );
+        let im = self
+            .stack
+            .im(&self.crypto, (&self.handler, combined), &self.kv);
+
+        let stack = &self.stack;
+
+        let mut net_task = pin!(stack.run_oper_net(
+            &self.crypto,
+            &net_stack,
+            0, // TODO
+            core::future::pending(),
+            Option::<(NoNetwork, NoNetwork)>::None
+        ));
+
+        let mut mdns_task =
+            pin!(stack.run_oper_netif_mdns(&self.crypto, &net_stack, &netif, &mut mdns));
+
+        let mut im_task = pin!(self.stack.run_im(&im));
+
+        let mut user_task = pin!(self.user_task.run(&net_stack, &netif));
+
+        select4(&mut net_task, &mut mdns_task, &mut im_task, &mut user_task)
+            .coalesce()
+            .await
+    }
+}
+
+impl<const B: usize, S, E, C, H, K, X> WifiNoNetCommTask
+    for MatterStackNoNetCommTask<'_, B, S, E, C, H, K, X>
+where
+    S: StackNetwork,
+    E: Embedding,
+    C: Crypto,
+    H: DataModel,
+    K: KvBlobStoreAccess,
+    X: UserTask,
+{
+    async fn run<T, N, D, M>(
+        &mut self,
+        net_stack: T,
+        netif: N,
+        wifi_diag: D,
+        mut mdns: M,
+    ) -> Result<(), Error>
+    where
+        T: NetStack,
+        N: NetifDiag + NetChangeNotif,
+        D: WifiDiag,
+        M: Mdns,
+    {
+        info!("Wifi driver started");
+
+        let comm_policy = StackCommPolicy::new(self.comm_policy, false);
+
+        let combined = wifi_no_net_comm_handler(
+            &self.stack.matter,
+            &comm_policy,
+            self.gen_diag,
+            &netif,
+            &wifi_diag,
             &self.handler,
             self.crypto.weak_rand()?,
         );

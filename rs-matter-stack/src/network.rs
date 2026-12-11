@@ -52,12 +52,12 @@ pub trait StackNetwork {
 /// A `StackNetwork` for Ethernet, which the stack runs with `run_eth`.
 pub trait EthStackNetwork: StackNetwork {}
 
-/// A `StackNetwork` for Wifi, which the stack runs with `run_wifi`, `run_wifi_no_coex` and
-/// `run_wifi_oper`.
+/// A `StackNetwork` for Wifi, which the stack runs with `run_wifi`, `run_wifi_no_coex`,
+/// `run_wifi_oper` and `run_wifi_no_net_comm`.
 pub trait WifiStackNetwork: StackNetwork {}
 
-/// A `StackNetwork` for Thread, which the stack runs with `run_thread`, `run_thread_no_coex`
-/// and `run_thread_oper`.
+/// A `StackNetwork` for Thread, which the stack runs with `run_thread`, `run_thread_no_coex`,
+/// `run_thread_oper` and `run_thread_no_net_comm`.
 pub trait ThreadStackNetwork: StackNetwork {}
 
 /// A `StackNetwork` for Ethernet, Wifi or Thread, whichever the node picks at runtime, which

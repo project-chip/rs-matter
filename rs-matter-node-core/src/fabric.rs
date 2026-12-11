@@ -65,22 +65,22 @@ mod groups {
 
     cfg_if! {
         if #[cfg(feature = "max-group-keys-per-fabric-5")] {
-            /// Max number of group key sets per fabric (excluding IPK at index 0).
+            /// Max number of group key sets per fabric (excluding the IPK, key set ID 0).
             pub const MAX_GROUP_KEYS_PER_FABRIC: usize = 5;
         } else if #[cfg(feature = "max-group-keys-per-fabric-4")] {
-            /// Max number of group key sets per fabric (excluding IPK at index 0).
+            /// Max number of group key sets per fabric (excluding the IPK, key set ID 0).
             pub const MAX_GROUP_KEYS_PER_FABRIC: usize = 4;
         } else if #[cfg(feature = "max-group-keys-per-fabric-3")] {
-            /// Max number of group key sets per fabric (excluding IPK at index 0).
+            /// Max number of group key sets per fabric (excluding the IPK, key set ID 0).
             pub const MAX_GROUP_KEYS_PER_FABRIC: usize = 3;
         } else if #[cfg(feature = "max-group-keys-per-fabric-2")] {
-            /// Max number of group key sets per fabric (excluding IPK at index 0).
+            /// Max number of group key sets per fabric (excluding the IPK, key set ID 0).
             pub const MAX_GROUP_KEYS_PER_FABRIC: usize = 2;
         } else if #[cfg(feature = "groups")] { // Matter requires a minimum of 3 group key sets per fabric
-            /// Max number of group key sets per fabric (excluding IPK at index 0).
+            /// Max number of group key sets per fabric (excluding the IPK, key set ID 0).
             pub const MAX_GROUP_KEYS_PER_FABRIC: usize = 3;
         } else { // Matter requires only the IPK without groups, but the certification tests write one more
-            /// Max number of group key sets per fabric (excluding IPK at index 0).
+            /// Max number of group key sets per fabric (excluding the IPK, key set ID 0).
             pub const MAX_GROUP_KEYS_PER_FABRIC: usize = 1;
         }
     }

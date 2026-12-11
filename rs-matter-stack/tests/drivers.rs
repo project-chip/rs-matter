@@ -28,6 +28,8 @@ use rs_matter_crypto::test_only_crypto;
 use rs_matter_dm::clusters::gen_comm::{CommPolicy, RegulatoryLocationTypeEnum};
 use rs_matter_dm::clusters::gen_diag::{GenDiag, InterfaceTypeEnum, NetifDiag, NetifInfo};
 use rs_matter_dm::clusters::net_comm::{NetworkType, Networks};
+use rs_matter_dm::clusters::thread_diag::ThreadDiag;
+use rs_matter_dm::clusters::wifi_diag::{WifiDiag, WirelessDiag};
 use rs_matter_dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter_dm::networks::any::AnyNetworks;
 use rs_matter_dm::networks::eth::EthNetwork;
@@ -584,6 +586,15 @@ impl GattDriver for FakeAny<'_> {
         task.run(FakeGatt(self.log)).await
     }
 }
+
+/// The Wi-Fi and Thread diagnostics of an interface that is not a network controller.
+struct FakeWirelessDiag;
+
+impl WirelessDiag for FakeWirelessDiag {}
+
+impl WifiDiag for FakeWirelessDiag {}
+
+impl ThreadDiag for FakeWirelessDiag {}
 
 /// The interfaces of a host: only the third one is what Matter should use.
 struct FakeHostNetifs;
@@ -1296,6 +1307,114 @@ fn thread_oper_accepts_a_driver_without_gatt() {
 }
 
 #[test]
+fn wifi_no_net_comm_runs_with_diagnostics_only() {
+    on_big_stack(|| {
+        const NODE: Node = Node {
+            endpoints: &[WifiMatterStack::<0>::wifi_no_net_comm_root_endpoint()],
+        };
+
+        let log = Log::default();
+        let crypto = test_only_crypto();
+
+        let stack = leak::<MatterStack<BUMP_SIZE, WifiNetworks<0>>>().init_with(MatterStack::init(
+            &TEST_DEV_DET,
+            TEST_DEV_COMM,
+            &TEST_DEV_ATT,
+        ));
+
+        let mut rand = rs_matter_crypto::Crypto::weak_rand(&crypto).unwrap();
+
+        let handler = EmptyHandler.chain(
+            |e, _| e == ROOT_ENDPOINT_ID,
+            Async(WifiMatterStack::<0>::root_handler(
+                stack.matter(),
+                &(),
+                &mut rand,
+            )),
+        );
+
+        let mut store = MemKvBlobStore::new();
+        futures_lite::future::block_on(stack.startup(&crypto, &mut store)).unwrap();
+
+        let wifi = PreexistingWireless::new(
+            FakeNetStack(&log),
+            &FakeNetif,
+            FakeWirelessDiag,
+            BuiltinMdns::new(),
+            (),
+        );
+
+        let result = futures_lite::future::block_on(run_for(
+            stack.run_wifi_no_net_comm(
+                wifi,
+                &crypto,
+                (NODE, handler),
+                stack.matter().kv(store),
+                FakeUserTask(&log),
+            ),
+            300,
+        ));
+
+        assert!(result.is_none(), "The stack exited: {result:?}");
+        assert!(log.bound_ports().contains(&MATTER_PORT));
+        assert_eq!(log.events(), vec!["user task"]);
+    });
+}
+
+#[test]
+fn thread_no_net_comm_runs_with_diagnostics_only() {
+    on_big_stack(|| {
+        const NODE: Node = Node {
+            endpoints: &[ThreadMatterStack::<0>::thread_no_net_comm_root_endpoint()],
+        };
+
+        let log = Log::default();
+        let crypto = test_only_crypto();
+
+        let stack = leak::<MatterStack<BUMP_SIZE, ThreadNetworks<0>>>().init_with(
+            MatterStack::init(&TEST_DEV_DET, TEST_DEV_COMM, &TEST_DEV_ATT),
+        );
+
+        let mut rand = rs_matter_crypto::Crypto::weak_rand(&crypto).unwrap();
+
+        let handler = EmptyHandler.chain(
+            |e, _| e == ROOT_ENDPOINT_ID,
+            Async(ThreadMatterStack::<0>::root_handler(
+                stack.matter(),
+                &(),
+                &mut rand,
+            )),
+        );
+
+        let mut store = MemKvBlobStore::new();
+        futures_lite::future::block_on(stack.startup(&crypto, &mut store)).unwrap();
+
+        let thread = PreexistingWireless::new(
+            FakeNetStack(&log),
+            &FakeNetif,
+            FakeWirelessDiag,
+            BuiltinMdns::new(),
+            (),
+        );
+
+        let result = futures_lite::future::block_on(run_for(
+            stack.run_thread_no_net_comm(
+                thread,
+                &crypto,
+                (NODE, handler),
+                stack.matter().kv(store),
+                FakeUserTask(&log),
+            ),
+            300,
+        ));
+
+        assert!(result.is_none(), "The stack exited: {result:?}");
+        assert!(log.bound_ports().contains(&MATTER_PORT));
+        assert_eq!(log.events(), vec!["user task"]);
+    });
+}
+
+#[test]
 fn oper_keeps_the_network_when_the_device_opens_a_window() {
     on_big_stack(|| {
         let log = Log::default();
@@ -1892,6 +2011,12 @@ fn futures_are_send() {
     const THREAD_NODE: Node = Node {
         endpoints: &[ThreadMatterStack::<0>::thread_root_endpoint()],
     };
+    const WIFI_NO_NET_COMM_NODE: Node = Node {
+        endpoints: &[WifiMatterStack::<0>::wifi_no_net_comm_root_endpoint()],
+    };
+    const THREAD_NO_NET_COMM_NODE: Node = Node {
+        endpoints: &[ThreadMatterStack::<0>::thread_no_net_comm_root_endpoint()],
+    };
 
     // What the futures borrow outlives the stacks
     let log = &*Box::leak(Box::<Log>::default());
@@ -2053,14 +2178,59 @@ fn futures_are_send() {
         (),
     );
 
+    let wifi_no_net_comm_handler = EmptyHandler.chain(
+        |e, _| e == ROOT_ENDPOINT_ID,
+        Async(WifiMatterStack::<0>::root_handler(
+            wifi.matter(),
+            &(),
+            &mut rand,
+        )),
+    );
+    let wifi_no_net_comm_run = wifi.run_wifi_no_net_comm(
+        PreexistingWireless::new(
+            FakeNetStack(log),
+            &FakeNetif,
+            FakeWirelessDiag,
+            BuiltinMdns::new(),
+            (),
+        ),
+        &crypto,
+        (WIFI_NO_NET_COMM_NODE, wifi_no_net_comm_handler),
+        wifi.matter().kv(MemKvBlobStore::new()),
+        (),
+    );
+    let thread_no_net_comm_handler = EmptyHandler.chain(
+        |e, _| e == ROOT_ENDPOINT_ID,
+        Async(ThreadMatterStack::<0>::root_handler(
+            thread.matter(),
+            &(),
+            &mut rand,
+        )),
+    );
+    let thread_no_net_comm_run = thread.run_thread_no_net_comm(
+        PreexistingWireless::new(
+            FakeNetStack(log),
+            &FakeNetif,
+            FakeWirelessDiag,
+            BuiltinMdns::new(),
+            (),
+        ),
+        &crypto,
+        (THREAD_NO_NET_COMM_NODE, thread_no_net_comm_handler),
+        thread.matter().kv(MemKvBlobStore::new()),
+        (),
+    );
+
     assert_send(&eth_run);
     assert_send(&wifi_run);
     assert_send(&wifi_oper_run);
+    assert_send(&wifi_no_net_comm_run);
     assert_send(&any_run);
     assert_send(&any_no_coex_run);
     assert_send(&any_oper_run);
     assert_send(&thread_run);
     assert_send(&thread_oper_run);
+    assert_send(&thread_no_net_comm_run);
 }
 
 #[derive(Clone)]
