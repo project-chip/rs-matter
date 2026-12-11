@@ -134,7 +134,9 @@ needs no throwaway conversion. Steps 10 and 11 do this:
 A crate with nothing to convert, like `respond`, is not a step.
 
 The order was planned again after step 7c. The steps after it were renumbered, and
-step 7d was added for the storage of `dm-core`, which `node-core` uses.
+step 7d was added for the storage of `dm-core`, which `node-core` uses. Step 8b
+was split out of step 8 for the `Networks` trait of `node-core`, which
+`rs-matter-dm` implements.
 
 | # | crate / unit | distinct vars | `ErrorCode` mentions | `pub fn` | `pub(crate) fn` | notes |
 |---|---|---|---|---|---|---|
@@ -148,7 +150,8 @@ step 7d was added for the storage of `dm-core`, which `node-core` uses.
 | 7b | `ImStatusErrorCode` (`im-core`) | | | | | the `Status` of `ImError` and `DmError` can no longer hold `Success` |
 | 7c | the struct builders (`codegen`) | | | | | the `ImClient` closures left by `im-core`; mostly mechanical |
 | 7d | `KvBlobStore` and `Persist` (`dm-core`) | | | | | the storage error; `node-core` and the crates above it use `Persist` |
-| 8 | `node-core` | 21 | 74 | 67 | 0 |  |
+| 8 | `node-core` | 21 | 74 | 67 | 0 | three errors, one per module; see the record in Appendix B |
+| 8b | `Networks` (`node-core`) | | | | | the trait and its helpers; implemented in `rs-matter-dm` |
 | 9 | `transport` | 21 | 167 | 116 | 19 | the largest step before `dm` |
 | 10 | **`sc` + `bdx`** | 14 | 70 | 64 | 7 | both depend only on `transport` |
 | 11 | **`node` + `onboard`** | 9 | 25 | 26 | 4 | `onboard` depends on `node` |
@@ -1801,3 +1804,243 @@ the 11 `?` in the two stores would need a `map_err`, for the same result.
 - `Persist::run` returns the legacy `Error`. It does nothing, and is called in
   about 45 places. Remove it, or give it `PersistError`, when the crates that
   call it are converted.
+
+## `rs-matter-node-core` (step 8) - in progress
+
+### What the crate does
+
+The crate holds the state of a node and the operations on it. It implements
+no cluster: the cluster handlers in `rs-matter-dm` call into it. Its modules
+form layers, and a module only uses the ones below it:
+
+| Module | Holds | Uses |
+|---|---|---|
+| `networks`, `rtc`, `icd` | stored network credentials, the clock, ICD settings | nothing |
+| `basic_info` | the Basic Information settings | `session` |
+| `fabric`, `acl` | the fabric table, with each fabric's groups, keys and ACL | each other: a fabric holds its ACL |
+| `session` | the mode of a session | `fabric` |
+| `failsafe` | the commissioning state machine: arm, CSR, `AddNOC`, `UpdateNOC`, disarm | `fabric`, `acl`, `session` |
+| `handover` | the import and export of a commissioning handover | `fabric`, `acl`, `basic_info`, `networks` |
+
+### The errors
+
+The legacy `Error` made every module look coupled to every other, because they
+all returned it. Each module gets an error of its own instead, so that a
+signature says what can fail: `Fabrics::fabric` cannot fail with `InvalidNoc`.
+Errors are converted only where a module calls the one below it.
+
+| Error | Returned by |
+|---|---|
+| `FabricError` | `fabric.rs` and `acl.rs` |
+| `FailSafeError` | `failsafe.rs` |
+| `HandoverError` | `CommissioningHandover::validate` |
+| `PersistError` (of `dm-core`) | the functions that only load or store; see "Which error each function returns" |
+| `NetworksError` | the `Networks` trait and its helpers, in step 8b |
+
+Each code converts into the legacy code that is raised for the same failure
+today. So the bridge keeps every status sent to a peer, and every `match` in
+`rs-matter-dm` on a legacy code, as it is. The exceptions are in "Statuses that
+change".
+
+#### `FabricErrorCode`
+
+| Code | Legacy code | Raised when |
+|---|---|---|
+| `NotFound` | `NotFound` | there is no fabric, ACL entry or key set with that index or ID |
+| `TableFull` | `ResourceExhausted` | the key sets, the key map, the groups, a group's endpoints, the ACL entries or their subjects are full |
+| `FabricTableFull` | `NocFabricTableFull` | `Fabrics::add_with_post_init` finds no free fabric index or slot |
+| `InvalidValue` | `ConstraintError` | a group name or fabric label is too long, or an ACL entry has the PASE auth mode |
+| `LabelConflict` | `NocLabelConflict` | `update_label`: another fabric has that label. Today this is `Invalid`, and `noc.rs` turns it into `NocLabelConflict` |
+| `BufferTooSmall` | `BufferTooSmall` | a certificate or VID statement is larger than the fabric's storage for it |
+| `NoFabric` | `UnsupportedAccess` | `Accessor::fab_idx` with fabric index 0 |
+| `InvalidCert` | `InvalidData` | a `CertError`, e.g. reading the node ID of a NOC in `Fabric::update` |
+| `Crypto` | `InvalidData` | a `CryptoError`, e.g. computing the compressed fabric ID |
+| `Malformed` | `InvalidData` | a `TlvError`, from an ACL entry given to `add_with_acl` |
+
+#### `FailSafeErrorCode`
+
+| Code | Legacy code | Raised when |
+|---|---|---|
+| `FailSafeRequired` | `FailSafeRequired` | the fail-safe is not armed |
+| `Busy` | `Busy` | arming over CASE while a commissioning window is open, or `arm_resumed` while armed |
+| `InvalidAuthentication` | `GennCommInvalidAuthentication` | the session is plain text, or the command needs CASE |
+| `ArmedForOtherFabric` | `NocInvalidFabricIndex` | the fail-safe was armed by another fabric |
+| `OutOfSequence` | `ConstraintError` | `check_state`: a command out of order, e.g. `AddNOC` twice |
+| `MissingCsr` | `NocMissingCsr` | no `CSRRequest` in this fail-safe |
+| `InvalidRootCert` | `InvalidCommand` | `add_trusted_root_cert`: the root does not verify, its path length is above 1, or it is too large |
+| `InvalidNoc` | `NocInvalidNoc` | the chain does not verify. This includes a self-signed ICAC, which today is `InvalidData` before `map_err` turns it into `NocInvalidNoc` |
+| `InvalidPublicKey` | `NocInvalidPublicKey` | the key of the NOC is not the key of the CSR |
+| `FabricConflict` | `NocFabricConflict` | a fabric with the same ID and root exists, or `UpdateNOC` changes the fabric ID |
+| `InvalidAdminSubject` | `NocInvalidAdminSubject` | the `CaseAdminSubject` is neither a node ID nor a CAT |
+| `InvalidCert` | `InvalidData` | a `CertError` after the chain verified, e.g. reading the fabric ID of the NOC |
+| `Crypto` | `InvalidData` | a `CryptoError`, e.g. generating the key of the CSR, or an IPK of the wrong length |
+| `Fabric(FabricErrorCode)` | that of the `FabricErrorCode` | a `FabricError`, kept as it is |
+
+`Fabric` keeps the fabric code, rather than collapsing it, so that e.g. a
+fabric that is not found still reaches the peer as `NOT_FOUND`. It is the only
+variant with data, so the code should stay one byte, like `DmErrorCode`, and
+the conversion from `FabricError` should compile to nothing. A test checks the
+size; `bloat-check` shows whether the conversion is free.
+
+#### `HandoverErrorCode`
+
+| Code | Legacy code | Raised when |
+|---|---|---|
+| `Invalid` | `InvalidData` | the version is not supported, there is no ACL entry, or the country code is not two letters |
+| `Malformed` | `InvalidData` | a `TlvError`, e.g. reading the ACL |
+
+A handover is imported by the node itself (`rs-matter-node`), not by a request
+of a peer, so these codes never become a status.
+
+### Where `rs-matter-dm` acts on the codes
+
+The commissioning commands answer some failures with a cluster-specific status
+code in their response, rather than with an IM status. The handlers pick these
+by matching on the legacy code:
+
+- [`noc.rs`](../rs-matter-dm/src/clusters/noc.rs) `NodeOperationalCertStatusMap`:
+  the `Noc*` codes become `NodeOperationalCertStatusEnum` values.
+- [`gen_comm.rs`](../rs-matter-dm/src/clusters/gen_comm.rs) `CommissioningErrorMap`:
+  `Busy`, `NocInvalidFabricIndex`, `GennCommInvalidAuthentication` and
+  `FailSafeRequired` become `CommissioningErrorEnum` values.
+- `GenCommHandler::with_armed_failsafe_ex` turns `NocInvalidFabricIndex` from
+  `check_armed` into `GennCommInvalidAuthentication`.
+- `noc.rs` turns `Invalid` from `update_label` into `NocLabelConflict`.
+
+The bridge gives each of them the legacy code it matches on today, so they keep
+working until the `dm` step (13), where they match on `FailSafeErrorCode`. Two
+remaps are no longer needed and go in this step:
+
+- `add_noc` turns `ResourceExhausted` from `Fabrics::add` into
+  `NocFabricTableFull`. `Fabrics` raises `FabricTableFull` itself.
+- `noc.rs` turns `Invalid` into `NocLabelConflict`. `Fabrics` raises
+  `LabelConflict` itself.
+
+### Statuses that change
+
+**These are the only failures that reach a peer with a different status after
+this step.** Each comes from collapsing a `CertError` or `CryptoError` into one
+code:
+
+| Where | Failure | Status today | Status after |
+|---|---|---|---|
+| `AddNOC`, `UpdateNOC` (`FailSafe::add_noc`, `update_noc`, `check_new_noc`, and `Fabric::update`) | a certificate that already verified has no node ID, fabric ID or public key (`CertErrorCode::NotFound`) | `NOT_FOUND` | `FAILURE` |
+| `CSRRequest`, `AddNOC`, `UpdateNOC` | the crypto or cert backend runs out of memory (`NoMemory`) | `RESOURCE_EXHAUSTED` | `FAILURE` |
+
+Both need a certificate that verifies but cannot be read, or a backend that
+runs out of memory, so they should not happen in practice. `FAILURE` is also
+what the CHIP SDK answers for an error that is not a status.
+
+Two more changes are not statuses, as they happen while the node imports a
+handover (`rs-matter-node`), not in a request:
+
+- `Fabrics::add_with_acl` on a full table now fails with `NocFabricTableFull`
+  rather than `ResourceExhausted`.
+- A `TlvError` in an ACL entry given to `add_with_acl` becomes `InvalidData`
+  rather than the legacy code of its TLV code.
+
+`key_map_add` keeps its status. It answers a full key map with `FAILURE`
+rather than `RESOURCE_EXHAUSTED`, because that is what the CHIP SDK gives and
+what its `TestGroupKeyManagementCluster` expects. That choice belongs to the
+cluster, so `key_map_add` raises `TableFull`, and the handler in
+`grp_key_mgmt.rs` turns it into `FAILURE`.
+
+### Conversions into `DmError`
+
+`From<FabricError> for DmError` and `From<FailSafeError> for DmError` are
+written in this step, in `node-core` (see "Errors of other crates" in the
+`dm-core` record). The handlers use them from the `dm` step (13).
+
+Each code gets the status of its legacy code, so nothing changes when the
+handlers move to `DmError`. A test checks this for every code: the status of
+`DmError::from(code)` equals `ImStatusErrorCode::from(ErrorCode::from(code))`.
+The commissioning codes get `FAILURE` there; the handlers turn them into a
+cluster status code before they convert.
+
+### Which error each function returns
+
+- `PersistError`, directly: the functions that only load or store. These are
+  `FabricPersist::store`, `remove` and `store_next_fab_idx`;
+  `Fabrics::reset_persist` and `load_persist`;
+  `BasicInfoSettings::reset_persist`, `load`, `store_persist` and
+  `load_persist`; and `Rtc::reset_persist`, `load_persist` and
+  `set_utc_time_persist`. `BasicInfoSettings::load` only decodes a stored
+  value, so it returns `PersistError` like the closures of step 7d.
+- The error of the caller, for the closures it gives. These are
+  `Fabric::acl_add_init` and `acl_update_init` (`Init<AclEntry, E>`),
+  `Fabrics::add_with_post_init`, `FailSafe::disarm_with` and
+  `CommissioningHandover::with_pending`. Each is generic over `E` with
+  `E: From<FabricError>` or `E: From<FailSafeError>`, as far as its body fails
+  itself.
+- The legacy `Error`, for now:
+  - `Rtc::set_trusted_time_source` and `set_trusted_time_source_persist`.
+    They call `EventEmitter::emit_event`, whose error is decided in the `im`
+    step (12).
+  - `FabricPersist::run`, as `Persist::run` (see "Left for later" in the step 7d
+    record).
+  - Everything around `Networks`, until step 8b.
+
+### Plan
+
+Each commit builds and passes the checks of "Working on a step". `bloat-check`
+is measured before commit 1 and after commits 7, 10 and 12.
+
+1. Remove `IMError` from `failsafe.rs`. Nothing uses it.
+2. `Fabric::is_dest_id` returns `Result<bool, Error>`. Today it returns
+   `NotFound` to mean "no match", and its only caller, `get_by_dest_id`, turns
+   every error into "no match".
+3. `unwrap!` the ACL entry that `Fabric::update` pushes right after `clear()`.
+   The ACL and its subjects have fixed capacities above zero, so it cannot fail.
+4. `Fabrics::add_load` returns nothing. It never fails: a fabric that cannot be
+   loaded is skipped and its index kept. Then `FailSafe::expire` meets no
+   storage error, and `FailSafeError` needs no code for one.
+5. The functions that only load or store return `PersistError` (see above).
+6. Add `FabricError`: the codes, the bridge, the `error_from!` conversions, and
+   tests of the bridge and of the conversions.
+7. `fabric.rs` and `acl.rs` return `FabricError`, and their closures take the
+   caller's error. `Fabrics` raises `FabricTableFull` and `LabelConflict`, and
+   the two remaps go (see "Where `rs-matter-dm` acts on the codes"). Before
+   fixing the dependents, count the errors per crate and file.
+8. `key_map_add` raises `TableFull`, and `grp_key_mgmt.rs` turns it into
+   `FAILURE`.
+9. Add `FailSafeError`: the codes, the bridge, the conversions, and tests,
+   including the size of the code.
+10. `failsafe.rs` returns `FailSafeError`, and `disarm_with` takes the caller's
+    error.
+11. Add `HandoverError`, returned by `CommissioningHandover::validate`.
+12. Add `From<FabricError> for DmError` and `From<FailSafeError> for DmError`,
+    with the test of their statuses.
+13. Replace this section with the record of the step, and update the changelog.
+
+### Step 8b: `Networks`
+
+`Networks` is a trait of `node-core` that `rs-matter-dm` implements
+(`networks/eth.rs`, `networks/wireless.rs`, `networks/any.rs`). It is a step of
+its own because:
+
+- its methods take `&mut dyn FnMut(..) -> Result<(), Error>` closures, so the
+  error of a closure must be one fixed type, as for `KvBlobStore` in step 7d;
+- the closures are given in 16 places in `rs-matter-dm`;
+- `NetworksError::Other` holds the legacy `Error`, which the implementations
+  fill.
+
+It covers the trait, `DummyNetworks`, `NetworkType::check_creds`,
+`WirelessCreds::id`, `ThreadTLV::ext_pan_id`, `load_networks`,
+`store_networks`, `remove_networks`, and `HandoverNetworks::for_each` and
+`is_empty` and `stage_networks` in `handover.rs`.
+
+A first sketch of `NetworksErrorCode`: the four codes that
+`net_comm.rs` turns into `NetworkCommissioningStatusEnum` values
+(`NetworkIdNotFound`, `DuplicateNetworkId`, `OutOfRange`, `BoundsExceeded`),
+plus `WrongNetworkType` (today `InvalidAction`), `InvalidValue` (stored data or
+a dataset that cannot be decoded, today `InvalidData`) and `BufferTooSmall`.
+What the closures return is decided in that step.
+
+### Left for later
+
+- Step 8b: `Networks`, as above.
+- The `im` step (12): `Rtc::set_trusted_time_source` and
+  `set_trusted_time_source_persist`, with `EventEmitter::emit_event`.
+- The `dm` step (13): the maps in `noc.rs` and `gen_comm.rs` match on
+  `FailSafeErrorCode`, and the handlers convert with the `From` impls into
+  `DmError`.
