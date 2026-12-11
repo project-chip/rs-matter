@@ -738,13 +738,14 @@ impl Fabric {
         Ok(())
     }
 
-    /// Is the fabric matching the privided destination ID
+    /// Whether the destination ID `target`, computed with `random`, is the one
+    /// of this fabric
     pub fn is_dest_id<C: Crypto>(
         &self,
         crypto: C,
         random: &[u8],
         target: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<bool, Error> {
         let mut mac = crypto.hmac(self.ipk.op_key())?;
 
         mac.update(random)?;
@@ -756,11 +757,8 @@ impl Fabric {
         let mut id = MaybeUninit::<Hash>::uninit(); // TODO MEDIUM BUFFER
         let id = id.init_with(Hash::init());
         mac.finish(id)?;
-        if id.access() == target {
-            Ok(())
-        } else {
-            Err(ErrorCode::NotFound.into())
-        }
+
+        Ok(id.access() == target)
     }
 
     /// Compute the destination identifier for a target node on this fabric.
@@ -1454,7 +1452,7 @@ impl Fabrics {
         target: &[u8],
     ) -> Option<&Fabric> {
         self.iter()
-            .find(|fabric| fabric.is_dest_id(&crypto, random, target).is_ok())
+            .find(|fabric| matches!(fabric.is_dest_id(&crypto, random, target), Ok(true)))
     }
 
     /// Get a fabric by its local index
@@ -2023,9 +2021,9 @@ pub(crate) mod tests {
             .expect("compute_dest_id should not fail");
 
         // is_dest_id must accept the computed value.
-        fabric
+        assert!(fabric
             .is_dest_id(&crypto, &random, dest_id.access())
-            .expect("is_dest_id should accept hash produced by compute_dest_id");
+            .expect("is_dest_id should not fail"));
     }
 
     #[test]
