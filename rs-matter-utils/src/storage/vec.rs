@@ -289,7 +289,8 @@ impl<T, const N: usize> Vec<T, N> {
     where
         T: Clone,
     {
-        if self.len + other.len() > self.capacity() {
+        // Not `self.len + other.len()`, which overflows for a slice of zero-sized elements
+        if other.len() > self.capacity() - self.len {
             // won't fit in the `Vec`; don't modify anything and return an error
             Err(())
         } else {
@@ -1096,11 +1097,18 @@ where
 
 impl<T, const N: usize> Drop for IntoIter<T, N> {
     fn drop(&mut self) {
+        let len = self.vec.len;
+
+        // Set before dropping, so that a panicking element `Drop` does not make the
+        // `Drop` of `vec` drop the moved-out and the already dropped elements again
+        self.vec.len = 0;
+
+        // SAFETY: the elements in `next..len` are initialized and not moved out
         unsafe {
-            // Drop all the elements that have not been moved out of vec
-            ptr::drop_in_place(&mut self.vec.as_mut_slice()[self.next..]);
-            // Prevent dropping of other elements
-            self.vec.len = 0;
+            ptr::drop_in_place(ptr::slice_from_raw_parts_mut(
+                self.vec.as_mut_ptr().add(self.next),
+                len - self.next,
+            ));
         }
     }
 }
@@ -1971,5 +1979,67 @@ mod tests {
         }
 
         assert_eq!(v.as_slice(), &[12, 22, 3]);
+    }
+
+    #[test]
+    fn into_iter_drop_panic_drops_each_once() {
+        use core::cell::Cell;
+        use std::panic::{catch_unwind, AssertUnwindSafe};
+
+        struct D<'a> {
+            drops: &'a Cell<u32>,
+            panic: bool,
+        }
+
+        impl Drop for D<'_> {
+            fn drop(&mut self) {
+                self.drops.set(self.drops.get() + 1);
+
+                if self.panic {
+                    // Panic once only, so that a second drop counts rather than aborts
+                    self.panic = false;
+                    panic!("drop panics");
+                }
+            }
+        }
+
+        let drops = [Cell::new(0), Cell::new(0), Cell::new(0)];
+
+        let mut v: Vec<D, 4> = Vec::new();
+        for (index, drops) in drops.iter().enumerate() {
+            assert!(v
+                .push(D {
+                    drops,
+                    panic: index == 1,
+                })
+                .is_ok());
+        }
+
+        let result = catch_unwind(AssertUnwindSafe(move || {
+            let mut iter = v.into_iter();
+
+            // Moved out and dropped
+            core::mem::drop(iter.next());
+
+            // Drops the second element, which panics, and the third one
+            core::mem::drop(iter);
+        }));
+
+        assert!(result.is_err());
+        assert!(drops.iter().all(|drops| drops.get() == 1));
+    }
+
+    #[test]
+    fn extend_from_slice_zst_len_overflow() {
+        let mut v: Vec<(), 4> = Vec::new();
+        v.push(()).unwrap();
+
+        // SAFETY: a slice of a zero-sized type can have any length
+        let huge = unsafe {
+            core::slice::from_raw_parts(core::ptr::NonNull::<()>::dangling().as_ptr(), usize::MAX)
+        };
+
+        assert!(v.extend_from_slice(huge).is_err());
+        assert_eq!(v.len(), 1);
     }
 }

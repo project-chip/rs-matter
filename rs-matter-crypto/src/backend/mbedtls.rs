@@ -30,6 +30,19 @@
 //! this crypto backend. This is unlike the RustCrypto backend, where users are expected to provide their own variations
 //! of the crypto backend where certain primitives are replaced by hardware-accelerated implementations.
 
+use core::ffi::{c_int, c_uchar, c_void};
+use core::marker::PhantomData;
+
+use mbedtls_rs_sys::{merr, MbedtlsError};
+
+use rand_core::{CryptoRng, Rng, TryCryptoRng, TryRng};
+
+use crate::error::{CryptoError, CryptoErrorCode};
+use crate::utils::cell::RefCell;
+use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::MaybeSend;
+use crate::{CanonPkcSecretKeyRef, CryptoSensitive, CryptoSensitiveRef, SharedRand};
+
 /// Check the result of an MbedTLS call: an allocation failure is reported as
 /// `NoMemory`, an invalid key, point or scalar as `InvalidInput`, and any other
 /// error is a bug, so it panics.
@@ -42,18 +55,6 @@ macro_rules! merr_check {
         }
     }};
 }
-
-use core::ffi::{c_int, c_uchar, c_void};
-
-use mbedtls_rs_sys::{merr, MbedtlsError};
-
-use rand_core::{CryptoRng, Rng, TryCryptoRng, TryRng};
-
-use crate::error::{CryptoError, CryptoErrorCode};
-use crate::utils::cell::RefCell;
-use crate::utils::sync::blocking::Mutex;
-use crate::utils::sync::MaybeSend;
-use crate::{CanonPkcSecretKeyRef, CryptoSensitive, CryptoSensitiveRef, SharedRand};
 
 /// MbedTLS-based crypto backend for Matter.
 pub struct MbedtlsCrypto<'s, T> {
@@ -164,11 +165,11 @@ where
     }
 
     fn hash(&self) -> Result<Self::Hash<'_>, CryptoError> {
-        Ok(Sha256::new())
+        Sha256::new()
     }
 
     fn hash1(&self) -> Result<Self::Hash1<'_>, CryptoError> {
-        Ok(Sha1::new())
+        Sha1::new()
     }
 
     fn hmac<const KEY_LEN: usize>(
@@ -323,15 +324,18 @@ pub struct Sha256 {
 
 impl Sha256 {
     /// Create a new SHA-256 hash instance.
-    fn new() -> Self {
-        let mut raw = Default::default();
+    fn new() -> Result<Self, CryptoError> {
+        let mut this = Self {
+            raw: Default::default(),
+        };
 
         unsafe {
-            mbedtls_rs_sys::mbedtls_sha256_init(&mut raw);
-            mbedtls_rs_sys::mbedtls_sha256_starts(&mut raw, 0);
+            mbedtls_rs_sys::mbedtls_sha256_init(&mut this.raw);
         }
 
-        Self { raw }
+        merr_check!(unsafe { mbedtls_rs_sys::mbedtls_sha256_starts(&mut this.raw, 0) })?;
+
+        Ok(this)
     }
 }
 
@@ -391,15 +395,18 @@ pub struct Sha1 {
 
 impl Sha1 {
     /// Create a new SHA-1 hash instance.
-    fn new() -> Self {
-        let mut raw = Default::default();
+    fn new() -> Result<Self, CryptoError> {
+        let mut this = Self {
+            raw: Default::default(),
+        };
 
         unsafe {
-            mbedtls_rs_sys::mbedtls_sha1_init(&mut raw);
-            mbedtls_rs_sys::mbedtls_sha1_starts(&mut raw);
+            mbedtls_rs_sys::mbedtls_sha1_init(&mut this.raw);
         }
 
-        Self { raw }
+        merr_check!(unsafe { mbedtls_rs_sys::mbedtls_sha1_starts(&mut this.raw) })?;
+
+        Ok(this)
     }
 }
 
@@ -506,16 +513,54 @@ impl<const HASH_LEN: usize> Drop for Hmac<HASH_LEN> {
 // static tables, and MbedTLS keeps no per-thread state for it.
 unsafe impl<const HASH_LEN: usize> Send for Hmac<HASH_LEN> {}
 
-impl<const HASH_LEN: usize> Clone for Hmac<HASH_LEN> {
-    fn clone(&self) -> Self {
-        let mut raw = Default::default();
+impl<const HASH_LEN: usize> Hmac<HASH_LEN> {
+    /// A copy of this HMAC, with the data so far.
+    fn try_clone(&self) -> Result<Self, CryptoError> {
+        let mut copy = Self {
+            raw: Default::default(),
+        };
+
+        let md_info = unsafe { mbedtls_rs_sys::mbedtls_md_info_from_ctx(&self.raw) };
 
         unsafe {
-            mbedtls_rs_sys::mbedtls_md_init(&mut raw);
-            mbedtls_rs_sys::mbedtls_md_clone(&mut raw, &self.raw);
+            mbedtls_rs_sys::mbedtls_md_init(&mut copy.raw);
         }
 
-        Self { raw }
+        // `mbedtls_md_clone` needs a copy set up for the same hash
+        merr_check!(unsafe { mbedtls_rs_sys::mbedtls_md_setup(&mut copy.raw, md_info, 1) })?;
+        merr_check!(unsafe { mbedtls_rs_sys::mbedtls_md_clone(&mut copy.raw, &self.raw) })?;
+
+        // `mbedtls_md_clone` copies the hash state only, not the HMAC part of the
+        // context: the inner and the outer pad, of a hash block each
+        let pads_len = 2 * Self::block_len(unsafe { mbedtls_rs_sys::mbedtls_md_get_type(md_info) });
+
+        unsafe {
+            core::ptr::copy_nonoverlapping(
+                self.raw.private_hmac_ctx.cast::<u8>(),
+                copy.raw.private_hmac_ctx.cast::<u8>(),
+                pads_len,
+            );
+        }
+
+        Ok(copy)
+    }
+
+    /// The block length of hash `md_type`.
+    fn block_len(md_type: mbedtls_rs_sys::mbedtls_md_type_t) -> usize {
+        match md_type {
+            mbedtls_rs_sys::mbedtls_md_type_t_MBEDTLS_MD_SHA1
+            | mbedtls_rs_sys::mbedtls_md_type_t_MBEDTLS_MD_SHA224
+            | mbedtls_rs_sys::mbedtls_md_type_t_MBEDTLS_MD_SHA256 => 64,
+            mbedtls_rs_sys::mbedtls_md_type_t_MBEDTLS_MD_SHA384
+            | mbedtls_rs_sys::mbedtls_md_type_t_MBEDTLS_MD_SHA512 => 128,
+            _ => panic!("HMAC with unsupported hash {}", md_type),
+        }
+    }
+}
+
+impl<const HASH_LEN: usize> Clone for Hmac<HASH_LEN> {
+    fn clone(&self) -> Self {
+        unwrap!(self.try_clone())
     }
 }
 
@@ -529,7 +574,7 @@ impl<const HASH_LEN: usize> crate::Digest<HASH_LEN> for Hmac<HASH_LEN> {
     }
 
     fn finish_current(&mut self, hash: &mut CryptoSensitive<HASH_LEN>) -> Result<(), CryptoError> {
-        let copy = self.clone();
+        let copy = self.try_clone()?;
 
         copy.finish(hash)
     }
@@ -650,46 +695,28 @@ impl<const KEY_LEN: usize, const NONCE_LEN: usize, const TAG_LEN: usize>
         data: &'a mut [u8],
         data_len: usize,
     ) -> Result<&'a [u8], CryptoError> {
-        if data.len() < data_len + TAG_LEN {
-            Err(CryptoErrorCode::BufferTooSmall)?;
-        }
+        super::ccm::check_encrypt_len(data.len(), data_len, NONCE_LEN, TAG_LEN)?;
 
-        let mut ctx = Default::default();
+        let mut ctx = CcmContext::new(self.cipher_id, key)?;
 
-        unsafe {
-            mbedtls_rs_sys::mbedtls_ccm_init(&mut ctx);
-        }
+        // One pointer for the input and the output, which are the same buffer
+        let data_ptr = data.as_mut_ptr();
 
-        let result = merr_check!(unsafe {
-            mbedtls_rs_sys::mbedtls_ccm_setkey(
-                &mut ctx,
-                self.cipher_id,
-                key.access().as_ptr(),
-                (KEY_LEN * 8) as u32,
+        merr_check!(unsafe {
+            mbedtls_rs_sys::mbedtls_ccm_encrypt_and_tag(
+                &mut ctx.0,
+                data_len,
+                nonce.access().as_ptr(),
+                NONCE_LEN,
+                aad.as_ptr(),
+                aad.len(),
+                data_ptr,
+                data_ptr,
+                // In bounds, as `check_encrypt_len` checks
+                data_ptr.add(data_len),
+                TAG_LEN,
             )
-        })
-        .and_then(|_| {
-            merr_check!(unsafe {
-                mbedtls_rs_sys::mbedtls_ccm_encrypt_and_tag(
-                    &mut ctx,
-                    data_len,
-                    nonce.access().as_ptr(),
-                    NONCE_LEN,
-                    aad.as_ptr(),
-                    aad.len(),
-                    data.as_ptr(),
-                    data.as_mut_ptr(),
-                    data.as_mut_ptr().add(data_len),
-                    TAG_LEN,
-                )
-            })
-        });
-
-        unsafe {
-            mbedtls_rs_sys::mbedtls_ccm_free(&mut ctx);
-        }
-
-        result?;
+        })?;
 
         Ok(&data[..data_len + TAG_LEN])
     }
@@ -701,45 +728,29 @@ impl<const KEY_LEN: usize, const NONCE_LEN: usize, const TAG_LEN: usize>
         aad: &[u8],
         data: &'a mut [u8],
     ) -> Result<&'a [u8], CryptoError> {
-        if data.len() < TAG_LEN {
-            // Nothing to authenticate
-            Err(CryptoErrorCode::InvalidInput)?;
-        }
+        super::ccm::check_decrypt_len(data.len(), NONCE_LEN, TAG_LEN)?;
 
-        let mut ctx = Default::default();
+        let msg_len = data.len() - TAG_LEN;
 
-        unsafe {
-            mbedtls_rs_sys::mbedtls_ccm_init(&mut ctx);
-        }
+        let mut ctx = CcmContext::new(self.cipher_id, key)?;
 
-        let ret = merr_check!(unsafe {
-            mbedtls_rs_sys::mbedtls_ccm_setkey(
-                &mut ctx,
-                self.cipher_id,
-                key.access().as_ptr(),
-                (KEY_LEN * 8) as u32,
-            )
-        })
-        .map(|_| unsafe {
+        // One pointer for the input and the output, which are the same buffer
+        let data_ptr = data.as_mut_ptr();
+
+        let ret = unsafe {
             mbedtls_rs_sys::mbedtls_ccm_auth_decrypt(
-                &mut ctx,
-                data.len() - TAG_LEN,
+                &mut ctx.0,
+                msg_len,
                 nonce.access().as_ptr(),
                 NONCE_LEN,
                 aad.as_ptr(),
                 aad.len(),
-                data.as_ptr(),
-                data.as_mut_ptr(),
-                data.as_mut_ptr().add(data.len() - TAG_LEN),
+                data_ptr,
+                data_ptr,
+                data_ptr.add(msg_len),
                 TAG_LEN,
             )
-        });
-
-        unsafe {
-            mbedtls_rs_sys::mbedtls_ccm_free(&mut ctx);
-        }
-
-        let ret = ret?;
+        };
 
         // A failed tag means a corrupted, replayed or foreign message; any other
         // error is a bug, as `merr_check!` treats it
@@ -748,7 +759,42 @@ impl<const KEY_LEN: usize, const NONCE_LEN: usize, const TAG_LEN: usize>
         }
         merr_check!(ret)?;
 
-        Ok(&data[..data.len() - TAG_LEN])
+        Ok(&data[..msg_len])
+    }
+}
+
+/// An MbedTLS CCM context with its key set, freed on drop.
+struct CcmContext(mbedtls_rs_sys::mbedtls_ccm_context);
+
+impl CcmContext {
+    fn new<const KEY_LEN: usize>(
+        cipher_id: mbedtls_rs_sys::mbedtls_cipher_id_t,
+        key: CryptoSensitiveRef<'_, KEY_LEN>,
+    ) -> Result<Self, CryptoError> {
+        let mut ctx = Self(Default::default());
+
+        unsafe {
+            mbedtls_rs_sys::mbedtls_ccm_init(&mut ctx.0);
+        }
+
+        merr_check!(unsafe {
+            mbedtls_rs_sys::mbedtls_ccm_setkey(
+                &mut ctx.0,
+                cipher_id,
+                key.access().as_ptr(),
+                (KEY_LEN * 8) as u32,
+            )
+        })?;
+
+        Ok(ctx)
+    }
+}
+
+impl Drop for CcmContext {
+    fn drop(&mut self) {
+        unsafe {
+            mbedtls_rs_sys::mbedtls_ccm_free(&mut self.0);
+        }
     }
 }
 
@@ -1103,7 +1149,7 @@ impl<'a, const KEY_LEN: usize, const SECRET_KEY_LEN: usize, const SIGNATURE_LEN:
 
         use crate::Digest;
 
-        let mut sha256 = Sha256::new();
+        let mut sha256 = Sha256::new()?;
         sha256.update(data)?;
 
         let mut hash = crate::HASH_ZEROED;
@@ -1229,7 +1275,7 @@ where
     ) -> Result<(), CryptoError> {
         use crate::Digest;
 
-        let mut sha256 = Sha256::new();
+        let mut sha256 = Sha256::new()?;
         sha256.update(data)?;
 
         let mut hash = crate::HASH_ZEROED;
@@ -1253,9 +1299,7 @@ where
             })
         })?;
 
-        let (r_signature, s_signature) = signature
-            .access_mut()
-            .split_at_mut(crate::PKC_SIGNATURE_LEN / 2);
+        let (r_signature, s_signature) = signature.access_mut().split_at_mut(SIGNATURE_LEN / 2);
 
         r.write(r_signature)?;
         s.write(s_signature)?;
@@ -1324,8 +1368,10 @@ where
 ///
 /// Implements the `CryptoRng` trait.
 pub struct MbedtlsDrbg<'a, T> {
-    /// Reference to the entropy source
-    _entropy: &'a mut T,
+    /// The borrow of the entropy source, which MbedTLS reaches through a pointer.
+    /// Not the `&mut T` itself: moving that would invalidate the pointer under the
+    /// Stacked Borrows rules
+    _entropy: PhantomData<&'a mut T>,
     /// Raw MbedTLS CTR-DRBG context
     raw: mbedtls_rs_sys::mbedtls_ctr_drbg_context,
 }
@@ -1337,28 +1383,29 @@ impl<'a, T: CryptoRng> MbedtlsDrbg<'a, T> {
     /// - `entropy`: Reference to the entropy source.
     /// - `personality`: Optional personality string.
     pub fn new(entropy: &'a mut T, personality: Option<&[u8]>) -> Result<Self, CryptoError> {
-        let mut raw = Default::default();
+        // Built first, so that the context is freed if seeding fails
+        let mut this = Self {
+            _entropy: PhantomData,
+            raw: Default::default(),
+        };
 
         unsafe {
-            mbedtls_rs_sys::mbedtls_ctr_drbg_init(&mut raw);
+            mbedtls_rs_sys::mbedtls_ctr_drbg_init(&mut this.raw);
         }
 
         let pers_ptr = personality.map(|p| p.as_ptr()).unwrap_or(core::ptr::null());
 
         merr_check!(unsafe {
             mbedtls_rs_sys::mbedtls_ctr_drbg_seed(
-                &mut raw,
+                &mut this.raw,
                 Some(mbedtls_platform_entropy::<T>),
-                entropy as *mut _ as *mut _,
+                (entropy as *mut T).cast(),
                 pers_ptr,
                 personality.map(|p| p.len()).unwrap_or(0),
             )
         })?;
 
-        Ok(Self {
-            _entropy: entropy,
-            raw,
-        })
+        Ok(this)
     }
 }
 
@@ -1403,8 +1450,10 @@ impl<T: CryptoRng> TryCryptoRng for MbedtlsDrbg<'_, T> {}
 pub struct MbedtlsEntropy<T> {
     /// Raw MbedTLS entropy context
     raw: Option<mbedtls_rs_sys::mbedtls_entropy_context>,
-    /// Registered entropy sources
-    entropy_sources: Option<T>,
+    /// The borrows of the registered entropy sources, which MbedTLS reaches through
+    /// pointers. Not the `&mut` references themselves: moving those would invalidate
+    /// the pointers under the Stacked Borrows rules
+    _sources: PhantomData<T>,
 }
 
 impl MbedtlsEntropy<()> {
@@ -1421,7 +1470,7 @@ impl MbedtlsEntropy<()> {
 
         Self {
             raw: Some(raw),
-            entropy_sources: Some(()),
+            _sources: PhantomData,
         }
     }
 }
@@ -1473,9 +1522,10 @@ impl<T> MbedtlsEntropy<T> {
     ) -> Result<MbedtlsEntropy<(T, &mut E)>, CryptoError> {
         merr_check!(unsafe {
             mbedtls_rs_sys::mbedtls_entropy_add_source(
-                &mut unwrap!(self.raw),
+                // Not `&mut unwrap!(self.raw)`, which is a copy of the context
+                unwrap!(self.raw.as_mut()),
                 Some(mbedtls_platform_entropy_source::<E>),
-                entropy_source as *mut _ as *mut _,
+                (entropy_source as *mut E).cast(),
                 threshold,
                 if strong {
                     mbedtls_rs_sys::MBEDTLS_ENTROPY_SOURCE_STRONG
@@ -1487,7 +1537,7 @@ impl<T> MbedtlsEntropy<T> {
 
         Ok(MbedtlsEntropy {
             raw: self.raw.take(),
-            entropy_sources: Some((unwrap!(self.entropy_sources.take()), entropy_source)),
+            _sources: PhantomData,
         })
     }
 
@@ -1652,7 +1702,29 @@ fn split(err: &MbedtlsError) -> (i32, i32) {
 mod tests {
     use mbedtls_rs_sys::MbedtlsError;
 
-    use super::{is_alloc_failure, is_invalid_key};
+    use rand_core::Rng;
+
+    use crate::WeakTestOnlyRand;
+
+    use super::{is_alloc_failure, is_invalid_key, MbedtlsDrbg, MbedtlsEntropy};
+
+    /// The entropy draws from the source added to it, and seeds a DRBG.
+    #[test]
+    fn entropy_source_seeds_drbg() {
+        let mut source = WeakTestOnlyRand::new_default();
+
+        let mut entropy = unwrap!(MbedtlsEntropy::new().add(&mut source, 32));
+
+        let mut buf = [0u8; 32];
+        entropy.fill_bytes(&mut buf);
+        assert_ne!(buf, [0; 32]);
+
+        let mut drbg = unwrap!(MbedtlsDrbg::new(&mut entropy, Some(b"rs-matter")));
+
+        let mut buf = [0u8; 64];
+        drbg.fill_bytes(&mut buf);
+        assert_ne!(buf, [0; 64]);
+    }
 
     #[test]
     fn alloc_failures_are_detected() {

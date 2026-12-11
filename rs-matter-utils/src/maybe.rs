@@ -137,11 +137,19 @@ impl<T, G> Maybe<T, G> {
     pub fn try_reinit<I: init::Init<Self, E>, E>(&mut self, value: I) -> Result<(), E> {
         self.clear();
 
-        unsafe {
-            let slot = addr_of_mut!(*self);
+        let slot = addr_of_mut!(*self);
 
-            value.__init(slot)
+        // SAFETY: `slot` is valid for writes, and holds no value after `clear`
+        let result = unsafe { value.__init(slot) };
+
+        if result.is_err() {
+            // A failed initializer may leave anything in the slot, so mark it empty again
+            //
+            // SAFETY: `slot` is valid for writes, and an empty `Maybe` reads only `some`
+            unsafe { addr_of_mut!((*slot).some).write(false) };
         }
+
+        result
     }
 
     /// Return a mutable reference to the wrapped value, if it exists.
@@ -463,6 +471,37 @@ mod tests {
 
         // SAFETY: `slot` was initialized by `init_with` above
         unsafe { slot.assume_init_drop() };
+        assert_eq!(Droppable::count(), 0);
+    }
+
+    #[test]
+    fn failed_reinit_leaves_none() {
+        use core::ptr::addr_of_mut;
+
+        use crate::init::init_from_closure;
+
+        droppable!();
+
+        let mut m: Maybe<Droppable> = Maybe::some(Droppable::new());
+        assert_eq!(Droppable::count(), 1);
+
+        // A failing initializer may leave anything in the slot: here, the flag of a
+        // value it never wrote
+        //
+        // SAFETY: on failure the slot holds nothing to drop, as `Init` requires
+        let init = unsafe {
+            init_from_closure(|slot: *mut Maybe<Droppable>| {
+                addr_of_mut!((*slot).some).write(true);
+
+                Err(3)
+            })
+        };
+
+        assert_eq!(m.try_reinit(init), Err(3));
+        assert!(m.is_none());
+        assert_eq!(Droppable::count(), 0);
+
+        core::mem::drop(m);
         assert_eq!(Droppable::count(), 0);
     }
 
