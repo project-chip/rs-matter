@@ -1211,7 +1211,7 @@ impl Fabrics {
         self.reset();
 
         for fab_idx in 1..=255u8 {
-            self.add_load(fab_idx, &mut store, buf)?;
+            self.add_load(fab_idx, &mut store, buf);
         }
 
         let next_fab_idx = load_logged(&mut store, NEXT_FABRIC_INDEX_KEY, buf, |data| {
@@ -1237,13 +1237,9 @@ impl Fabrics {
 
     /// Load the fabric with index `fab_idx` from `store`, if persisted.
     ///
-    /// A fabric that cannot be loaded is skipped, with its index kept reserved.
-    pub fn add_load<S: KvBlobStore>(
-        &mut self,
-        fab_idx: u8,
-        mut store: S,
-        buf: &mut [u8],
-    ) -> Result<(), Error> {
+    /// A fabric that cannot be loaded is skipped, with its index kept reserved,
+    /// and the error is logged.
+    pub fn add_load<S: KvBlobStore>(&mut self, fab_idx: u8, mut store: S, buf: &mut [u8]) {
         let loaded = load_logged(
             &mut store,
             FABRIC_KEYS_START + fab_idx as u16,
@@ -1270,8 +1266,6 @@ impl Fabrics {
             Ok(None) => (),
             Err(_) => self.unloaded[fab_idx as usize / 8] |= 1 << (fab_idx % 8),
         }
-
-        Ok(())
     }
 
     /// Whether the index `fab_idx` is taken by a fabric, loaded or not.
