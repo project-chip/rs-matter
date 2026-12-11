@@ -21,10 +21,10 @@ use core::num::NonZeroU8;
 use cfg_if::cfg_if;
 
 use crate::acl::{self, AccessReq, AclEntry, AuthMode};
-use crate::cert::{CertRef, MAX_CERT_TLV_LEN};
+use crate::cert::{CertError, CertRef, MAX_CERT_TLV_LEN};
 use crate::crypto::{
     CanonAeadKeyRef, CanonPkcPublicKeyRef, CanonPkcSecretKey, CanonPkcSecretKeyRef, Crypto,
-    CryptoSensitive, Digest, Hash, Kdf, PKC_CANON_PUBLIC_KEY_LEN,
+    CryptoError, CryptoSensitive, Digest, Hash, Kdf, PKC_CANON_PUBLIC_KEY_LEN,
 };
 use crate::dm::Privilege;
 use crate::error::{Error, ErrorCode};
@@ -42,6 +42,80 @@ const COMPRESSED_FABRIC_ID_LEN: usize = 8;
 /// The largest fabric index: 0 is reserved, and 255 would leave no room for
 /// nullable fabric index fields.
 const MAX_FAB_IDX: u8 = u8::MAX - 1;
+
+rs_matter_utils::error_type!(
+    /// The error of the fabric table, of the groups and keys of a fabric, and
+    /// of its ACL.
+    pub FabricError, FabricErrorCode
+);
+
+/// The errors of the fabric table, of the groups and keys of a fabric, and of
+/// its ACL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FabricErrorCode {
+    /// There is no fabric, ACL entry or group key set with that index or ID.
+    NotFound,
+    /// A table of a fabric is full: its group key sets, its group key map, its
+    /// groups, the endpoints of a group, its ACL entries, or the subjects or
+    /// targets of an ACL entry.
+    TableFull,
+    /// The fabric table is full: there is no free fabric index or slot.
+    FabricTableFull,
+    /// The value is outside its constraints, e.g. a group name or a fabric
+    /// label that is too long, or an ACL entry with the PASE auth mode.
+    InvalidValue,
+    /// Another fabric has the same label.
+    LabelConflict,
+    /// A certificate or a VID verification statement is larger than the
+    /// storage of the fabric for it.
+    BufferTooSmall,
+    /// The accessor has no fabric: its fabric index is 0.
+    NoFabric,
+    /// A certificate of the fabric cannot be read, e.g. its node ID.
+    InvalidCert,
+    /// A cryptographic operation failed, e.g. computing the compressed
+    /// fabric ID.
+    Crypto,
+    /// A value cannot be decoded as TLV, e.g. an ACL entry.
+    Malformed,
+}
+
+// TODO: Remove this bridge once all dependent crates have been refactored to
+// explicitly handle `FabricError`.
+//
+// Each code maps to the legacy code that was raised for the same failure, so
+// that the status a peer gets, and the codes that `rs-matter-dm` matches on,
+// stay as they were.
+impl From<FabricErrorCode> for ErrorCode {
+    fn from(value: FabricErrorCode) -> Self {
+        match value {
+            FabricErrorCode::NotFound => ErrorCode::NotFound,
+            FabricErrorCode::TableFull => ErrorCode::ResourceExhausted,
+            FabricErrorCode::FabricTableFull => ErrorCode::NocFabricTableFull,
+            FabricErrorCode::InvalidValue => ErrorCode::ConstraintError,
+            FabricErrorCode::LabelConflict => ErrorCode::NocLabelConflict,
+            FabricErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
+            FabricErrorCode::NoFabric => ErrorCode::UnsupportedAccess,
+            FabricErrorCode::InvalidCert | FabricErrorCode::Crypto | FabricErrorCode::Malformed => {
+                ErrorCode::InvalidData
+            }
+        }
+    }
+}
+
+// No caller acts on the code of a certificate, crypto or TLV error that the
+// fabrics meet, so each becomes one code. With `alloc` and `backtrace`, the
+// error is kept as the source.
+rs_matter_utils::error_from!(CertError => FabricError, |err| {
+    err.convert(FabricErrorCode::InvalidCert).into()
+});
+rs_matter_utils::error_from!(CryptoError => FabricError, |err| {
+    err.convert(FabricErrorCode::Crypto).into()
+});
+rs_matter_utils::error_from!(TlvError => FabricError, |err| {
+    err.convert(FabricErrorCode::Malformed).into()
+});
 
 /// The group fabric state: the group key sets, the group→keyset mapping, and the
 /// group table.
@@ -3521,6 +3595,54 @@ pub(crate) mod tests {
             assert!(!groups.set_has_aux_acl(0x101, false));
             assert!(groups.set_has_aux_acl(0x101, true));
             assert!(groups.get(0x101).unwrap().has_aux_acl());
+        }
+    }
+
+    mod error {
+        use crate::cert::{CertError, CertErrorCode};
+        use crate::crypto::{CryptoError, CryptoErrorCode};
+        use crate::error::{Error, ErrorCode};
+        use crate::tlv::{TlvError, TlvErrorCode};
+
+        use super::super::{FabricError, FabricErrorCode};
+
+        #[test]
+        fn bridge_gives_the_legacy_code() {
+            for (code, legacy) in [
+                (FabricErrorCode::NotFound, ErrorCode::NotFound),
+                (FabricErrorCode::TableFull, ErrorCode::ResourceExhausted),
+                (
+                    FabricErrorCode::FabricTableFull,
+                    ErrorCode::NocFabricTableFull,
+                ),
+                (FabricErrorCode::InvalidValue, ErrorCode::ConstraintError),
+                (FabricErrorCode::LabelConflict, ErrorCode::NocLabelConflict),
+                (FabricErrorCode::BufferTooSmall, ErrorCode::BufferTooSmall),
+                (FabricErrorCode::NoFabric, ErrorCode::UnsupportedAccess),
+                (FabricErrorCode::InvalidCert, ErrorCode::InvalidData),
+                (FabricErrorCode::Crypto, ErrorCode::InvalidData),
+                (FabricErrorCode::Malformed, ErrorCode::InvalidData),
+            ] {
+                assert_eq!(Error::from(FabricError::from(code)).code(), legacy);
+            }
+        }
+
+        #[test]
+        fn cert_crypto_and_tlv_errors_convert() {
+            let code = |err: FabricError| err.code();
+
+            assert_eq!(
+                code(CertError::new(CertErrorCode::NotFound).into()),
+                FabricErrorCode::InvalidCert
+            );
+            assert_eq!(
+                code(CryptoError::new(CryptoErrorCode::NoMemory).into()),
+                FabricErrorCode::Crypto
+            );
+            assert_eq!(
+                code(TlvError::new(TlvErrorCode::TypeMismatch).into()),
+                FabricErrorCode::Malformed
+            );
         }
     }
 }
