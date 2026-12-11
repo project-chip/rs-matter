@@ -424,6 +424,8 @@ where
     ) -> Result<&'a [u8], CryptoError> {
         use ccm::{AeadInOut, KeyInit};
 
+        super::ccm::check_encrypt_len(data.len(), data_len, NONCE_LEN, TAG_LEN)?;
+
         // The lengths match, as `new` requires
         let cipher = unwrap!(Ccm::<C, M, N>::new_from_slice(key.access()).ok());
         let nonce: &ccm::aead::Nonce<Ccm<C, M, N>> =
@@ -448,6 +450,8 @@ where
     ) -> Result<&'a [u8], CryptoError> {
         use ccm::{AeadInOut, KeyInit};
 
+        super::ccm::check_decrypt_len(data.len(), NONCE_LEN, TAG_LEN)?;
+
         // The lengths match, as `new` requires
         let cipher = unwrap!(Ccm::<C, M, N>::new_from_slice(key.access()).ok());
         let nonce: &ccm::aead::Nonce<Ccm<C, M, N>> =
@@ -456,7 +460,7 @@ where
         let mut buffer = SliceBuffer::new(data, data.len());
         cipher
             .decrypt_in_place(nonce, aad, &mut buffer)
-            // A bad tag or a message shorter than the tag
+            // A bad tag
             .map_err(|_| CryptoErrorCode::InvalidInput)?;
 
         let len = buffer.len();

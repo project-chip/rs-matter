@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Fix: soundness and robustness fixes from a review of the `unsafe` code
+  * Fix: `Vec`'s `IntoIter` dropped elements twice when the `Drop` of one panicked
+  * Fix: `IfMutexGuard` and `IfMultiMutexGuard` were `Sync` for data that is not `Sync`
+  * Fix: the AES-CCM `encrypt_in_place` of the mbedtls backend did not check that `data_len` plus the tag does not overflow
+  * Fix: the AES-CCM backends return `InvalidInput` for a message longer than AES-CCM takes (65535 bytes), rather than panic (mbedtls, openssl) or return `BufferTooSmall` (rustcrypto)
+  * Fix: `Vec::extend_from_slice` overflowed on a long slice of a zero-sized type
+  * Fix: `Maybe::try_reinit` is `none` after a failed initializer whatever it left in the slot
+  * Fix: `rs-matter-stack`'s `Bump` logs an allocation outside its lock, which is a critical section with `send-sync` on bare metal
+  * Fix: `MbedtlsEntropy::add` and `add_weak` registered the source on a copy of the context
+  * Fix: `clone` and `finish_current` of the mbedtls HMAC panicked
 * Breaking: `KvBlobStore` and `Persist` report the new `PersistError` rather than the legacy `Error` (#713)
   * Breaking: an implementation of `KvBlobStore` returns `PersistError`
   * Breaking: `Persist::store`, `Persist::load` and `load_logged` return the error of the closure they are given, which a `PersistError` must convert into. `Persist::store_tlv`, `load_tlv` and `remove` return `PersistError`

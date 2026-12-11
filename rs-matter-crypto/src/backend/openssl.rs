@@ -547,9 +547,7 @@ impl<const KEY_LEN: usize, const NONCE_LEN: usize, const TAG_LEN: usize>
         // Most of the initialization stuff adapted from here:
         // https://wiki.openssl.org/images/e/e1/Evp-ccm-encrypt.c
 
-        if data.len() < data_len + TAG_LEN {
-            Err(CryptoErrorCode::BufferTooSmall)?;
-        }
+        super::ccm::check_encrypt_len(data.len(), data_len, NONCE_LEN, TAG_LEN)?;
 
         let mut ctx = openssl_check!(CipherCtx::new())?;
 
@@ -581,10 +579,7 @@ impl<const KEY_LEN: usize, const NONCE_LEN: usize, const TAG_LEN: usize>
         // Most of the initialization stuff adapted from here:
         // https://wiki.openssl.org/images/e/e1/Evp-ccm-encrypt.c
 
-        if data.len() < TAG_LEN {
-            // Nothing to authenticate
-            Err(CryptoErrorCode::InvalidInput)?;
-        }
+        super::ccm::check_decrypt_len(data.len(), NONCE_LEN, TAG_LEN)?;
 
         let (data, tag) = data.split_at_mut(data.len() - TAG_LEN);
 
