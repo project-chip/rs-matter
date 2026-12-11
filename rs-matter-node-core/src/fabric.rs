@@ -722,15 +722,17 @@ impl Fabric {
 
         if let Some(case_admin_subject) = case_admin_subject {
             self.acl.clear();
-            self.acl.push_init(
+
+            // Cannot fail: the ACL is now empty, and both the ACL and the
+            // subjects of an entry hold at least one item
+            unwrap!(self.acl.push_init_unchecked(
                 AclEntry::init(None, Privilege::ADMIN, AuthMode::Case)
                     .into_fallible()
                     .chain(|e| {
                         e.fab_idx = Some(self.fab_idx);
                         e.add_subject(case_admin_subject)
                     }),
-                || ErrorCode::ResourceExhausted.into(),
-            )?;
+            ));
         }
 
         self.secret_key.load(secret_key);
