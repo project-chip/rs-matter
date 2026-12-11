@@ -1739,11 +1739,12 @@ maps to, so that the bridge to the legacy `Error` compiles to nothing. A test
 checks the values, as for `TlvErrorCode`.
 
 `NoSpace` maps to the legacy `ResourceExhausted`, not to the legacy `NoSpace`.
-A cluster handler that returns the legacy `NoSpace` has its reply split into
-chunks by the IM (it becomes `DmErrorCode::TlvNoSpace`). A strict `Persist`
-inside a handler, e.g. `store_registrations` in `lit.rs`, would pass a full
-storage up as "split the reply". As `ResourceExhausted`, the handler answers
-`RESOURCE_EXHAUSTED`.
+The IM does not report a legacy `NoSpace` from a cluster handler as a status:
+in a read it splits the reply into chunks, and in an invoke it returns the
+error from `handle` and drops the exchange without a reply. A strict `Persist`
+in a command handler, e.g. `store_registrations` in `lit.rs`, would have
+dropped the exchange on a full storage. As `ResourceExhausted`, the command
+answers `RESOURCE_EXHAUSTED`.
 
 No caller branches on the code. A `Persist` that is not strict logs the error
 and ignores it. A strict one passes the error up, and its caller passes it on.

@@ -904,7 +904,11 @@ impl ClusterHandler for OtaRequestorHandler<'_> {
             LifecycleOp::FactoryReset => ctx.kv().access(|mut store, buf| {
                 let result = self.providers.reset_persist(&mut store, buf);
 
-                result.and(store.remove(RUNNING_VERSION_KEY, buf).map_err(Into::into))
+                result.and(
+                    store
+                        .remove(RUNNING_VERSION_KEY, buf)
+                        .map_err(|err| -> Error { err.into() }),
+                )
             }),
             LifecycleOp::FailSafeCommit | LifecycleOp::FailSafeExpiry => Ok(()),
             LifecycleOp::FabricRemoval { fab_idx } => {

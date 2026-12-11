@@ -1183,7 +1183,11 @@ impl<'a> Matter<'a> {
 
                 *state.operational_hours = 0;
 
-                result.and(store.remove(OPERATIONAL_HOURS_KEY, buf).map_err(Into::into))
+                result.and(
+                    store
+                        .remove(OPERATIONAL_HOURS_KEY, buf)
+                        .map_err(|err| -> Error { err.into() }),
+                )
             })
         });
 
@@ -1695,7 +1699,7 @@ pub mod test {
 
             store
                 .store(OPERATIONAL_HOURS_KEY, data, buf)
-                .map_err(Error::from)
+                .map_err(|err| -> Error { err.into() })
         })
         .unwrap();
 

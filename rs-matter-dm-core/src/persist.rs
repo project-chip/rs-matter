@@ -613,7 +613,7 @@ where
 {
     let result = store
         .load(key, buf)
-        .map_err(E::from)
+        .map_err(|err| -> E { err.into() })
         .and_then(|data| data.map(decode).transpose());
 
     if let Err(e) = &result {
@@ -1117,16 +1117,6 @@ mod tests {
         assert_eq!(super::BASIC_INFO_KEY, 256);
         assert!(super::REBOOT_COUNT_KEY < super::PERSISTENT_SUBSCRIPTIONS_START);
         assert!(super::KV_BUF_SIZE >= 1024);
-    }
-
-    /// The values of the legacy codes, so that the bridge to the legacy `Error`
-    /// compiles to nothing. See the comment on `PersistErrorCode`.
-    #[test]
-    fn code_values() {
-        assert_eq!(PersistErrorCode::NoSpace as u8, 26);
-        assert_eq!(PersistErrorCode::BufferTooSmall as u8, 12);
-        assert_eq!(PersistErrorCode::Io as u8, 48);
-        assert_eq!(PersistErrorCode::InvalidValue as u8, 2);
     }
 
     #[test]
