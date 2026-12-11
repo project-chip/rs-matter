@@ -170,7 +170,7 @@ impl Rtc {
 
         let result = store.remove(LKG_UTC_KEY, buf);
 
-        result.and(store.remove(TRUSTED_TIME_SOURCE_KEY, buf))
+        Ok(result.and(store.remove(TRUSTED_TIME_SOURCE_KEY, buf))?)
     }
 
     /// Load the Last-Known-Good UTC Time and the Trusted Time Source from `kv`

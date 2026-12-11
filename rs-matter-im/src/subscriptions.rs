@@ -24,7 +24,7 @@ use crate::dm::DeviceLoad;
 use crate::error::Error;
 use crate::fabric::MAX_FABRICS;
 #[cfg(feature = "persistent-subscriptions")]
-use crate::persist::{load_logged, KvBlobStore, PERSISTENT_SUBSCRIPTIONS_START};
+use crate::persist::{load_logged, KvBlobStore, PersistError, PERSISTENT_SUBSCRIPTIONS_START};
 use crate::tlv::TLVElement;
 #[cfg(feature = "persistent-subscriptions")]
 use crate::tlv::{FromTLV, OctetStr, Octets, TLVTag, ToTLV};
@@ -810,7 +810,7 @@ impl<const N: usize> Subscriptions<N> {
             let key = PERSISTENT_SUBSCRIPTIONS_START + slot as u16;
 
             let record = match load_logged(&mut kv, key, buf, |data| {
-                Ok(PersistedSubscription::from_tlv(&TLVElement::new(data))?)
+                Ok::<_, PersistError>(PersistedSubscription::from_tlv(&TLVElement::new(data))?)
             }) {
                 Ok(Some(record)) => record,
                 // The range is contiguous: the first empty slot ends the set.
@@ -898,7 +898,7 @@ impl<const N: usize> Subscriptions<N> {
             result = result.and(kv.remove(key, buf));
         }
 
-        result
+        Ok(result?)
     }
 }
 
@@ -4788,6 +4788,8 @@ mod tests {
     // the `persistent-subscriptions` feature is enabled.
     #[cfg(feature = "persistent-subscriptions")]
     mod persistence {
+        use crate::persist::PersistErrorCode;
+
         use super::*;
 
         /// A minimal multi-key in-memory store, enough to test the
@@ -4798,19 +4800,34 @@ mod tests {
         }
 
         impl KvBlobStore for &mut MemKv {
-            fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
-                Ok(self.blobs.get(&key).map(|v| {
-                    buf[..v.len()].copy_from_slice(v);
-                    &buf[..v.len()]
-                }))
+            fn load<'a>(
+                &mut self,
+                key: u16,
+                buf: &'a mut [u8],
+            ) -> Result<Option<&'a [u8]>, PersistError> {
+                let Some(v) = self.blobs.get(&key) else {
+                    return Ok(None);
+                };
+
+                let dst = buf
+                    .get_mut(..v.len())
+                    .ok_or(PersistErrorCode::BufferTooSmall)?;
+                dst.copy_from_slice(v);
+
+                Ok(Some(dst))
             }
 
-            fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+            fn store(
+                &mut self,
+                key: u16,
+                data: &[u8],
+                _buf: &mut [u8],
+            ) -> Result<(), PersistError> {
                 self.blobs.insert(key, data.to_vec());
                 Ok(())
             }
 
-            fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+            fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
                 self.blobs.remove(&key);
                 Ok(())
             }

@@ -803,7 +803,7 @@ where
     fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         self.persist.clear();
 
-        Persist::new(kv).store_tlv(self.kv_key, self.state().attrs)
+        Ok(Persist::new(kv).store_tlv(self.kv_key, self.state().attrs)?)
     }
 
     fn notify(&self, notifier: &impl AttrChangeNotifier, attr: AttributeId) {
@@ -1170,7 +1170,7 @@ where
 
         ctx.notify_cluster_changed(self.endpoint_id, H::CLUSTER.id);
 
-        Persist::new(ctx.kv()).remove(self.kv_key)
+        Ok(Persist::new(ctx.kv()).remove(self.kv_key)?)
     }
 
     /// Take a change the device made on its own into the attributes.

@@ -82,10 +82,10 @@ where
     }
 
     fn store_blob(&self, key: u16, data: &[u8]) -> Result<(), Error> {
-        self.access(|store, buf| store.store(key, data, buf))
+        self.access(|store, buf| Ok(store.store(key, data, buf)?))
     }
 
     fn remove_blob(&self, key: u16) -> Result<(), Error> {
-        self.access(|store, buf| store.remove(key, buf))
+        self.access(|store, buf| Ok(store.remove(key, buf)?))
     }
 }

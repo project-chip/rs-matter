@@ -269,7 +269,7 @@ impl ResumableSessions {
     /// task whenever the in-memory cache diverges from what was last
     /// persisted.
     pub fn store_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), Error> {
-        Persist::new(kv).store_tlv(CASE_RESUMPTION_KEY, &self.records)
+        Ok(Persist::new(kv).store_tlv(CASE_RESUMPTION_KEY, &self.records)?)
     }
 
     /// Remove the persisted cache from `store` and wipe the in-memory

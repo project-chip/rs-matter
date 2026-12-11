@@ -30,7 +30,8 @@ use crate::dm::Privilege;
 use crate::error::{Error, ErrorCode};
 use crate::group_keys::KeySet;
 use crate::persist::{
-    load_logged, KvBlobStore, KvBlobStoreAccess, Persist, FABRIC_KEYS_START, NEXT_FABRIC_INDEX_KEY,
+    load_logged, KvBlobStore, KvBlobStoreAccess, Persist, PersistError, PersistErrorCode,
+    FABRIC_KEYS_START, NEXT_FABRIC_INDEX_KEY,
 };
 use crate::tlv::{FromTLV, Skippable, TLVElement, TlvError, TlvErrorCode, ToTLV};
 use crate::utils::init::{init, Init, InitMaybeUninit, IntoFallibleInit};
@@ -1194,7 +1195,7 @@ impl Fabrics {
             info!("Removed all fabrics from storage");
         }
 
-        result
+        Ok(result?)
     }
 
     /// Load all fabrics from the provided BLOB store
@@ -1216,7 +1217,7 @@ impl Fabrics {
         let next_fab_idx = load_logged(&mut store, NEXT_FABRIC_INDEX_KEY, buf, |data| {
             NonZeroU8::new(TLVElement::new(data).u8()?)
                 .filter(|fab_idx| fab_idx.get() <= MAX_FAB_IDX)
-                .ok_or(ErrorCode::Invalid.into())
+                .ok_or(PersistError::from(PersistErrorCode::InvalidValue))
         });
 
         self.next_fab_idx = match next_fab_idx {
@@ -1252,7 +1253,7 @@ impl Fabrics {
                     .push_init(Fabric::init_from_tlv(TLVElement::new(data)), || {
                         TlvErrorCode::CapacityExceeded.into()
                     })
-                    .map_err(Into::into)
+                    .map_err(Error::from)
             },
         );
 
@@ -1559,18 +1560,21 @@ where
 
     /// Save the provided fabric in the persistent storage.
     pub fn store(&mut self, fabric: &Fabric) -> Result<(), Error> {
-        self.0
-            .store_tlv(FABRIC_KEYS_START + fabric.fab_idx().get() as u16, fabric)
+        Ok(self
+            .0
+            .store_tlv(FABRIC_KEYS_START + fabric.fab_idx().get() as u16, fabric)?)
     }
 
     /// Remove the fabric with the given index from the persistent storage.
     pub fn remove(&mut self, fab_idx: NonZeroU8) -> Result<(), Error> {
-        self.0.remove(FABRIC_KEYS_START + fab_idx.get() as u16)
+        Ok(self.0.remove(FABRIC_KEYS_START + fab_idx.get() as u16)?)
     }
 
     /// Save [`Fabrics::next_fab_idx`] in the persistent storage.
     pub fn store_next_fab_idx(&mut self, next_fab_idx: NonZeroU8) -> Result<(), Error> {
-        self.0.store_tlv(NEXT_FABRIC_INDEX_KEY, next_fab_idx.get())
+        Ok(self
+            .0
+            .store_tlv(NEXT_FABRIC_INDEX_KEY, next_fab_idx.get())?)
     }
 
     /// Call at the end when finished with everything else

@@ -354,6 +354,29 @@ impl<T: MatterError> Error2<T> {
         Self::new_with_details_at(code, detailed_err, Locations::caller())
     }
 
+    /// Create an error with the given code, for an error of another kind, e.g.
+    /// a `std::io::Error`.
+    ///
+    /// With `alloc` and `backtrace`, `source` is kept as the source of the new
+    /// error. Otherwise it is dropped.
+    #[cfg_attr(feature = "error-location", track_caller)]
+    pub fn new_with_source<E>(code: T, source: E) -> Self
+    where
+        E: core::error::Error + Send + Sync + 'static,
+    {
+        #[cfg(all(feature = "alloc", feature = "backtrace"))]
+        {
+            Self::new_with_details(code, Box::new(source))
+        }
+
+        #[cfg(not(all(feature = "alloc", feature = "backtrace")))]
+        {
+            let _ = source;
+
+            Self::new(code)
+        }
+    }
+
     fn new_at(code: T, locations: Locations) -> Self {
         Self {
             code,
