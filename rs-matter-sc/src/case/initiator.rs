@@ -191,6 +191,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
 
             let fabric = state.fabrics.fabric(fab_idx)?;
 
+            
             let secret_key = initiator.casep.start_initiator(
                 crypto,
                 fabric,
@@ -543,7 +544,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
 
                 initiator.casep.compute_session_keys(
                     crypto,
-                    fabric.ipk().op_key(),
+                    fabric.ipks(),
                     session_keys,
                 )?;
 

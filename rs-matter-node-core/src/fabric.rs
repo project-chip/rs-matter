@@ -19,6 +19,7 @@ use core::mem::MaybeUninit;
 use core::num::NonZeroU8;
 
 use cfg_if::cfg_if;
+use rs_matter_crypto::group_keys::{GROUP_MAX_EPOCH_KEYS, IpkKeySets, KeySet};
 
 use crate::acl::{self, AccessReq, AclEntry, AuthMode};
 use crate::cert::{CertRef, MAX_CERT_TLV_LEN};
@@ -28,7 +29,6 @@ use crate::crypto::{
 };
 use crate::dm::Privilege;
 use crate::error::{Error, ErrorCode};
-use crate::group_keys::KeySet;
 use crate::persist::{
     load_logged, KvBlobStore, KvBlobStoreAccess, Persist, FABRIC_KEYS_START, NEXT_FABRIC_INDEX_KEY,
 };
@@ -607,7 +607,7 @@ pub struct Fabric {
     /// Node Operational Certificate
     noc: Vec<u8, { MAX_CERT_TLV_LEN }>,
     /// Identity Protection Key
-    ipk: KeySet,
+    ipks: IpkKeySets,  
     /// Fabric label; unique accross all fabrics on the device
     label: String<32>,
     /// Access Control List
@@ -649,7 +649,7 @@ impl Fabric {
             icac_or_vvsc <- Vec::init(),
             vvsc_set: false,
             noc <- Vec::init(),
-            ipk <- KeySet::init(),
+            ipks <- IpkKeySets::init(),
             label: String::new(),
             acl <- Vec::init(),
             vid_verification_statement <- Vec::init(),
@@ -711,8 +711,8 @@ impl Fabric {
         );
 
         if let Some(epoch_key) = epoch_key {
-            self.ipk
-                .update(&crypto, epoch_key, &self.compressed_fabric_id)?;
+            self.ipks
+                .update_single(&crypto, epoch_key, &self.compressed_fabric_id)?;
         }
 
         if let Some(vendor_id) = vendor_id {
@@ -744,23 +744,60 @@ impl Fabric {
         random: &[u8],
         target: &[u8],
     ) -> Result<(), Error> {
-        let mut mac = crypto.hmac(self.ipk.op_key())?;
 
-        mac.update(random)?;
-        mac.update(CertRef::new(TLVElement::new(self.root_ca())).pubkey()?)?;
+        self.get_keyset_by_dest_id(crypto, random, target).map(|_| ())
+        /* 
+        for keyset in self.ipks.iter()
+        {
+            let mut mac = crypto.hmac(keyset.op_key())?;
 
-        mac.update(&self.fabric_id.to_le_bytes())?;
-        mac.update(&self.node_id.to_le_bytes())?;
+            mac.update(random)?;
+            mac.update(CertRef::new(TLVElement::new(self.root_ca())).pubkey()?)?;
 
-        let mut id = MaybeUninit::<Hash>::uninit(); // TODO MEDIUM BUFFER
-        let id = id.init_with(Hash::init());
-        mac.finish(id)?;
-        if id.access() == target {
-            Ok(())
-        } else {
-            Err(ErrorCode::NotFound.into())
-        }
+            mac.update(&self.fabric_id.to_le_bytes())?;
+            mac.update(&self.node_id.to_le_bytes())?;
+
+            let mut id = MaybeUninit::<Hash>::uninit(); // TODO MEDIUM BUFFER
+            let id = id.init_with(Hash::init());
+            mac.finish(id)?;
+
+            if id.access() == target {
+                return Ok(())
+            }
+        }            
+        Err(ErrorCode::NotFound.into())
+        */
     }
+
+    pub fn get_keyset_by_dest_id<C: Crypto>(
+        &self,
+        crypto: C,
+        random: &[u8],
+        target: &[u8],
+    ) -> Result<usize, Error> {
+
+        for (idx,keyset) in self.ipks.iter().enumerate()
+        {
+            let mut mac = crypto.hmac(keyset.op_key())?;
+
+            mac.update(random)?;
+            mac.update(CertRef::new(TLVElement::new(self.root_ca())).pubkey()?)?;
+
+            mac.update(&self.fabric_id.to_le_bytes())?;
+            mac.update(&self.node_id.to_le_bytes())?;
+
+            let mut id = MaybeUninit::<Hash>::uninit(); // TODO MEDIUM BUFFER
+            let id = id.init_with(Hash::init());
+            mac.finish(id)?;
+
+            if id.access() == target {
+                
+                return Ok(idx)
+            }
+        }            
+        Err(ErrorCode::NotFound.into())
+    }
+
 
     /// Compute the destination identifier for a target node on this fabric.
     ///
@@ -777,7 +814,8 @@ impl Fabric {
         target_node_id: u64,
         out: &mut Hash,
     ) -> Result<(), Error> {
-        let mut mac = crypto.hmac(self.ipk.op_key())?;
+        
+        let mut mac = crypto.hmac(self.ipks.dest_id_keyset().op_key())?;
 
         mac.update(random)?;
         mac.update(CertRef::new(TLVElement::new(self.root_ca())).pubkey()?)?;
@@ -852,8 +890,10 @@ impl Fabric {
     }
 
     /// Return the fabric's IPK
-    pub fn ipk(&self) -> &KeySet {
-        &self.ipk
+    pub fn ipks(&self) -> &IpkKeySets {
+
+        &self.ipks
+
     }
 
     /// Return the fabric's groups, or an empty group state if this fabric was
@@ -1455,6 +1495,25 @@ impl Fabrics {
         self.iter()
             .find(|fabric| fabric.is_dest_id(&crypto, random, target).is_ok())
     }
+
+    /// Get a fabric and KeySet that matches the provided destination ID
+    pub fn get_keyset_by_dest_id<C: Crypto>(
+        &self,
+        crypto: C,
+        random: &[u8],
+        target: &[u8],
+    ) -> Option<(&Fabric,usize)> {
+        self.iter()
+            .find_map(|fabric| 
+                {
+                fabric.get_keyset_by_dest_id(&crypto, random, target).ok().map(|keyset| (fabric, keyset))
+                }
+            )
+    }
+
+
+
+
 
     /// Get a fabric by its local index
     pub fn get(&self, fab_idx: NonZeroU8) -> Option<&Fabric> {
@@ -2083,8 +2142,13 @@ pub(crate) mod tests {
         );
 
         // The IPK epoch key is stored and an operational key derived from it
-        assert_eq!(fabric.ipk().epoch_key().access(), &TEST_IPK);
-        assert_ne!(fabric.ipk().op_key().access(), &[0u8; AEAD_CANON_KEY_LEN]);
+        // Only Key Used for Destination_Id (Test for Other two keys needed)
+        assert_eq!(fabric.ipks().dest_id_keyset().epoch_key().access(), &TEST_IPK);
+        assert_ne!(fabric.ipks().dest_id_keyset().op_key().access(), &[0u8; AEAD_CANON_KEY_LEN]);
+
+
+
+
 
         // A single CASE admin entry for the admin subject is seeded
         let mut expected = AclEntry::new(Some(idx(1)), Privilege::ADMIN, AuthMode::Case);
@@ -2291,7 +2355,7 @@ pub(crate) mod tests {
         assert_eq!(fabric.vendor_id(), 0xfff1);
         assert_eq!(fabric.label(), "home");
         assert_eq!(fabric.acl(), old_acl.as_slice());
-        assert_eq!(fabric.ipk().epoch_key().access(), &TEST_IPK);
+        assert_eq!(fabric.ipks().dest_id_keyset().epoch_key().access(), &TEST_IPK);
 
         // The cert chain is replaced wholesale: ICAC gone, staged VVSC gone
         assert!(fabric.icac().is_empty());
@@ -2760,8 +2824,8 @@ pub(crate) mod tests {
         assert_eq!(a.icac(), b.icac());
         assert_eq!(a.vvsc(), b.vvsc());
         assert_eq!(a.noc(), b.noc());
-        assert_eq!(a.ipk().epoch_key().access(), b.ipk().epoch_key().access());
-        assert_eq!(a.ipk().op_key().access(), b.ipk().op_key().access());
+        assert_eq!(a.ipks().dest_id_keyset().epoch_key().access(), b.ipks().dest_id_keyset().epoch_key().access());
+        assert_eq!(a.ipks().dest_id_keyset().op_key().access(), b.ipks().dest_id_keyset().op_key().access());
         assert_eq!(a.label(), b.label());
         assert_eq!(a.acl(), b.acl());
         assert_eq!(

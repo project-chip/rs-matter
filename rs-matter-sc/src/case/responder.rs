@@ -186,14 +186,25 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
 
             return Ok(false);
         }
-
+/* 
         let local_fabric_idx = exchange.with_state(self.matter, |state| {
             Ok(state
                 .fabrics
                 .get_by_dest_id(self.crypto, req.initiator_random.0, req.dest_id.0)
                 .map(|fabric| fabric.fab_idx()))
         })?;
+*/        
+        let local_fabric_idx = exchange.with_state(self.matter, |state| {
+            Ok(state
+                .fabrics
+                .get_keyset_by_dest_id(self.crypto, req.initiator_random.0, req.dest_id.0)
+                .map(|fabric| (fabric.0.fab_idx(),fabric.1)))
+        })?;
 
+        
+
+
+        
         if local_fabric_idx.is_none() {
             warn!("No fabric and node ID match the CASE Sigma1 destination ID");
             complete_with_status(exchange, SCStatusCodes::NoSharedTrustRoots, &[]).await?;
@@ -213,11 +224,14 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
         let mut tt_hash = MaybeUninit::<Hash>::uninit(); // TODO MEDIUM BUFFER
         let tt_hash = tt_hash.init_with(Hash::init());
 
+        
+
         self.casep.start(
             self.crypto,
             req.initiator_sessid,
             local_sessid,
-            unwrap!(local_fabric_idx).get(),
+            unwrap!(local_fabric_idx).0.get(),
+            unwrap!(local_fabric_idx).1, 
             req.peer_pub_key.0.try_into()?,
             exchange.rx()?.payload(),
             our_random,
@@ -366,7 +380,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                 let len =
                     match self
                         .casep
-                        .sigma3_decrypt(self.crypto, fabric.ipk().op_key(), decrypted)
+                        .sigma3_decrypt(self.crypto, fabric.ipks(), decrypted)
                     {
                         Ok(len) => len,
                         Err(e) => {
@@ -427,7 +441,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                     let session_keys = session_keys.init_with(CaseSessionKeys::init());
                     self.casep.compute_session_keys(
                         self.crypto,
-                        fabric.ipk().op_key(),
+                        fabric.ipks(),
                         session_keys,
                     )?;
 

@@ -16,6 +16,8 @@
  */
 
 use rand_core::Rng;
+use rs_matter_crypto::{CryptoError, CryptoErrorCode};
+use rs_matter_crypto::group_keys::IpkKeySets;
 
 use crate::cert::CertRef;
 use crate::crypto::{
@@ -81,6 +83,9 @@ pub struct CaseP<'a, C: Crypto + 'a> {
     our_pub_key: CanonPkcPublicKey,
     /// The peer's ephemeral public key
     peer_pub_key: CanonPkcPublicKey,
+    /// IPK Keyset index
+    ipk_keysetidx: usize,
+
     /// The `ResumptionID` in effect for this session — minted by the
     /// responder in [`Self::start`] and left zeroed on the initiator
     /// side. Retained here (rather than passed through as a local
@@ -103,6 +108,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
             shared_secret: PKC_SHARED_SECRET_ZEROED,
             our_pub_key: PKC_PUBLIC_KEY_ZEROED,
             peer_pub_key: PKC_PUBLIC_KEY_ZEROED,
+            ipk_keysetidx: 0,
             resumption_id: CASE_RESUMPTION_ID_ZEROED,
             tt: Optional::none(),
         }
@@ -117,6 +123,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
             shared_secret <- CanonPkcSharedSecret::init(),
             our_pub_key <- CanonPkcPublicKey::init(),
             peer_pub_key <- CanonPkcPublicKey::init(),
+            ipk_keysetidx <- 0,
             resumption_id <- CaseResumptionId::init(),
             tt <- Optional::init_none(),
         })
@@ -129,6 +136,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         peer_sessid: u16,
         local_sessid: u16,
         local_fabric_idx: u8,
+        ipk_keysetidx: usize,
         peer_pub_key: CanonPkcPublicKeyRef<'_>,
         request: &[u8],
         our_random_out: &mut CaseRandom,
@@ -138,6 +146,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         self.peer_sessid = peer_sessid;
         self.local_sessid = local_sessid;
         self.local_fabric_idx = local_fabric_idx;
+        self.ipk_keysetidx = ipk_keysetidx;
 
         self.peer_pub_key.load(peer_pub_key);
 
@@ -195,6 +204,8 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let secret_key = crypto.generate_secret_key()?;
         secret_key.pub_key()?.write_canon(&mut self.our_pub_key)?;
 
+        self.ipk_keysetidx = fabric.ipks().dest_id_keysetidx();
+
         // Generate initiator random
         let mut rand = crypto.rand()?;
         rand.fill_bytes(initiator_random_out.access_mut());
@@ -244,7 +255,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let mut sigma2_key = AEAD_KEY_ZEROED;
         self.compute_sigma2_key(
             crypto,
-            fabric.ipk().op_key(),
+            fabric.ipks()[self.ipk_keysetidx].op_key(),
             peer_random,
             peer_eph_pub_key,
             tt_hash.reference(),
@@ -332,7 +343,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let mut sigma2_key = AEAD_KEY_ZEROED;
         self.compute_sigma2_key(
             crypto,
-            fabric.ipk().op_key(),
+            unwrap!(fabric.ipks().get(self.ipk_keysetidx)).op_key(),
             our_random,
             self.our_pub_key.reference(),
             our_hash,
@@ -553,7 +564,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     pub fn compute_session_keys(
         &mut self,
         crypto: &C,
-        ipk: CanonAeadKeyRef<'_>,
+        ipk: &IpkKeySets,
         keys: &mut CaseSessionKeys,
     ) -> Result<(), Error> {
         const SEKEYS_INFO: [u8; 11] = [
@@ -565,8 +576,10 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
 
         let mut salt = CryptoSensitive::<{ AEAD_CANON_KEY_LEN + HASH_LEN }>::new();
 
+
+
         let salt_access: &mut [u8] = salt.access_mut();
-        salt_access[..AEAD_CANON_KEY_LEN].copy_from_slice(ipk.access());
+        salt_access[..AEAD_CANON_KEY_LEN].copy_from_slice(ipk[self.ipk_keysetidx].op_key().access());
         salt_access[AEAD_CANON_KEY_LEN..].copy_from_slice(tt_hash.access());
 
         //        println!("Session Key: salt: {:x?}, len: {}", salt, salt.len());
@@ -653,7 +666,11 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         out: &mut [u8],
     ) -> Result<usize, Error> {
         let mut sigma3_key = AEAD_KEY_ZEROED;
-        self.compute_sigma3_key(crypto, fabric.ipk().op_key(), &mut sigma3_key)?;
+        self.compute_sigma3_key(
+            crypto,
+            fabric.ipks()[self.ipk_keysetidx].op_key(),
+            &mut sigma3_key,
+        )?;
 
         let mut tw = WriteBuf::new(out);
 
@@ -684,7 +701,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     /// Get the Sigma3 decrypted data
     ///
     /// # Arguments
-    /// - `ipk` - The IPK
+    /// - `ipk` - The IPK Keyset array struct
     /// - `encrypted` - The encrypted data to decrypt
     ///
     /// # Returns
@@ -693,11 +710,13 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     pub fn sigma3_decrypt(
         &mut self,
         crypto: &C,
-        ipk: CanonAeadKeyRef<'_>,
+        ipk: &IpkKeySets,
         encrypted: &mut [u8],
     ) -> Result<usize, Error> {
+
+        let keyset = ipk.get(self.ipk_keysetidx).ok_or(ErrorCode::InvalidData)?;  
         let mut sigma3_key = AEAD_KEY_ZEROED;
-        self.compute_sigma3_key(crypto, ipk, &mut sigma3_key)?;
+        self.compute_sigma3_key(crypto, keyset.op_key(), &mut sigma3_key)?;
         // println!("Sigma3 Key: {:x?}", sigma3_key);
 
         let encrypted_len = encrypted.len();
@@ -706,6 +725,39 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
 
         cypher.decrypt_in_place(sigma3_key.reference(), SIGMA3_NONCE, &[], encrypted)?;
         Ok(encrypted_len - crypto::AEAD_TAG_LEN)
+
+        /*
+        for keyset in ipk.iter()
+            {
+                let mut sigma3_key = AEAD_KEY_ZEROED;
+                self.compute_sigma3_key(crypto, keyset.op_key(), &mut sigma3_key)?;
+                // println!("Sigma3 Key: {:x?}", sigma3_key);
+
+                let encrypted_len = encrypted.len();
+
+                let mut cypher = crypto.aead()?;
+
+                match cypher.decrypt_in_place(sigma3_key.reference(), SIGMA3_NONCE, &[], encrypted)
+                {
+                    Ok(_) =>
+                    {
+                        return Ok(encrypted_len - crypto::AEAD_TAG_LEN)
+                    },
+                    Err(e) if matches!(e.code(), CryptoErrorCode::InvalidInput)=> {
+                        continue;
+                    }
+
+                    Err(e) =>
+                    {
+                     return Err(e.into())   
+                    },
+                    
+                }
+                
+            }
+
+        Err( CryptoErrorCode::InvalidInput.into())
+        */
     }
 
     /// Get the Sigma3 key

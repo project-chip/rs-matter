@@ -15,6 +15,10 @@
  *    limitations under the License.
  */
 
+use core::ops::Index;
+
+use rs_matter_utils::error::{Error, ErrorCode};
+
 use crate::error::CryptoError;
 use crate::tlv::{FromTLV, ToTLV};
 use crate::utils::init::{init, Init};
@@ -42,9 +46,88 @@ pub struct GroupKeySet {
 
 #[derive(Debug, Default, FromTLV, ToTLV)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct IpkKeySets
+{
+    permanent: KeySet,
+    additional: Vec<KeySet, {GROUP_MAX_EPOCH_KEYS - 1}>
+}
+impl IpkKeySets
+{
+    pub const fn new() -> Self {
+
+        Self {
+            permanent: KeySet::new(), 
+            additional: Vec::new(),
+        }
+    }
+
+    pub fn init() -> impl Init<Self> {
+        init!(Self {
+            permanent <- KeySet::init(), 
+            additional <- Vec::init(),
+        })
+
+    }
+
+    pub fn len(&self) -> usize {
+        1 +self.additional.len()
+
+    }
+
+    pub fn get(&self, index: usize) -> Option<&KeySet>
+    {
+        match index {
+            0 => Some(&self.permanent),
+            i => self.additional.get(i - 1),
+        }
+
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &KeySet>
+    {
+          Iterator::chain(core::iter::once(&self.permanent),self.additional.iter())
+    }
+
+    /// Index of the key set used to generate a CASE Destination Identifier.
+    ///
+    /// Spec 4.14.2.6: the operational group key with the second newest
+    /// EpochStartTime if one exists, otherwise the single key available.
+    /// KeySetWrite only accepts contiguous epoch keys with sequential start
+    /// times, so slot order is age order and the second newest is `len - 2`
+    /// (1 key → 0, 2 keys → 0, 3 keys → 1).
+    pub fn dest_id_keysetidx(&self) -> usize {
+        self.len().saturating_sub(2)
+    }
+
+    pub fn dest_id_keyset(&self) -> &KeySet {
+        &self[self.dest_id_keysetidx()]
+    }
+
+    pub fn update_single<C: Crypto>(
+        &mut self,
+        crypto: C,
+        epoch_key: CanonAeadKeyRef<'_>,
+        compressed_fabric_id: &u64,
+    ) -> Result<(), Error> {
+        self.additional.clear();
+        Ok(self.permanent.update(crypto, epoch_key, compressed_fabric_id)?)
+    }
+}
+
+impl Index<usize> for IpkKeySets {
+    type Output = KeySet;
+
+    fn index(&self, index: usize) -> &KeySet {
+        self.get(index).expect("index out of bounds")
+    }
+}
+
+#[derive(Debug, Default, FromTLV, ToTLV)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct KeySet {
     pub epoch_key: CanonAeadKey,
     pub op_key: CanonAeadKey,
+    pub epoch_start_time: u64,
 }
 
 impl KeySet {
@@ -52,6 +135,7 @@ impl KeySet {
         Self {
             epoch_key: crate::AEAD_KEY_ZEROED,
             op_key: crate::AEAD_KEY_ZEROED,
+            epoch_start_time: 0,
         }
     }
 
@@ -59,6 +143,7 @@ impl KeySet {
         init!(Self {
             epoch_key <- CanonAeadKey::init(),
             op_key <- CanonAeadKey::init(),
+            epoch_start_time <- 0,
         })
     }
 
