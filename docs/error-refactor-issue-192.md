@@ -2059,7 +2059,7 @@ is measured before commit 1 and after commits 7, 10 and 12.
     largest part is the bridge from `FailSafeError` to the legacy `Error`
     (94 bytes), which goes with the bridges.
 
-11. Add `HandoverError`, returned by `CommissioningHandover::validate`.
+11. Done. Add `HandoverError`, returned by `CommissioningHandover::validate`.
 12. Add `From<FabricError> for DmError` and `From<FailSafeError> for DmError`,
     with the test of their statuses.
 13. Replace this section with the record of the step, and update the changelog.
