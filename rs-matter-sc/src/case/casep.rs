@@ -16,8 +16,7 @@
  */
 
 use rand_core::Rng;
-use rs_matter_crypto::{CryptoError, CryptoErrorCode};
-use rs_matter_crypto::group_keys::IpkKeySets;
+use rs_matter_crypto::group_keys::{IpkKeySets, KeySet};
 
 use crate::cert::CertRef;
 use crate::crypto::{
@@ -255,7 +254,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let mut sigma2_key = AEAD_KEY_ZEROED;
         self.compute_sigma2_key(
             crypto,
-            fabric.ipks()[self.ipk_keysetidx].op_key(),
+            self.ipk(fabric.ipks())?.op_key(),
             peer_random,
             peer_eph_pub_key,
             tt_hash.reference(),
@@ -343,7 +342,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let mut sigma2_key = AEAD_KEY_ZEROED;
         self.compute_sigma2_key(
             crypto,
-            unwrap!(fabric.ipks().get(self.ipk_keysetidx)).op_key(),
+            self.ipk(fabric.ipks())?.op_key(),
             our_random,
             self.our_pub_key.reference(),
             our_hash,
@@ -415,6 +414,17 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         fabric_secret.sign(tw.as_slice(), signature)?;
 
         Ok(())
+    }
+
+    /// The IPK key set this handshake uses: the one the initiator picked for
+    /// the Sigma1 destination ID (`Self::start_initiator`), or the one the
+    /// responder matched it against (`Self::start`).
+    ///
+    /// Fails rather than panics if the fabric's IPK key sets have shrunk
+    /// since (e.g. a KeySetWrite in the middle of the handshake).
+    fn ipk<'k>(&self, ipks: IpkKeySets<'k>) -> Result<&'k KeySet, Error> {
+        ipks.get(self.ipk_keysetidx)
+            .ok_or(ErrorCode::InvalidData.into())
     }
 
     /// Get the Sigma2 key
@@ -555,8 +565,8 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     /// Get the session keys
     ///
     /// # Arguments
-    /// - `ipk` - The IPK
-    /// - `key` - The output buffer to write the session keys to
+    /// - `ipks` - The fabric's IPK key sets; the one matched in Sigma1 is used
+    /// - `keys` - The output buffer to write the session keys to
     ///
     /// # Returns
     /// - `Ok(())` - If the session keys were successfully derived
@@ -564,7 +574,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     pub fn compute_session_keys(
         &mut self,
         crypto: &C,
-        ipk: &IpkKeySets,
+        ipks: IpkKeySets<'_>,
         keys: &mut CaseSessionKeys,
     ) -> Result<(), Error> {
         const SEKEYS_INFO: [u8; 11] = [
@@ -576,10 +586,8 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
 
         let mut salt = CryptoSensitive::<{ AEAD_CANON_KEY_LEN + HASH_LEN }>::new();
 
-
-
         let salt_access: &mut [u8] = salt.access_mut();
-        salt_access[..AEAD_CANON_KEY_LEN].copy_from_slice(ipk[self.ipk_keysetidx].op_key().access());
+        salt_access[..AEAD_CANON_KEY_LEN].copy_from_slice(self.ipk(ipks)?.op_key().access());
         salt_access[AEAD_CANON_KEY_LEN..].copy_from_slice(tt_hash.access());
 
         //        println!("Session Key: salt: {:x?}, len: {}", salt, salt.len());
@@ -666,11 +674,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         out: &mut [u8],
     ) -> Result<usize, Error> {
         let mut sigma3_key = AEAD_KEY_ZEROED;
-        self.compute_sigma3_key(
-            crypto,
-            fabric.ipks()[self.ipk_keysetidx].op_key(),
-            &mut sigma3_key,
-        )?;
+        self.compute_sigma3_key(crypto, self.ipk(fabric.ipks())?.op_key(), &mut sigma3_key)?;
 
         let mut tw = WriteBuf::new(out);
 
@@ -701,7 +705,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     /// Get the Sigma3 decrypted data
     ///
     /// # Arguments
-    /// - `ipk` - The IPK Keyset array struct
+    /// - `ipks` - The fabric's IPK key sets; the one matched in Sigma1 is used
     /// - `encrypted` - The encrypted data to decrypt
     ///
     /// # Returns
@@ -710,13 +714,11 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     pub fn sigma3_decrypt(
         &mut self,
         crypto: &C,
-        ipk: &IpkKeySets,
+        ipks: IpkKeySets<'_>,
         encrypted: &mut [u8],
     ) -> Result<usize, Error> {
-
-        let keyset = ipk.get(self.ipk_keysetidx).ok_or(ErrorCode::InvalidData)?;  
         let mut sigma3_key = AEAD_KEY_ZEROED;
-        self.compute_sigma3_key(crypto, keyset.op_key(), &mut sigma3_key)?;
+        self.compute_sigma3_key(crypto, self.ipk(ipks)?.op_key(), &mut sigma3_key)?;
         // println!("Sigma3 Key: {:x?}", sigma3_key);
 
         let encrypted_len = encrypted.len();
@@ -725,39 +727,6 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
 
         cypher.decrypt_in_place(sigma3_key.reference(), SIGMA3_NONCE, &[], encrypted)?;
         Ok(encrypted_len - crypto::AEAD_TAG_LEN)
-
-        /*
-        for keyset in ipk.iter()
-            {
-                let mut sigma3_key = AEAD_KEY_ZEROED;
-                self.compute_sigma3_key(crypto, keyset.op_key(), &mut sigma3_key)?;
-                // println!("Sigma3 Key: {:x?}", sigma3_key);
-
-                let encrypted_len = encrypted.len();
-
-                let mut cypher = crypto.aead()?;
-
-                match cypher.decrypt_in_place(sigma3_key.reference(), SIGMA3_NONCE, &[], encrypted)
-                {
-                    Ok(_) =>
-                    {
-                        return Ok(encrypted_len - crypto::AEAD_TAG_LEN)
-                    },
-                    Err(e) if matches!(e.code(), CryptoErrorCode::InvalidInput)=> {
-                        continue;
-                    }
-
-                    Err(e) =>
-                    {
-                     return Err(e.into())   
-                    },
-                    
-                }
-                
-            }
-
-        Err( CryptoErrorCode::InvalidInput.into())
-        */
     }
 
     /// Get the Sigma3 key
