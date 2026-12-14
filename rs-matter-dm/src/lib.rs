@@ -40,7 +40,7 @@ use rs_matter_dm_core::{except, handler_chain_type, with};
 use rs_matter_node::groupcast;
 use rs_matter_node::transport;
 use rs_matter_node::{acl, im, BootReason, Matter, MatterState};
-use rs_matter_node_core::{basic_info, fabric, icd, rtc};
+use rs_matter_node_core::{basic_info, fabric, failsafe, icd, rtc};
 use rs_matter_sc as sc;
 use rs_matter_tlv as tlv;
 use rs_matter_utils as utils;

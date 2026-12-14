@@ -29,6 +29,7 @@ use crate::dm::{
 };
 use crate::error::{Error, ErrorCode};
 use crate::fabric::FabricPersist;
+use crate::failsafe::{FailSafe, FailSafeError, FailSafeErrorCode};
 use crate::persist::Persist;
 use crate::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use crate::tlv::{Nullable, Octets, OctetsBuilder, TLVBuilderParent};
@@ -235,6 +236,25 @@ impl<'a> GenCommHandler<'a> {
         }
     }
 
+    /// Check that the fail-safe is armed for the fabric of this session.
+    ///
+    /// A fail-safe armed by another fabric fails with `InvalidAuthentication`,
+    /// the status that the General Commissioning cluster gives for it.
+    // Not inlined, so that `with_armed_failsafe_ex`, which is generic and is
+    // copied for each command that calls it, does not copy this too.
+    #[inline(never)]
+    fn check_armed(failsafe: &FailSafe, session_mode: &SessionMode) -> Result<(), Error> {
+        failsafe.check_armed(session_mode).map_err(|err| -> Error {
+            match err.code() {
+                FailSafeErrorCode::ArmedForOtherFabric => {
+                    FailSafeError::from(err.convert(FailSafeErrorCode::InvalidAuthentication))
+                        .into()
+                }
+                _ => err.into(),
+            }
+        })
+    }
+
     /// Execute the provided closure after checking that the failsafe is armed for the
     /// fabric of this session.
     ///
@@ -253,15 +273,7 @@ impl<'a> GenCommHandler<'a> {
         ctx.transaction_id().with_state_ex(matter, |state| {
             let sess = ctx.transaction_id().session(state.sessions);
 
-            state
-                .failsafe
-                .check_armed(sess.get_session_mode())
-                .map_err(|err| match err.code() {
-                    ErrorCode::NocInvalidFabricIndex => {
-                        Error::new(ErrorCode::GennCommInvalidAuthentication)
-                    }
-                    _ => err,
-                })?;
+            Self::check_armed(state.failsafe, sess.get_session_mode())?;
 
             f(state, &mut notify_mdns)
         })
@@ -452,12 +464,12 @@ impl ClusterHandler for GenCommHandler<'_> {
                     .failsafe
                     .set_max_cumulative_secs(self.commissioning_policy.failsafe_max_cml_secs());
 
-                state.failsafe.arm(
+                Ok(state.failsafe.arm(
                     expiry_length_seconds,
                     request.breadcrumb()?,
                     sess.get_session_mode(),
                     state.pase.comm_window().is_some(),
-                )
+                )?)
             }))?
         };
 
@@ -584,12 +596,14 @@ impl ClusterHandler for GenCommHandler<'_> {
                 // and to disarming: a fabric that cannot be persisted stays under the
                 // fail-safe, whose expiry reverts it.
                 // The next fabric index goes first, as the expiry keeps a fabric found in storage
-                state
-                    .failsafe
-                    .disarm_with(sess.get_session_mode(), state.fabrics, |fabric| {
+                state.failsafe.disarm_with(
+                    sess.get_session_mode(),
+                    state.fabrics,
+                    |fabric| -> Result<(), Error> {
                         persist.store_next_fab_idx(next_fab_idx)?;
                         Ok(persist.store(fabric)?)
-                    })?;
+                    },
+                )?;
 
                 state.pase.close_comm_window(notify_mdns, notify_change)?;
                 state.sessions.remove_pase(pase_sess_id);

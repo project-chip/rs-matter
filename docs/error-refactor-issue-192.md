@@ -1999,8 +1999,7 @@ is measured before commit 1 and after commits 7, 10 and 12.
    `load_persist`, though it can no longer fail. Their callers that mix them
    with the legacy `Error` changed: two `.and()` chains in `rs-matter-node`
    convert with `map_err` where they switch type, and five tail expressions in
-   `rs-matter-dm` became `Ok(x?)`. The one in the `disarm_with` closure of
-   `gen_comm.rs` can go in commit 10.
+   `rs-matter-dm` became `Ok(x?)`.
 6. Done. Add `FabricError`: the codes, the bridge, the `error_from!` conversions, and
    tests of the bridge and of the conversions.
 7. `fabric.rs` and `acl.rs` return `FabricError`, and their closures take the
@@ -2030,8 +2029,36 @@ is measured before commit 1 and after commits 7, 10 and 12.
    `FAILURE`.
 9. Done. Add `FailSafeError`: the codes, the bridge, the conversions, and tests,
    including the size of the code.
-10. `failsafe.rs` returns `FailSafeError`, and `disarm_with` takes the caller's
-    error.
+10. Done. `failsafe.rs` returns `FailSafeError`, and `disarm_with` takes the
+    caller's error.
+
+    `validate_certs` raises `InvalidNoc` for a self-signed ICAC, rather than
+    `InvalidData`; its callers turn any of its errors into `InvalidNoc`
+    anyway. In the tests, a missing fabric is now `Fabric(NotFound)`, a full
+    fabric table `Fabric(FabricTableFull)`, and an IPK of the wrong length
+    `Crypto`.
+
+    The dependents had 5 errors, all in `rs-matter-dm`:
+    - `GenCommHandler::with_armed_failsafe_ex` turns `ArmedForOtherFabric`
+      from `check_armed` into `InvalidAuthentication`, and keeps the original
+      error as the source. It used to create a new error. The remap is in a
+      new function, `GenCommHandler::check_armed`, marked `#[inline(never)]`:
+      `with_armed_failsafe_ex` is generic, so it is copied for each of the
+      11 commands that call it, and with the remap in each copy the flash
+      grew by 300 bytes more.
+    - The tail calls of `arm` (`gen_comm.rs`) and `add_trusted_root_cert`
+      (`noc.rs`) became `Ok(x?)`.
+    - The `disarm_with` closure in `gen_comm.rs` names its error type, the
+      legacy `Error`. Commit 5 expected its `Ok(x?)` to go here, but it stays:
+      the closure persists the fabric, and `PersistError` does not implement
+      `From<FailSafeError>`, so the closure cannot return it.
+
+    `bloat-check` after commits 1 to 10, against 513b6318: thumbv7em `.text`
+    +296 bytes (285,404 to 285,700), `.rodata` +56; x86_64 `.text` +512,
+    `.rodata` +392. Commits 8 to 10 add 80 bytes of thumbv7em `.text`. The
+    largest part is the bridge from `FailSafeError` to the legacy `Error`
+    (94 bytes), which goes with the bridges.
+
 11. Add `HandoverError`, returned by `CommissioningHandover::validate`.
 12. Add `From<FabricError> for DmError` and `From<FailSafeError> for DmError`,
     with the test of their statuses.
