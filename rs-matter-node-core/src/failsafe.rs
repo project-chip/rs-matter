@@ -23,9 +23,10 @@ use crate::crypto::{
     SecretKey, SigningSecretKey, PKC_SECRET_KEY_ZEROED,
 };
 use crate::dm::ROOT_ENDPOINT_ID;
-use crate::dm::{ClusterId, EndptId, HandlerContext, LifecycleOp};
+use crate::dm::{ClusterId, DmError, DmErrorCode, EndptId, HandlerContext, LifecycleOp};
 use crate::error::ErrorCode;
 use crate::fabric::{Fabric, FabricError, FabricErrorCode, Fabrics};
+use crate::im::ImStatusErrorCode;
 use crate::persist::KvBlobStoreAccess;
 use crate::session::SessionMode;
 use crate::tlv::TLVElement;
@@ -123,6 +124,38 @@ rs_matter_utils::error_from!(CertError => FailSafeError, |err| {
 rs_matter_utils::error_from!(CryptoError => FailSafeError, |err| {
     err.convert(FailSafeErrorCode::Crypto).into()
 });
+
+/// For the cluster handlers of `rs-matter-dm`: each code becomes the status
+/// that the peer gets for it.
+///
+/// The commissioning commands answer some codes with a status code of their
+/// cluster, e.g. `InvalidNoc`. Those codes become `FAILURE` here: the handlers
+/// pick the cluster's status code before they convert.
+impl From<FailSafeErrorCode> for DmErrorCode {
+    fn from(value: FailSafeErrorCode) -> Self {
+        let status = match value {
+            FailSafeErrorCode::FailSafeRequired => ImStatusErrorCode::FailSafeRequired,
+            FailSafeErrorCode::Busy => ImStatusErrorCode::Busy,
+            FailSafeErrorCode::OutOfSequence => ImStatusErrorCode::ConstraintError,
+            FailSafeErrorCode::InvalidRootCert => ImStatusErrorCode::InvalidCommand,
+            FailSafeErrorCode::Fabric(code) => return code.into(),
+            FailSafeErrorCode::InvalidAuthentication
+            | FailSafeErrorCode::ArmedForOtherFabric
+            | FailSafeErrorCode::MissingCsr
+            | FailSafeErrorCode::InvalidNoc
+            | FailSafeErrorCode::InvalidPublicKey
+            | FailSafeErrorCode::FabricConflict
+            | FailSafeErrorCode::InvalidAdminSubject
+            | FailSafeErrorCode::InvalidCert
+            | FailSafeErrorCode::Crypto => ImStatusErrorCode::Failure,
+        };
+
+        DmErrorCode::Status(status)
+    }
+}
+
+// With `alloc` and `backtrace`, the `FailSafeError` is kept as the source.
+rs_matter_utils::error_from!(FailSafeError => DmError);
 
 bitflags! {
     #[repr(transparent)]
@@ -2448,6 +2481,11 @@ mod tests {
         use crate::crypto::{CryptoError, CryptoErrorCode};
         use crate::fabric::{FabricError, FabricErrorCode};
 
+        use crate::dm::{DmError, DmErrorCode};
+        use crate::error::ErrorCode;
+        use crate::fabric::FABRIC_ERROR_CODES;
+        use crate::im::ImStatusErrorCode;
+
         use super::super::{FailSafeError, FailSafeErrorCode};
 
         #[test]
@@ -2455,6 +2493,36 @@ mod tests {
             // `Fabric` is the only variant with data, so the compiler can give
             // the fabric codes values that the other codes do not use
             assert_eq!(core::mem::size_of::<FailSafeErrorCode>(), 1);
+        }
+
+        #[test]
+        fn dm_error_has_the_status_of_the_legacy_code() {
+            let codes = [
+                FailSafeErrorCode::FailSafeRequired,
+                FailSafeErrorCode::Busy,
+                FailSafeErrorCode::InvalidAuthentication,
+                FailSafeErrorCode::ArmedForOtherFabric,
+                FailSafeErrorCode::OutOfSequence,
+                FailSafeErrorCode::MissingCsr,
+                FailSafeErrorCode::InvalidRootCert,
+                FailSafeErrorCode::InvalidNoc,
+                FailSafeErrorCode::InvalidPublicKey,
+                FailSafeErrorCode::FabricConflict,
+                FailSafeErrorCode::InvalidAdminSubject,
+                FailSafeErrorCode::InvalidCert,
+                FailSafeErrorCode::Crypto,
+            ]
+            .into_iter()
+            .chain(FABRIC_ERROR_CODES.map(FailSafeErrorCode::Fabric));
+
+            for code in codes {
+                let status = ImStatusErrorCode::from(ErrorCode::from(code));
+
+                assert_eq!(
+                    DmError::from(FailSafeError::from(code)).code(),
+                    DmErrorCode::Status(status)
+                );
+            }
         }
 
         #[test]

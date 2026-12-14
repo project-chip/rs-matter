@@ -26,9 +26,10 @@ use crate::crypto::{
     CanonAeadKeyRef, CanonPkcPublicKeyRef, CanonPkcSecretKey, CanonPkcSecretKeyRef, Crypto,
     CryptoError, CryptoSensitive, Digest, Hash, Kdf, PKC_CANON_PUBLIC_KEY_LEN,
 };
-use crate::dm::Privilege;
+use crate::dm::{DmError, DmErrorCode, Privilege};
 use crate::error::ErrorCode;
 use crate::group_keys::KeySet;
+use crate::im::ImStatusErrorCode;
 use crate::persist::{
     load_logged, KvBlobStore, KvBlobStoreAccess, Persist, PersistError, PersistErrorCode,
     FABRIC_KEYS_START, NEXT_FABRIC_INDEX_KEY,
@@ -116,6 +117,45 @@ rs_matter_utils::error_from!(CryptoError => FabricError, |err| {
 rs_matter_utils::error_from!(TlvError => FabricError, |err| {
     err.convert(FabricErrorCode::Malformed).into()
 });
+
+/// For the cluster handlers of `rs-matter-dm`: each code becomes the status
+/// that the peer gets for it.
+impl From<FabricErrorCode> for DmErrorCode {
+    fn from(value: FabricErrorCode) -> Self {
+        let status = match value {
+            FabricErrorCode::NotFound => ImStatusErrorCode::NotFound,
+            FabricErrorCode::TableFull => ImStatusErrorCode::ResourceExhausted,
+            FabricErrorCode::InvalidValue => ImStatusErrorCode::ConstraintError,
+            FabricErrorCode::NoFabric => ImStatusErrorCode::UnsupportedAccess,
+            FabricErrorCode::FabricTableFull
+            | FabricErrorCode::LabelConflict
+            | FabricErrorCode::BufferTooSmall
+            | FabricErrorCode::InvalidCert
+            | FabricErrorCode::Crypto
+            | FabricErrorCode::Malformed => ImStatusErrorCode::Failure,
+        };
+
+        DmErrorCode::Status(status)
+    }
+}
+
+// With `alloc` and `backtrace`, the `FabricError` is kept as the source.
+rs_matter_utils::error_from!(FabricError => DmError);
+
+/// All the codes, for the tests of the conversions.
+#[cfg(test)]
+pub(crate) const FABRIC_ERROR_CODES: [FabricErrorCode; 10] = [
+    FabricErrorCode::NotFound,
+    FabricErrorCode::TableFull,
+    FabricErrorCode::FabricTableFull,
+    FabricErrorCode::InvalidValue,
+    FabricErrorCode::LabelConflict,
+    FabricErrorCode::BufferTooSmall,
+    FabricErrorCode::NoFabric,
+    FabricErrorCode::InvalidCert,
+    FabricErrorCode::Crypto,
+    FabricErrorCode::Malformed,
+];
 
 /// The group fabric state: the group key sets, the group→keyset mapping, and the
 /// group table.
@@ -3615,7 +3655,10 @@ pub(crate) mod tests {
         use crate::error::{Error, ErrorCode};
         use crate::tlv::{TlvError, TlvErrorCode};
 
-        use super::super::{FabricError, FabricErrorCode};
+        use crate::dm::{DmError, DmErrorCode};
+        use crate::im::ImStatusErrorCode;
+
+        use super::super::{FabricError, FabricErrorCode, FABRIC_ERROR_CODES};
 
         #[test]
         fn bridge_gives_the_legacy_code() {
@@ -3635,6 +3678,18 @@ pub(crate) mod tests {
                 (FabricErrorCode::Malformed, ErrorCode::InvalidData),
             ] {
                 assert_eq!(Error::from(FabricError::from(code)).code(), legacy);
+            }
+        }
+
+        #[test]
+        fn dm_error_has_the_status_of_the_legacy_code() {
+            for code in FABRIC_ERROR_CODES {
+                let status = ImStatusErrorCode::from(ErrorCode::from(code));
+
+                assert_eq!(
+                    DmError::from(FabricError::from(code)).code(),
+                    DmErrorCode::Status(status)
+                );
             }
         }
 
