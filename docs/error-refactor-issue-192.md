@@ -2026,7 +2026,7 @@ is measured before commit 1 and after commits 7, 10 and 12.
    `bloat-check` after commits 1 to 7, against 513b6318: thumbv7em `.text`
    +216 bytes (285,404 to 285,620), `.rodata` +52; x86_64 `.text` +224,
    `.rodata` +328.
-8. `key_map_add` raises `TableFull`, and `grp_key_mgmt.rs` turns it into
+8. Done. `key_map_add` raises `TableFull`, and `grp_key_mgmt.rs` turns it into
    `FAILURE`.
 9. Add `FailSafeError`: the codes, the bridge, the conversions, and tests,
    including the size of the code.

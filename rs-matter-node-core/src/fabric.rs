@@ -129,15 +129,14 @@ mod groups {
 
     use cfg_if::cfg_if;
 
-    use crate::error::{Error, ErrorCode};
     use crate::group_keys::GroupKeySet;
-
-    use super::{FabricError, FabricErrorCode};
     use crate::tlv::{FromTLV, ToTLV};
     use crate::utils::init::{init, Init, InitDefault};
     #[cfg(feature = "groups")]
     use crate::utils::storage::String;
     use crate::utils::storage::Vec;
+
+    use super::{FabricError, FabricErrorCode};
 
     cfg_if! {
         if #[cfg(feature = "max-group-keys-per-fabric-5")] {
@@ -375,13 +374,11 @@ mod groups {
 
         /// Append a group key map entry.
         ///
-        /// A full map answers `Failure` rather than `ResourceExhausted`: that is
-        /// the status the CHIP SDK gives, and what its `TestGroupKeyManagementCluster`
-        /// expects, for the per-entry appends chip-tool turns a list write into.
-        pub fn key_map_add(&mut self, entry: GroupKeyMapping) -> Result<(), Error> {
-            self.key_map.push(entry).map_err(|_| ErrorCode::Failure)?;
-
-            Ok(())
+        /// Fails with `TableFull` when the map is full.
+        pub fn key_map_add(&mut self, entry: GroupKeyMapping) -> Result<(), FabricError> {
+            self.key_map
+                .push(entry)
+                .map_err(|_| FabricErrorCode::TableFull.into())
         }
 
         /// Return an iterator over the group key map entries of the fabric
@@ -3203,7 +3200,6 @@ pub(crate) mod tests {
     #[cfg(feature = "groups")]
     mod groups {
         use crate::crypto::{CanonAeadKey, CanonAeadKeyRef, AEAD_CANON_KEY_LEN};
-        use crate::error::ErrorCode;
         use crate::fabric::{FabricErrorCode, MulticastAddrPolicy};
         use crate::fabric::{
             GroupKeyMapping, Groups, GROUP_ENDPOINTS_PER_FABRIC, MAX_GROUPS_PER_FABRIC,
@@ -3371,7 +3367,7 @@ pub(crate) mod tests {
                     })
                     .unwrap_err()
                     .code(),
-                ErrorCode::Failure
+                FabricErrorCode::TableFull
             );
 
             // Replacing an existing group's mapping still works when full
