@@ -1805,7 +1805,7 @@ the 11 `?` in the two stores would need a `map_err`, for the same result.
   about 45 places. Remove it, or give it `PersistError`, when the crates that
   call it are converted.
 
-## `rs-matter-node-core` (step 8) - in progress
+## `rs-matter-node-core` (step 8)
 
 ### What the crate does
 
@@ -1824,23 +1824,24 @@ form layers, and a module only uses the ones below it:
 
 ### The errors
 
-The legacy `Error` made every module look coupled to every other, because they
-all returned it. Each module gets an error of its own instead, so that a
-signature says what can fail: `Fabrics::fabric` cannot fail with `InvalidNoc`.
-Errors are converted only where a module calls the one below it.
+Before this step, every module returned the legacy `Error`. That made every
+module look coupled to every other one. Now each module has an error of its
+own, so that a signature says what can fail. For example, `Fabrics::fabric`
+returns `FabricError`, so it cannot fail with `InvalidNoc`. An error is
+converted only where a module calls a module below it.
 
 | Error | Returned by |
 |---|---|
 | `FabricError` | `fabric.rs` and `acl.rs` |
 | `FailSafeError` | `failsafe.rs` |
 | `HandoverError` | `CommissioningHandover::validate` |
-| `PersistError` (of `dm-core`) | the functions that only load or store; see "Which error each function returns" |
-| `NetworksError` | the `Networks` trait and its helpers, in step 8b |
+| `PersistError` (of `dm-core`) | the functions that only load or store. See "Which error each function returns" |
+| `NetworksError` | the `Networks` trait and its helpers. They still use the legacy `Error`, until step 8b |
 
-Each code converts into the legacy code that is raised for the same failure
-today. So the bridge keeps every status sent to a peer, and every `match` in
-`rs-matter-dm` on a legacy code, as it is. The exceptions are in "Statuses that
-change".
+Each code converts into the legacy code that was raised for the same failure
+before this step. So the bridge keeps every status sent to a peer as it was.
+It also keeps working every `match` in `rs-matter-dm` on a legacy code. The
+exceptions are in "Statuses that change".
 
 #### `FabricErrorCode`
 
@@ -1850,7 +1851,7 @@ change".
 | `TableFull` | `ResourceExhausted` | the key sets, the key map, the groups, a group's endpoints, the ACL entries or their subjects are full |
 | `FabricTableFull` | `NocFabricTableFull` | `Fabrics::add_with_post_init` finds no free fabric index or slot |
 | `InvalidValue` | `ConstraintError` | a group name or fabric label is too long, or an ACL entry has the PASE auth mode |
-| `LabelConflict` | `NocLabelConflict` | `update_label`: another fabric has that label. Today this is `Invalid`, and `noc.rs` turns it into `NocLabelConflict` |
+| `LabelConflict` | `NocLabelConflict` | `update_label`: another fabric has that label |
 | `BufferTooSmall` | `BufferTooSmall` | a certificate or VID statement is larger than the fabric's storage for it |
 | `NoFabric` | `UnsupportedAccess` | `Accessor::fab_idx` with fabric index 0 |
 | `InvalidCert` | `InvalidData` | a `CertError`, e.g. reading the node ID of a NOC in `Fabric::update` |
@@ -1868,7 +1869,7 @@ change".
 | `OutOfSequence` | `ConstraintError` | `check_state`: a command out of order, e.g. `AddNOC` twice |
 | `MissingCsr` | `NocMissingCsr` | no `CSRRequest` in this fail-safe |
 | `InvalidRootCert` | `InvalidCommand` | `add_trusted_root_cert`: the root does not verify, its path length is above 1, or it is too large |
-| `InvalidNoc` | `NocInvalidNoc` | the chain does not verify. This includes a self-signed ICAC, which today is `InvalidData` before `map_err` turns it into `NocInvalidNoc` |
+| `InvalidNoc` | `NocInvalidNoc` | the chain does not verify, including a self-signed ICAC |
 | `InvalidPublicKey` | `NocInvalidPublicKey` | the key of the NOC is not the key of the CSR |
 | `FabricConflict` | `NocFabricConflict` | a fabric with the same ID and root exists, or `UpdateNOC` changes the fabric ID |
 | `InvalidAdminSubject` | `NocInvalidAdminSubject` | the `CaseAdminSubject` is neither a node ID nor a CAT |
@@ -1876,11 +1877,10 @@ change".
 | `Crypto` | `InvalidData` | a `CryptoError`, e.g. generating the key of the CSR, or an IPK of the wrong length |
 | `Fabric(FabricErrorCode)` | that of the `FabricErrorCode` | a `FabricError`, kept as it is |
 
-`Fabric` keeps the fabric code, rather than collapsing it, so that e.g. a
-fabric that is not found still reaches the peer as `NOT_FOUND`. It is the only
-variant with data, so the code should stay one byte, like `DmErrorCode`, and
-the conversion from `FabricError` should compile to nothing. A test checks the
-size; `bloat-check` shows whether the conversion is free.
+`Fabric` keeps the fabric code. It does not turn every fabric code into one
+code. So a fabric that is not found still reaches the peer as `NOT_FOUND`.
+`Fabric` is the only variant with data, so `FailSafeErrorCode` stays one byte.
+A test checks the size.
 
 #### `HandoverErrorCode`
 
@@ -1889,89 +1889,98 @@ size; `bloat-check` shows whether the conversion is free.
 | `Invalid` | `InvalidData` | the version is not supported, there is no ACL entry, or the country code is not two letters |
 | `Malformed` | `InvalidData` | a `TlvError`, e.g. reading the ACL |
 
-A handover is imported by the node itself (`rs-matter-node`), not by a request
-of a peer, so these codes never become a status.
+The node imports a handover itself (`rs-matter-node`). A peer does not send
+it in a request. So these codes never become a status.
 
 ### Where `rs-matter-dm` acts on the codes
 
-The commissioning commands answer some failures with a cluster-specific status
-code in their response, rather than with an IM status. The handlers pick these
-by matching on the legacy code:
+The commissioning commands answer some failures with a status code of their
+cluster, in the command's response, and not with an IM status. The handlers
+pick these status codes by matching on the legacy code:
 
 - [`noc.rs`](../rs-matter-dm/src/clusters/noc.rs) `NodeOperationalCertStatusMap`:
   the `Noc*` codes become `NodeOperationalCertStatusEnum` values.
 - [`gen_comm.rs`](../rs-matter-dm/src/clusters/gen_comm.rs) `CommissioningErrorMap`:
   `Busy`, `NocInvalidFabricIndex`, `GennCommInvalidAuthentication` and
   `FailSafeRequired` become `CommissioningErrorEnum` values.
-- `GenCommHandler::with_armed_failsafe_ex` turns `NocInvalidFabricIndex` from
-  `check_armed` into `GennCommInvalidAuthentication`.
-- `noc.rs` turns `Invalid` from `update_label` into `NocLabelConflict`.
+- `GenCommHandler::check_armed` turns `ArmedForOtherFabric` into
+  `InvalidAuthentication`. The fail-safe raises `ArmedForOtherFabric` for every
+  command that it checks. For a certificate command, e.g. `UpdateNOC`, the
+  right answer is the `NocInvalidFabricIndex` that the bridge gives. For a
+  command that only needs the fail-safe armed for its fabric, e.g.
+  `CommissioningComplete`, the right answer is `InvalidAuthentication`.
 
-The bridge gives each of them the legacy code it matches on today, so they keep
-working until the `dm` step (13), where they match on `FailSafeErrorCode`. Two
-remaps are no longer needed and go in this step:
+The bridge gives each of them the legacy code that it matches on, so they keep
+working. In the `dm` step (13) they match on `FailSafeErrorCode` instead.
 
-- `add_noc` turns `ResourceExhausted` from `Fabrics::add` into
-  `NocFabricTableFull`. `Fabrics` raises `FabricTableFull` itself.
-- `noc.rs` turns `Invalid` into `NocLabelConflict`. `Fabrics` raises
-  `LabelConflict` itself.
+Two remaps in `rs-matter-dm` were removed, because `Fabrics` now raises the
+right code itself:
+
+- `add_noc` turned `ResourceExhausted` from `Fabrics::add` into
+  `NocFabricTableFull`. `Fabrics` now raises `FabricTableFull`.
+- `noc.rs` turned `Invalid` from `update_label` into `NocLabelConflict`.
+  `Fabrics` now raises `LabelConflict`.
 
 ### Statuses that change
 
 **These are the only failures that reach a peer with a different status after
-this step.** Each comes from collapsing a `CertError` or `CryptoError` into one
-code:
+this step.** Each comes from turning every code of a `CertError` or a
+`CryptoError` into one code:
 
-| Where | Failure | Status today | Status after |
+| Where | Failure | Status before | Status after |
 |---|---|---|---|
 | `AddNOC`, `UpdateNOC` (`FailSafe::add_noc`, `update_noc`, `check_new_noc`, and `Fabric::update`) | a certificate that already verified has no node ID, fabric ID or public key (`CertErrorCode::NotFound`) | `NOT_FOUND` | `FAILURE` |
 | `CSRRequest`, `AddNOC`, `UpdateNOC` | the crypto or cert backend runs out of memory (`NoMemory`) | `RESOURCE_EXHAUSTED` | `FAILURE` |
 
 Both need a certificate that verifies but cannot be read, or a backend that
-runs out of memory, so they should not happen in practice. `FAILURE` is also
+runs out of memory. So they should not happen in practice. `FAILURE` is also
 what the CHIP SDK answers for an error that is not a status.
 
-Two more changes are not statuses, as they happen while the node imports a
-handover (`rs-matter-node`), not in a request:
+Two more changes are not statuses. They happen while the node imports a
+handover (`rs-matter-node`), not in a request of a peer:
 
-- `Fabrics::add_with_acl` on a full table now fails with `NocFabricTableFull`
-  rather than `ResourceExhausted`.
-- A `TlvError` in an ACL entry given to `add_with_acl` becomes `InvalidData`
-  rather than the legacy code of its TLV code.
+- `Fabrics::add_with_acl` on a full fabric table now fails with
+  `NocFabricTableFull`, not `ResourceExhausted`.
+- A `TlvError` in an ACL entry given to `add_with_acl` now becomes
+  `InvalidData`, not the legacy code of its TLV code.
 
-`key_map_add` keeps its status. It answers a full key map with `FAILURE`
-rather than `RESOURCE_EXHAUSTED`, because that is what the CHIP SDK gives and
-what its `TestGroupKeyManagementCluster` expects. That choice belongs to the
-cluster, so `key_map_add` raises `TableFull`, and the handler in
-`grp_key_mgmt.rs` turns it into `FAILURE`.
+`key_map_add` keeps its status. It answers a full key map with `FAILURE`, not
+`RESOURCE_EXHAUSTED`, because that is what the CHIP SDK answers, and what its
+`TestGroupKeyManagementCluster` expects. That choice belongs to the cluster.
+So `key_map_add` raises `TableFull`, and the handler in `grp_key_mgmt.rs`
+turns it into `FAILURE`.
 
 ### Conversions into `DmError`
 
-`From<FabricError> for DmError` and `From<FailSafeError> for DmError` are
-written in this step, in `node-core` (see "Errors of other crates" in the
-`dm-core` record). The handlers use them from the `dm` step (13).
+`From<FabricError> for DmError` and `From<FailSafeError> for DmError` are in
+`node-core` (see "Errors of other crates" in the `dm-core` record). Nothing
+uses them yet. The handlers of `rs-matter-dm` use them from the `dm` step (13).
 
-Each code gets the status of its legacy code, so nothing changes when the
-handlers move to `DmError`. A test checks this for every code: the status of
-`DmError::from(code)` equals `ImStatusErrorCode::from(ErrorCode::from(code))`.
-The commissioning codes get `FAILURE` there; the handlers turn them into a
-cluster status code before they convert.
+Each code becomes `DmErrorCode::Status` with the status of its legacy code. So
+nothing changes for a peer when the handlers move to `DmError`. The codes that the
+commissioning commands answer with a status code of their cluster become
+`FAILURE`. The handlers pick the cluster's status code before they convert.
 
 ### Which error each function returns
 
-- `PersistError`, directly: the functions that only load or store. These are
+- `PersistError`: the functions that only load or store. These are
   `FabricPersist::store`, `remove` and `store_next_fab_idx`;
   `Fabrics::reset_persist` and `load_persist`;
   `BasicInfoSettings::reset_persist`, `load`, `store_persist` and
   `load_persist`; and `Rtc::reset_persist`, `load_persist` and
   `set_utc_time_persist`. `BasicInfoSettings::load` only decodes a stored
   value, so it returns `PersistError` like the closures of step 7d.
-- The error of the caller, for the closures it gives. These are
-  `Fabric::acl_add_init` and `acl_update_init` (`Init<AclEntry, E>`),
-  `Fabrics::add_with_post_init`, `FailSafe::disarm_with` and
-  `CommissioningHandover::with_pending`. Each is generic over `E` with
-  `E: From<FabricError>` or `E: From<FailSafeError>`, as far as its body fails
-  itself.
+  `Fabrics::load_persist` keeps its `Result`, like the other `load_persist`
+  functions, though it can no longer fail.
+- The error of the caller, for the functions that take a closure:
+  - `Fabric::acl_add_init` and `acl_update_init` return an
+    `Init<AclEntry, E>`, with `E: From<FabricError>`.
+  - `FailSafe::disarm_with` returns `E`, with `E: From<FailSafeError>`.
+  - `CommissioningHandover::with_pending` returns `E`. Its body cannot fail,
+    so `E` needs no bound.
+- `FabricError`, for `Fabrics::add_with_post_init` and its closure. This
+  closure does not take the caller's error. If it did, every `|_| Ok(())`
+  given to it would need a type annotation: about 12 of them, in 7 test files.
 - The legacy `Error`, for now:
   - `Rtc::set_trusted_time_source` and `set_trusted_time_source_persist`.
     They call `EventEmitter::emit_event`, whose error is decided in the `im`
@@ -1980,89 +1989,34 @@ cluster status code before they convert.
     record).
   - Everything around `Networks`, until step 8b.
 
-### Plan
+### Other changes in `node-core`
 
-Each commit builds and passes the checks of "Working on a step". `bloat-check`
-is measured before commit 1 and after commits 7, 10 and 12.
+- `IMError` in `failsafe.rs` was removed. Nothing used it.
+- `Fabric::is_dest_id` returns `Result<bool, Error>`. Before, it returned
+  `NotFound` to mean "no match", and its only caller, `get_by_dest_id`, turned
+  every error into "no match".
+- `Fabric::update` pushes an ACL entry right after it clears the ACL. That push
+  cannot fail, so it is now an `unwrap!`.
+- `Fabrics::add_load` returns nothing. It never failed: a fabric that cannot be
+  loaded is skipped, its index is kept, and the error is logged. So
+  `FailSafe::expire` meets no storage error, and `FailSafeError` needs no code
+  for one.
+- `FailSafe::validate_certs` raises `InvalidNoc` for a self-signed ICAC. Before,
+  it raised `InvalidData`. Its callers turned every error of it into
+  `InvalidNoc` anyway, so the status does not change.
 
-1. Done. Remove `IMError` from `failsafe.rs`. Nothing uses it.
-2. Done. `Fabric::is_dest_id` returns `Result<bool, Error>`. Today it returns
-   `NotFound` to mean "no match", and its only caller, `get_by_dest_id`, turns
-   every error into "no match".
-3. Done. `unwrap!` the ACL entry that `Fabric::update` pushes right after `clear()`.
-   The ACL and its subjects have fixed capacities above zero, so it cannot fail.
-4. Done. `Fabrics::add_load` returns nothing. It never fails: a fabric that cannot be
-   loaded is skipped and its index kept. Then `FailSafe::expire` meets no
-   storage error, and `FailSafeError` needs no code for one.
-5. Done. The functions that only load or store return `PersistError` (see
-   above). `Fabrics::load_persist` keeps its `Result`, like the other
-   `load_persist`, though it can no longer fail. Their callers that mix them
-   with the legacy `Error` changed: two `.and()` chains in `rs-matter-node`
-   convert with `map_err` where they switch type, and five tail expressions in
-   `rs-matter-dm` became `Ok(x?)`.
-6. Done. Add `FabricError`: the codes, the bridge, the `error_from!` conversions, and
-   tests of the bridge and of the conversions.
-7. `fabric.rs` and `acl.rs` return `FabricError`, and their closures take the
-   caller's error. `Fabrics` raises `FabricTableFull` and `LabelConflict`, and
-   the two remaps go (see "Where `rs-matter-dm` acts on the codes"). Before
-   fixing the dependents, count the errors per crate and file.
+### Flash
 
-   Done, with two differences:
-   - `Fabrics::add_with_post_init` takes a closure that returns `FabricError`,
-     not the caller's error. Generic, every `|_| Ok(())` given to it needed a
-     type annotation: about 12 of them in 7 test files, its only callers
-     outside `fabric.rs`. Its production callers, `add` and `add_with_acl`,
-     use `FabricError`. `acl_add_init` and `acl_update_init` take the
-     caller's error, as planned.
-   - `key_map_add` keeps the legacy `Error` until commit 8, as `FabricError`
-     has no code that gives `FAILURE`.
+The largest part is the bridge from `FailSafeError` to the legacy `Error`
+(94 bytes). It goes when the bridges are removed.
 
-   The dependents had 15 errors: 10 in the tests of the groups in
-   `fabric.rs`, 4 in `rs-matter-dm` (`groupcast.rs`, `groups.rs`, and the
-   remap in `noc.rs`), and one in a test of `rs-matter-transport`. One more
-   came up in `rs-matter/tests/commissioning.rs` once those were fixed.
-
-   `bloat-check` after commits 1 to 7, against 513b6318: thumbv7em `.text`
-   +216 bytes (285,404 to 285,620), `.rodata` +52; x86_64 `.text` +224,
-   `.rodata` +328.
-8. Done. `key_map_add` raises `TableFull`, and `grp_key_mgmt.rs` turns it into
-   `FAILURE`.
-9. Done. Add `FailSafeError`: the codes, the bridge, the conversions, and tests,
-   including the size of the code.
-10. Done. `failsafe.rs` returns `FailSafeError`, and `disarm_with` takes the
-    caller's error.
-
-    `validate_certs` raises `InvalidNoc` for a self-signed ICAC, rather than
-    `InvalidData`; its callers turn any of its errors into `InvalidNoc`
-    anyway. In the tests, a missing fabric is now `Fabric(NotFound)`, a full
-    fabric table `Fabric(FabricTableFull)`, and an IPK of the wrong length
-    `Crypto`.
-
-    The dependents had 5 errors, all in `rs-matter-dm`:
-    - `GenCommHandler::with_armed_failsafe_ex` turns `ArmedForOtherFabric`
-      from `check_armed` into `InvalidAuthentication`, and keeps the original
-      error as the source. It used to create a new error. The remap is in a
-      new function, `GenCommHandler::check_armed`, marked `#[inline(never)]`:
-      `with_armed_failsafe_ex` is generic, so it is copied for each of the
-      11 commands that call it, and with the remap in each copy the flash
-      grew by 300 bytes more.
-    - The tail calls of `arm` (`gen_comm.rs`) and `add_trusted_root_cert`
-      (`noc.rs`) became `Ok(x?)`.
-    - The `disarm_with` closure in `gen_comm.rs` names its error type, the
-      legacy `Error`. Commit 5 expected its `Ok(x?)` to go here, but it stays:
-      the closure persists the fabric, and `PersistError` does not implement
-      `From<FailSafeError>`, so the closure cannot return it.
-
-    `bloat-check` after commits 1 to 10, against 513b6318: thumbv7em `.text`
-    +296 bytes (285,404 to 285,700), `.rodata` +56; x86_64 `.text` +512,
-    `.rodata` +392. Commits 8 to 10 add 80 bytes of thumbv7em `.text`. The
-    largest part is the bridge from `FailSafeError` to the legacy `Error`
-    (94 bytes), which goes with the bridges.
-
-11. Done. Add `HandoverError`, returned by `CommissioningHandover::validate`.
-12. Done. Add `From<FabricError> for DmError` and
-    `From<FailSafeError> for DmError`, with the test of their statuses.
-13. Replace this section with the record of the step, and update the changelog.
+One lesson for later steps: a generic function is copied for each type it is
+called with, and the copy includes all the code inlined into it.
+`GenCommHandler::with_armed_failsafe_ex` is generic over the command's
+closure, so there are 11 copies of it. At first, each copy held the code that
+turns `ArmedForOtherFabric` into `InvalidAuthentication`, and its bridge call.
+That cost 300 bytes. Moving that code into `GenCommHandler::check_armed`,
+marked `#[inline(never)]`, keeps one copy of it.
 
 ### Step 8b: `Networks`
 
@@ -2093,6 +2047,6 @@ What the closures return is decided in that step.
 - Step 8b: `Networks`, as above.
 - The `im` step (12): `Rtc::set_trusted_time_source` and
   `set_trusted_time_source_persist`, with `EventEmitter::emit_event`.
-- The `dm` step (13): the maps in `noc.rs` and `gen_comm.rs` match on
-  `FailSafeErrorCode`, and the handlers convert with the `From` impls into
-  `DmError`.
+- The `dm` step (13): the maps in `noc.rs` and `gen_comm.rs`, and
+  `GenCommHandler::check_armed`, match on `FailSafeErrorCode`. The handlers
+  convert with the `From` impls into `DmError`.
