@@ -666,16 +666,7 @@ impl ClusterHandler for NocHandler<'_> {
                 let fab_idx = NonZeroU8::new(sess.get_local_fabric_idx())
                     .ok_or(ErrorCode::GennCommInvalidAuthentication)?;
 
-                let fabric = state
-                    .fabrics
-                    .update_label(fab_idx, request.label()?)
-                    .map_err(|e| {
-                        if e.code() == ErrorCode::Invalid {
-                            ErrorCode::NocLabelConflict.into()
-                        } else {
-                            e
-                        }
-                    })?;
+                let fabric = state.fabrics.update_label(fab_idx, request.label()?)?;
 
                 updated_fab_idx = Some(fabric.fab_idx().get());
 

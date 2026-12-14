@@ -27,8 +27,8 @@ use num::FromPrimitive;
 use num_derive::FromPrimitive;
 
 use crate::dm::{Access, ClusterId, DeviceType, EndptId, NodeId, Privilege};
-use crate::error::{Error, ErrorCode};
 use crate::fabric::Fabrics;
+use crate::fabric::{FabricError, FabricErrorCode};
 use crate::im::GenericPath;
 use crate::session::{SessionMode, MAX_CAT_IDS_PER_NOC};
 use crate::tlv::{
@@ -269,14 +269,14 @@ impl AccessorSubjects {
     }
 
     /// Add a CAT id to the AccessorSubjects
-    pub fn add_catid(&mut self, subject: u32) -> Result<(), Error> {
+    pub fn add_catid(&mut self, subject: u32) -> Result<(), FabricError> {
         for (i, val) in self.0.iter().enumerate() {
             if *val == 0 {
                 self.0[i] = NOC_CAT_SUBJECT_PREFIX | (subject as u64);
                 return Ok(());
             }
         }
-        Err(ErrorCode::ResourceExhausted.into())
+        Err(FabricErrorCode::TableFull.into())
     }
 
     /// Match the acl_subject with any of the current subjects
@@ -415,8 +415,8 @@ impl SubjectDescriptor {
         }
     }
 
-    pub fn fab_idx(&self) -> Result<NonZeroU8, Error> {
-        NonZeroU8::new(self.fab_idx).ok_or(ErrorCode::UnsupportedAccess.into())
+    pub fn fab_idx(&self) -> Result<NonZeroU8, FabricError> {
+        NonZeroU8::new(self.fab_idx).ok_or(FabricErrorCode::NoFabric.into())
     }
 
     /// Return whether AUX ACL was enabled at the time this accessor was instantiated
@@ -758,30 +758,30 @@ impl AclEntry {
     }
 
     /// Add a subject to the ACL entry
-    pub fn add_subject(&mut self, subject: u64) -> Result<(), Error> {
+    pub fn add_subject(&mut self, subject: u64) -> Result<(), FabricError> {
         if self.subjects.is_none() {
             self.subjects.reinit(Nullable::init_some(Vec::init()));
         }
 
         unwrap!(self.subjects.as_opt_mut())
             .push(subject)
-            .map_err(|_| ErrorCode::ResourceExhausted.into())
+            .map_err(|_| FabricErrorCode::TableFull.into())
     }
 
     /// Add a CAT id to the ACL entry
-    pub fn add_subject_catid(&mut self, cat_id: u32) -> Result<(), Error> {
+    pub fn add_subject_catid(&mut self, cat_id: u32) -> Result<(), FabricError> {
         self.add_subject(NOC_CAT_SUBJECT_PREFIX | cat_id as u64)
     }
 
     /// Add a target to the ACL entry
-    pub fn add_target(&mut self, target: Target) -> Result<(), Error> {
+    pub fn add_target(&mut self, target: Target) -> Result<(), FabricError> {
         if self.targets.is_none() {
             self.targets.reinit(Nullable::init_some(Vec::init()));
         }
 
         unwrap!(self.targets.as_opt_mut())
             .push(target)
-            .map_err(|_| ErrorCode::ResourceExhausted.into())
+            .map_err(|_| FabricErrorCode::TableFull.into())
     }
 
     fn match_accessor(&self, accessor: &SubjectDescriptor) -> bool {
@@ -861,8 +861,7 @@ pub(crate) mod tests {
 
     use crate::acl::{gen_noc_cat, AccessorSubjects};
     use crate::dm::{Access, Privilege};
-    use crate::error::Error;
-    use crate::fabric::Fabrics;
+    use crate::fabric::{FabricError, Fabrics};
     use crate::im::GenericPath;
 
     use super::{AccessReq, AclEntry, AuthMode, SubjectDescriptor, Target};
@@ -882,7 +881,11 @@ pub(crate) mod tests {
         fabrics.add_with_post_init(|_| Ok(())).unwrap();
     }
 
-    fn add_acl(fabrics: &mut Fabrics, fab_idx: NonZeroU8, entry: AclEntry) -> Result<usize, Error> {
+    fn add_acl(
+        fabrics: &mut Fabrics,
+        fab_idx: NonZeroU8,
+        entry: AclEntry,
+    ) -> Result<usize, FabricError> {
         fabrics.fabric_mut(fab_idx)?.acl_add(entry)
     }
 

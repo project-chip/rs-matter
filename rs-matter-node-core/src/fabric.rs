@@ -27,7 +27,7 @@ use crate::crypto::{
     CryptoError, CryptoSensitive, Digest, Hash, Kdf, PKC_CANON_PUBLIC_KEY_LEN,
 };
 use crate::dm::Privilege;
-use crate::error::{Error, ErrorCode};
+use crate::error::ErrorCode;
 use crate::group_keys::KeySet;
 use crate::persist::{
     load_logged, KvBlobStore, KvBlobStoreAccess, Persist, PersistError, PersistErrorCode,
@@ -131,6 +131,8 @@ mod groups {
 
     use crate::error::{Error, ErrorCode};
     use crate::group_keys::GroupKeySet;
+
+    use super::{FabricError, FabricErrorCode};
     use crate::tlv::{FromTLV, ToTLV};
     use crate::utils::init::{init, Init, InitDefault};
     #[cfg(feature = "groups")]
@@ -340,7 +342,7 @@ mod groups {
         }
 
         /// Add or update a group key set
-        pub fn key_set_add(&mut self, entry: GroupKeySet) -> Result<(), Error> {
+        pub fn key_set_add(&mut self, entry: GroupKeySet) -> Result<(), FabricError> {
             if let Some(existing) = self
                 .key_sets
                 .iter_mut()
@@ -350,13 +352,13 @@ mod groups {
             } else {
                 self.key_sets
                     .push(entry)
-                    .map_err(|_| ErrorCode::ResourceExhausted)?;
+                    .map_err(|_| FabricErrorCode::TableFull)?;
             }
             Ok(())
         }
 
         /// Remove a group key set by ID. Returns true if found and removed.
-        pub fn key_set_remove(&mut self, id: u16) -> Result<(), Error> {
+        pub fn key_set_remove(&mut self, id: u16) -> Result<(), FabricError> {
             let before = self.key_sets.len();
             self.key_sets.retain(|e| e.group_key_set_id != id);
             let removed = self.key_sets.len() < before;
@@ -367,7 +369,7 @@ mod groups {
             if removed {
                 Ok(())
             } else {
-                Err(Error::new(ErrorCode::NotFound))
+                Err(FabricErrorCode::NotFound.into())
             }
         }
 
@@ -391,12 +393,12 @@ mod groups {
         pub fn key_map_replace(
             &mut self,
             entries: impl Iterator<Item = GroupKeyMapping>,
-        ) -> Result<(), Error> {
+        ) -> Result<(), FabricError> {
             self.key_map.clear();
             for entry in entries {
                 self.key_map
                     .push(entry)
-                    .map_err(|_| ErrorCode::ResourceExhausted)?;
+                    .map_err(|_| FabricErrorCode::TableFull)?;
             }
             Ok(())
         }
@@ -416,7 +418,11 @@ mod groups {
 
         /// Map a group to a key set, replacing any previous mapping of that
         /// group.
-        pub fn key_map_set_group(&mut self, group_id: u16, key_set_id: u16) -> Result<(), Error> {
+        pub fn key_map_set_group(
+            &mut self,
+            group_id: u16,
+            key_set_id: u16,
+        ) -> Result<(), FabricError> {
             if let Some(entry) = self.key_map.iter_mut().find(|e| e.group_id == group_id) {
                 entry.group_key_set_id = key_set_id;
                 return Ok(());
@@ -427,7 +433,7 @@ mod groups {
                     group_id,
                     group_key_set_id: key_set_id,
                 })
-                .map_err(|_| ErrorCode::ResourceExhausted.into())
+                .map_err(|_| FabricErrorCode::TableFull.into())
         }
 
         /// Remove all key-set mappings of the given group.
@@ -465,10 +471,10 @@ mod groups {
             endpoint_id: u16,
             group_id: u16,
             group_name: &str,
-        ) -> Result<bool, Error> {
+        ) -> Result<bool, FabricError> {
             // Validate the name up-front, so that a rejected command leaves the table untouched
             let group_name =
-                String::from_str(group_name).map_err(|_| ErrorCode::ConstraintError)?;
+                String::from_str(group_name).map_err(|_| FabricErrorCode::InvalidValue)?;
 
             let entry = if let Some(entry) = self
                 .endpoint_mapping
@@ -485,7 +491,7 @@ mod groups {
                         has_aux_acl: None,
                         mcast_policy: None,
                     })
-                    .map_err(|_| ErrorCode::ResourceExhausted)?;
+                    .map_err(|_| FabricErrorCode::TableFull)?;
                 unwrap!(self.endpoint_mapping.last_mut())
             };
 
@@ -499,7 +505,7 @@ mod groups {
             entry
                 .endpoints
                 .push(endpoint_id)
-                .map_err(|_| ErrorCode::ResourceExhausted)?;
+                .map_err(|_| FabricErrorCode::TableFull)?;
 
             Ok(false)
         }
@@ -551,7 +557,7 @@ mod groups {
             endpoints: &[u16],
             replace: bool,
             mcast_policy: Option<MulticastAddrPolicy>,
-        ) -> Result<(), Error> {
+        ) -> Result<(), FabricError> {
             let entry = if let Some(entry) = self
                 .endpoint_mapping
                 .iter_mut()
@@ -567,7 +573,7 @@ mod groups {
                         has_aux_acl: Some(false),
                         mcast_policy: Some(mcast_policy.unwrap_or(MulticastAddrPolicy::IanaAddr)),
                     })
-                    .map_err(|_| ErrorCode::ResourceExhausted)?;
+                    .map_err(|_| FabricErrorCode::TableFull)?;
                 unwrap!(self.endpoint_mapping.last_mut())
             };
 
@@ -591,7 +597,7 @@ mod groups {
                     entry
                         .endpoints
                         .push(*endpoint)
-                        .map_err(|_| ErrorCode::ResourceExhausted)?;
+                        .map_err(|_| FabricErrorCode::TableFull)?;
                 }
             }
 
@@ -754,12 +760,12 @@ impl Fabric {
         epoch_key: Option<CanonAeadKeyRef<'_>>,
         vendor_id: Option<u16>,
         case_admin_subject: Option<u64>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), FabricError> {
         if let Some(root_ca) = root_ca {
             self.root_ca.clear();
             self.root_ca
                 .extend_from_slice(root_ca)
-                .map_err(|_| ErrorCode::BufferTooSmall)?;
+                .map_err(|_| FabricErrorCode::BufferTooSmall)?;
         }
         // `AddNOC` / `UpdateNOC` always replace the cert chain, so any
         // previously-staged VVSC for this fabric is implicitly cleared
@@ -767,12 +773,12 @@ impl Fabric {
         self.icac_or_vvsc.clear();
         self.icac_or_vvsc
             .extend_from_slice(icac)
-            .map_err(|_| ErrorCode::BufferTooSmall)?;
+            .map_err(|_| FabricErrorCode::BufferTooSmall)?;
         self.vvsc_set = false;
         self.noc.clear();
         self.noc
             .extend_from_slice(noc)
-            .map_err(|_| ErrorCode::BufferTooSmall)?;
+            .map_err(|_| FabricErrorCode::BufferTooSmall)?;
 
         let root_cert = CertRef::new(TLVElement::new(self.root_ca.as_slice()));
         let noc_cert = CertRef::new(TLVElement::new(noc));
@@ -821,7 +827,7 @@ impl Fabric {
         crypto: C,
         random: &[u8],
         target: &[u8],
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, FabricError> {
         let mut mac = crypto.hmac(self.ipk.op_key())?;
 
         mac.update(random)?;
@@ -851,7 +857,7 @@ impl Fabric {
         random: &[u8],
         target_node_id: u64,
         out: &mut Hash,
-    ) -> Result<(), Error> {
+    ) -> Result<(), FabricError> {
         let mut mac = crypto.hmac(self.ipk.op_key())?;
 
         mac.update(random)?;
@@ -975,7 +981,7 @@ impl Fabric {
         vendor_id: Option<u16>,
         vid_verification_statement: Option<&[u8]>,
         vvsc: Option<&[u8]>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), FabricError> {
         if let Some(vid) = vendor_id {
             self.vendor_id = vid;
         }
@@ -984,7 +990,7 @@ impl Fabric {
             self.vid_verification_statement.clear();
             self.vid_verification_statement
                 .extend_from_slice(vvs)
-                .map_err(|_| ErrorCode::BufferTooSmall)?;
+                .map_err(|_| FabricErrorCode::BufferTooSmall)?;
         }
 
         if let Some(v) = vvsc {
@@ -998,7 +1004,7 @@ impl Fabric {
                 self.icac_or_vvsc.clear();
                 self.icac_or_vvsc
                     .extend_from_slice(v)
-                    .map_err(|_| ErrorCode::BufferTooSmall)?;
+                    .map_err(|_| FabricErrorCode::BufferTooSmall)?;
                 self.vvsc_set = true;
             } else if self.vvsc_set {
                 self.icac_or_vvsc.clear();
@@ -1022,10 +1028,10 @@ impl Fabric {
     /// Add a new ACL entry to the fabric.
     ///
     /// Return the index of the added entry.
-    pub fn acl_add(&mut self, mut entry: AclEntry) -> Result<usize, Error> {
+    pub fn acl_add(&mut self, mut entry: AclEntry) -> Result<usize, FabricError> {
         if entry.auth_mode() == AuthMode::Pase {
             // Reserved for future use
-            Err(ErrorCode::ConstraintError)?;
+            Err(FabricErrorCode::InvalidValue)?;
         }
 
         // Overwrite the fabric index with our accessing fabric index
@@ -1033,7 +1039,7 @@ impl Fabric {
 
         self.acl
             .push(entry)
-            .map_err(|_| ErrorCode::ResourceExhausted)?;
+            .map_err(|_| FabricErrorCode::TableFull)?;
 
         Ok(self.acl.len() - 1)
     }
@@ -1041,19 +1047,21 @@ impl Fabric {
     /// Add a new ACL entry to the fabric using the supplied initializer.
     ///
     /// Return the index of the added entry.
-    pub fn acl_add_init<I>(&mut self, init: I) -> Result<usize, Error>
+    pub fn acl_add_init<I, E>(&mut self, init: I) -> Result<usize, E>
     where
-        I: Init<AclEntry, Error>,
+        I: Init<AclEntry, E>,
+        E: From<FabricError>,
     {
-        self.acl
-            .push_init(init, || ErrorCode::ResourceExhausted.into())?;
+        self.acl.push_init(init, || {
+            FabricError::from(FabricErrorCode::TableFull).into()
+        })?;
 
         let idx = self.acl.len() - 1;
 
         if self.acl[idx].auth_mode() == AuthMode::Pase {
             // Reserved for future use
             self.acl.pop();
-            Err(ErrorCode::ConstraintError)?;
+            Err(FabricError::from(FabricErrorCode::InvalidValue))?;
         }
 
         let entry = &mut self.acl[idx];
@@ -1065,9 +1073,9 @@ impl Fabric {
     }
 
     /// Update an existing ACL entry in the fabric
-    pub fn acl_update(&mut self, idx: usize, mut entry: AclEntry) -> Result<(), Error> {
+    pub fn acl_update(&mut self, idx: usize, mut entry: AclEntry) -> Result<(), FabricError> {
         if self.acl.len() <= idx {
-            return Err(ErrorCode::NotFound.into());
+            return Err(FabricErrorCode::NotFound.into());
         }
 
         // Overwrite the fabric index with our accessing fabric index
@@ -1079,12 +1087,13 @@ impl Fabric {
     }
 
     /// Update an existing ACL entry in the fabric using the supplied initializer
-    pub fn acl_update_init<I>(&mut self, idx: usize, init: I) -> Result<(), Error>
+    pub fn acl_update_init<I, E>(&mut self, idx: usize, init: I) -> Result<(), E>
     where
-        I: Init<AclEntry, Error>,
+        I: Init<AclEntry, E>,
+        E: From<FabricError>,
     {
         if self.acl.len() <= idx {
-            return Err(ErrorCode::NotFound.into());
+            return Err(FabricError::from(FabricErrorCode::NotFound).into());
         }
 
         // TODO: Needs #214
@@ -1100,9 +1109,9 @@ impl Fabric {
     }
 
     /// Remove an ACL entry from the fabric
-    pub fn acl_remove(&mut self, idx: usize) -> Result<(), Error> {
+    pub fn acl_remove(&mut self, idx: usize) -> Result<(), FabricError> {
         if self.acl.len() <= idx {
-            return Err(ErrorCode::NotFound.into());
+            return Err(FabricErrorCode::NotFound.into());
         }
 
         self.acl.remove(idx);
@@ -1323,7 +1332,7 @@ impl Fabrics {
                     .push_init(Fabric::init_from_tlv(TLVElement::new(data)), || {
                         TlvErrorCode::CapacityExceeded.into()
                     })
-                    .map_err(Error::from)
+                    .map_err(PersistError::from)
             },
         );
 
@@ -1366,9 +1375,9 @@ impl Fabrics {
     /// This method is unlikely to be useful outside of tests.
     ///
     /// If this operation succeeds, the fabric immediately becomes operational.
-    pub fn add_with_post_init<F>(&mut self, post_init: F) -> Result<&mut Fabric, Error>
+    pub fn add_with_post_init<F>(&mut self, post_init: F) -> Result<&mut Fabric, FabricError>
     where
-        F: FnOnce(&mut Fabric) -> Result<(), Error>,
+        F: FnOnce(&mut Fabric) -> Result<(), FabricError>,
     {
         let mut fab_idx = self.next_fab_idx;
 
@@ -1376,15 +1385,15 @@ impl Fabrics {
             fab_idx = Self::fab_idx_after(fab_idx.get());
 
             if fab_idx == self.next_fab_idx {
-                return Err(ErrorCode::ResourceExhausted.into());
+                return Err(FabricErrorCode::FabricTableFull.into());
             }
         }
 
         self.fabrics.push_init(
             Fabric::init(fab_idx)
-                .into_fallible::<Error>()
+                .into_fallible::<FabricError>()
                 .chain(post_init),
-            || ErrorCode::ResourceExhausted.into(),
+            || FabricErrorCode::FabricTableFull.into(),
         )?;
 
         self.next_fab_idx = Self::fab_idx_after(fab_idx.get());
@@ -1408,7 +1417,7 @@ impl Fabrics {
         epoch_key: Option<CanonAeadKeyRef<'_>>,
         vendor_id: u16,
         case_admin_subject: u64,
-    ) -> Result<&mut Fabric, Error> {
+    ) -> Result<&mut Fabric, FabricError> {
         self.add_with_post_init(|fabric| {
             fabric.update(
                 crypto,
@@ -1438,7 +1447,7 @@ impl Fabrics {
         epoch_key: Option<CanonAeadKeyRef<'_>>,
         vendor_id: u16,
         acl: I,
-    ) -> Result<&mut Fabric, Error>
+    ) -> Result<&mut Fabric, FabricError>
     where
         C: Crypto,
         I: IntoIterator<Item = Result<AclEntry, TlvError>>,
@@ -1480,7 +1489,7 @@ impl Fabrics {
         secret_key: CanonPkcSecretKeyRef<'_>,
         noc: &[u8],
         icac: &[u8],
-    ) -> Result<&mut Fabric, Error> {
+    ) -> Result<&mut Fabric, FabricError> {
         let fabric = self.fabric_mut(fab_idx)?;
 
         fabric.update(crypto, None, noc, icac, secret_key, None, None, None)?;
@@ -1488,11 +1497,15 @@ impl Fabrics {
         Ok(fabric)
     }
 
-    pub fn update_label(&mut self, fab_idx: NonZeroU8, label: &str) -> Result<&mut Fabric, Error> {
+    pub fn update_label(
+        &mut self,
+        fab_idx: NonZeroU8,
+        label: &str,
+    ) -> Result<&mut Fabric, FabricError> {
         if self.iter().any(|fabric| {
             fabric.fab_idx != fab_idx && !fabric.label.is_empty() && fabric.label == label
         }) {
-            return Err(ErrorCode::Invalid.into());
+            return Err(FabricErrorCode::LabelConflict.into());
         }
 
         let fabric = self.fabric_mut(fab_idx)?;
@@ -1500,13 +1513,13 @@ impl Fabrics {
         fabric
             .label
             .push_str(label)
-            .map_err(|_| ErrorCode::ConstraintError)?;
+            .map_err(|_| FabricErrorCode::InvalidValue)?;
 
         Ok(fabric)
     }
 
     /// Remove a fabric from the fabrics
-    pub fn remove(&mut self, fab_idx: NonZeroU8) -> Result<(), Error> {
+    pub fn remove(&mut self, fab_idx: NonZeroU8) -> Result<(), FabricError> {
         let _ = self.fabric(fab_idx)?;
 
         self.fabrics.retain(|fabric| fabric.fab_idx != fab_idx);
@@ -1546,15 +1559,16 @@ impl Fabrics {
     /// Get a fabric by its local index
     ///
     /// Returns an error if the fabric is not found
-    pub fn fabric(&self, fab_idx: NonZeroU8) -> Result<&Fabric, Error> {
-        self.get(fab_idx).ok_or(ErrorCode::NotFound.into())
+    pub fn fabric(&self, fab_idx: NonZeroU8) -> Result<&Fabric, FabricError> {
+        self.get(fab_idx).ok_or(FabricErrorCode::NotFound.into())
     }
 
     /// Get a mutable fabric reference by its local index
     ///
     /// Returns an error if the fabric is not found
-    pub fn fabric_mut(&mut self, fab_idx: NonZeroU8) -> Result<&mut Fabric, Error> {
-        self.get_mut(fab_idx).ok_or(ErrorCode::NotFound.into())
+    pub fn fabric_mut(&mut self, fab_idx: NonZeroU8) -> Result<&mut Fabric, FabricError> {
+        self.get_mut(fab_idx)
+            .ok_or(FabricErrorCode::NotFound.into())
     }
 
     /// Check if the given access request should be allowed, based on all operational fabrics
@@ -1644,7 +1658,7 @@ where
 
     /// Call at the end when finished with everything else
     /// No-op for now
-    pub fn run(self) -> Result<(), Error> {
+    pub fn run(self) -> Result<(), crate::error::Error> {
         self.0.run()
     }
 }
@@ -1675,7 +1689,8 @@ pub(crate) mod tests {
     use crate::utils::init::{Init, InitMaybeUninit, IntoFallibleInit};
 
     use super::{
-        Fabric, FabricPersist, Fabrics, MAX_FABRICS, MAX_FAB_IDX, VID_VERIFICATION_STATEMENT_LEN,
+        Fabric, FabricError, FabricErrorCode, FabricPersist, Fabrics, MAX_FABRICS, MAX_FAB_IDX,
+        VID_VERIFICATION_STATEMENT_LEN,
     };
 
     /// A freshly minted, self-signed RCAC.
@@ -2193,15 +2208,15 @@ pub(crate) mod tests {
         let mut fabrics = Fabrics::new();
 
         let err = fabrics
-            .add_with_post_init(|_| Err(ErrorCode::Invalid.into()))
+            .add_with_post_init(|_| Err(FabricErrorCode::InvalidValue.into()))
             .unwrap_err();
 
-        assert_eq!(err.code(), ErrorCode::Invalid);
+        assert_eq!(err.code(), FabricErrorCode::InvalidValue);
         assert_eq!(fabrics.iter().count(), 0);
     }
 
     #[test]
-    fn add_fails_with_resource_exhausted_when_full() {
+    fn add_fails_with_fabric_table_full_when_full() {
         let crypto = test_only_crypto();
         let mut fabrics = Fabrics::new();
 
@@ -2225,7 +2240,7 @@ pub(crate) mod tests {
             )
             .unwrap_err();
 
-        assert_eq!(err.code(), ErrorCode::ResourceExhausted);
+        assert_eq!(err.code(), FabricErrorCode::FabricTableFull);
         assert_eq!(fabrics.iter().count(), MAX_FABRICS);
     }
 
@@ -2243,11 +2258,11 @@ pub(crate) mod tests {
         assert!(fabrics.get(idx(2)).is_none());
         assert_eq!(
             fabrics.fabric(idx(2)).unwrap_err().code(),
-            ErrorCode::NotFound
+            FabricErrorCode::NotFound
         );
         assert_eq!(
             fabrics.remove(idx(2)).unwrap_err().code(),
-            ErrorCode::NotFound
+            FabricErrorCode::NotFound
         );
 
         let order: std::vec::Vec<_> = fabrics.iter().map(|f| f.fab_idx().get()).collect();
@@ -2299,11 +2314,11 @@ pub(crate) mod tests {
         assert!(fabrics.get_mut(idx(3)).is_none());
         assert_eq!(
             fabrics.fabric(idx(3)).unwrap_err().code(),
-            ErrorCode::NotFound
+            FabricErrorCode::NotFound
         );
         assert_eq!(
             fabrics.fabric_mut(idx(3)).unwrap_err().code(),
-            ErrorCode::NotFound
+            FabricErrorCode::NotFound
         );
     }
 
@@ -2371,7 +2386,7 @@ pub(crate) mod tests {
                 .update(&crypto, idx(9), new_noc.key.reference(), &new_noc.cert, &[])
                 .unwrap_err()
                 .code(),
-            ErrorCode::NotFound
+            FabricErrorCode::NotFound
         );
     }
 
@@ -2397,7 +2412,7 @@ pub(crate) mod tests {
         // Another fabric may not take a label already in use
         assert_eq!(
             fabrics.update_label(idx(2), "home").unwrap_err().code(),
-            ErrorCode::Invalid
+            FabricErrorCode::LabelConflict
         );
         assert_eq!(fabrics.get(idx(2)).unwrap().label(), "");
 
@@ -2419,12 +2434,12 @@ pub(crate) mod tests {
                 .update_label(idx(2), &"y".repeat(33))
                 .unwrap_err()
                 .code(),
-            ErrorCode::ConstraintError
+            FabricErrorCode::InvalidValue
         );
 
         assert_eq!(
             fabrics.update_label(idx(7), "x").unwrap_err().code(),
-            ErrorCode::NotFound
+            FabricErrorCode::NotFound
         );
     }
 
@@ -2490,7 +2505,7 @@ pub(crate) mod tests {
                 .acl_add(AclEntry::new(None, Privilege::VIEW, AuthMode::Pase))
                 .unwrap_err()
                 .code(),
-            ErrorCode::ConstraintError
+            FabricErrorCode::InvalidValue
         );
         assert_eq!(fabric.acl().len(), 2);
 
@@ -2505,7 +2520,7 @@ pub(crate) mod tests {
 
         assert_eq!(
             fabric.acl_update(2, entry.clone()).unwrap_err().code(),
-            ErrorCode::NotFound
+            FabricErrorCode::NotFound
         );
 
         // Remove shifts the remaining entries down
@@ -2513,7 +2528,7 @@ pub(crate) mod tests {
         assert_eq!(fabric.acl(), &[updated]);
         assert_eq!(
             fabric.acl_remove(1).unwrap_err().code(),
-            ErrorCode::NotFound
+            FabricErrorCode::NotFound
         );
 
         fabric.acl_remove_all();
@@ -2552,7 +2567,7 @@ pub(crate) mod tests {
         let i = fabric
             .acl_add_init(
                 AclEntry::init(None, Privilege::MANAGE, AuthMode::Case)
-                    .into_fallible::<Error>()
+                    .into_fallible::<FabricError>()
                     .chain(|e| e.add_subject(0x55)),
             )
             .unwrap();
@@ -2566,7 +2581,7 @@ pub(crate) mod tests {
             .acl_update_init(
                 1,
                 AclEntry::init(Some(idx(9)), Privilege::VIEW, AuthMode::Case)
-                    .into_fallible::<Error>()
+                    .into_fallible::<FabricError>()
                     .chain(|e| e.add_subject(0x66)),
             )
             .unwrap();
@@ -2607,7 +2622,7 @@ pub(crate) mod tests {
                 .acl_add(AclEntry::new(None, Privilege::VIEW, AuthMode::Case))
                 .unwrap_err()
                 .code(),
-            ErrorCode::ResourceExhausted
+            FabricErrorCode::TableFull
         );
         assert_eq!(
             fabric
@@ -2754,7 +2769,7 @@ pub(crate) mod tests {
                 .set_vid_verification(None, Some(&too_long), None)
                 .unwrap_err()
                 .code(),
-            ErrorCode::BufferTooSmall
+            FabricErrorCode::BufferTooSmall
         );
 
         // Empty statement clears it
@@ -3189,7 +3204,7 @@ pub(crate) mod tests {
     mod groups {
         use crate::crypto::{CanonAeadKey, CanonAeadKeyRef, AEAD_CANON_KEY_LEN};
         use crate::error::ErrorCode;
-        use crate::fabric::MulticastAddrPolicy;
+        use crate::fabric::{FabricErrorCode, MulticastAddrPolicy};
         use crate::fabric::{
             GroupKeyMapping, Groups, GROUP_ENDPOINTS_PER_FABRIC, MAX_GROUPS_PER_FABRIC,
             MAX_GROUP_KEYS_PER_FABRIC, MAX_GROUP_NAME_LEN,
@@ -3244,7 +3259,7 @@ pub(crate) mod tests {
                     .key_set_add(key_set(MAX_GROUP_KEYS_PER_FABRIC as u16 + 1, 0))
                     .unwrap_err()
                     .code(),
-                ErrorCode::ResourceExhausted
+                FabricErrorCode::TableFull
             );
 
             groups.key_set_remove(1).unwrap();
@@ -3252,7 +3267,7 @@ pub(crate) mod tests {
             assert_eq!(groups.key_set_iter().count(), MAX_GROUP_KEYS_PER_FABRIC - 1);
             assert_eq!(
                 groups.key_set_remove(1).unwrap_err().code(),
-                ErrorCode::NotFound
+                FabricErrorCode::NotFound
             );
         }
 
@@ -3346,7 +3361,7 @@ pub(crate) mod tests {
 
             assert_eq!(
                 groups.key_map_set_group(0x1ff, 1).unwrap_err().code(),
-                ErrorCode::ResourceExhausted
+                FabricErrorCode::TableFull
             );
             assert_eq!(
                 groups
@@ -3371,7 +3386,7 @@ pub(crate) mod tests {
                     }))
                     .unwrap_err()
                     .code(),
-                ErrorCode::ResourceExhausted
+                FabricErrorCode::TableFull
             );
         }
 
@@ -3432,7 +3447,7 @@ pub(crate) mod tests {
             assert_eq!(groups.group_count(), MAX_GROUPS_PER_FABRIC);
             assert_eq!(
                 groups.add(1, 0x1ff, "g").unwrap_err().code(),
-                ErrorCode::ResourceExhausted
+                FabricErrorCode::TableFull
             );
 
             // An existing group still accepts endpoints up to its own capacity
@@ -3448,7 +3463,7 @@ pub(crate) mod tests {
                     .add(GROUP_ENDPOINTS_PER_FABRIC as u16 + 1, 0x100, "g")
                     .unwrap_err()
                     .code(),
-                ErrorCode::ResourceExhausted
+                FabricErrorCode::TableFull
             );
 
             let mut fresh = Groups::new();
@@ -3460,7 +3475,7 @@ pub(crate) mod tests {
                     .add(1, 0x101, &"n".repeat(MAX_GROUP_NAME_LEN + 1))
                     .unwrap_err()
                     .code(),
-                ErrorCode::ConstraintError
+                FabricErrorCode::InvalidValue
             );
             assert_eq!(fresh.group_count(), 1);
 
@@ -3470,7 +3485,7 @@ pub(crate) mod tests {
                     .add(2, 0x100, &"n".repeat(MAX_GROUP_NAME_LEN + 1))
                     .unwrap_err()
                     .code(),
-                ErrorCode::ConstraintError
+                FabricErrorCode::InvalidValue
             );
             let entry = fresh.get(0x100).unwrap();
             assert_eq!(entry.group_name.as_str(), "n".repeat(MAX_GROUP_NAME_LEN));
@@ -3555,7 +3570,7 @@ pub(crate) mod tests {
                     .groupcast_join(0x1ff, &[], false, None)
                     .unwrap_err()
                     .code(),
-                ErrorCode::ResourceExhausted
+                FabricErrorCode::TableFull
             );
 
             let endpoints: std::vec::Vec<u16> = (1..=GROUP_ENDPOINTS_PER_FABRIC as u16).collect();
@@ -3567,7 +3582,7 @@ pub(crate) mod tests {
                     .groupcast_join(0x100, &[0xee], false, None)
                     .unwrap_err()
                     .code(),
-                ErrorCode::ResourceExhausted
+                FabricErrorCode::TableFull
             );
             assert_eq!(
                 groups.get(0x100).unwrap().endpoints.len(),

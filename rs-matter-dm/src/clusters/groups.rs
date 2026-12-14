@@ -24,7 +24,7 @@ use crate::dm::clusters::acl::notify_auxiliary_access_updated;
 use crate::dm::clusters::identify::IdentifyStatus;
 use crate::dm::{Cluster, Dataver, InvokeContext, ReadContext};
 use crate::error::{Error, ErrorCode};
-use crate::fabric::FabricPersist;
+use crate::fabric::{FabricErrorCode, FabricPersist};
 use crate::im::encoding::{ImStatusCode, ImStatusErrorCode};
 use crate::tlv::{Nullable, TLVBuilderParent};
 use crate::{with, Matter, MatterState};
@@ -198,7 +198,7 @@ impl GroupsHandler<'_> {
 
                     Ok((ImStatusCode::Success, aux_touched))
                 }
-                Err(e) if e.code() == ErrorCode::ResourceExhausted => {
+                Err(e) if e.code() == FabricErrorCode::TableFull => {
                     Ok((ImStatusErrorCode::ResourceExhausted.into(), false))
                 }
                 Err(e) => Err(e)?,

@@ -702,24 +702,16 @@ impl FailSafe {
             buf,
         )?;
 
-        let fabric = fabrics
-            .add(
-                &crypto,
-                self.secret_key.reference(),
-                &self.root_ca,
-                noc,
-                icac.unwrap_or(&[]),
-                Some(CanonAeadKeyRef::try_new(ipk)?),
-                vendor_id,
-                case_admin_subject,
-            )
-            .map_err(|e| {
-                if e.code() == ErrorCode::ResourceExhausted {
-                    ErrorCode::NocFabricTableFull.into()
-                } else {
-                    e
-                }
-            })?;
+        let fabric = fabrics.add(
+            &crypto,
+            self.secret_key.reference(),
+            &self.root_ca,
+            noc,
+            icac.unwrap_or(&[]),
+            Some(CanonAeadKeyRef::try_new(ipk)?),
+            vendor_id,
+            case_admin_subject,
+        )?;
 
         info!(
             "Added operational fabric with local index {}",

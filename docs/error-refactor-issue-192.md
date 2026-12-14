@@ -1985,22 +1985,47 @@ cluster status code before they convert.
 Each commit builds and passes the checks of "Working on a step". `bloat-check`
 is measured before commit 1 and after commits 7, 10 and 12.
 
-1. Remove `IMError` from `failsafe.rs`. Nothing uses it.
-2. `Fabric::is_dest_id` returns `Result<bool, Error>`. Today it returns
+1. Done. Remove `IMError` from `failsafe.rs`. Nothing uses it.
+2. Done. `Fabric::is_dest_id` returns `Result<bool, Error>`. Today it returns
    `NotFound` to mean "no match", and its only caller, `get_by_dest_id`, turns
    every error into "no match".
-3. `unwrap!` the ACL entry that `Fabric::update` pushes right after `clear()`.
+3. Done. `unwrap!` the ACL entry that `Fabric::update` pushes right after `clear()`.
    The ACL and its subjects have fixed capacities above zero, so it cannot fail.
-4. `Fabrics::add_load` returns nothing. It never fails: a fabric that cannot be
+4. Done. `Fabrics::add_load` returns nothing. It never fails: a fabric that cannot be
    loaded is skipped and its index kept. Then `FailSafe::expire` meets no
    storage error, and `FailSafeError` needs no code for one.
-5. The functions that only load or store return `PersistError` (see above).
-6. Add `FabricError`: the codes, the bridge, the `error_from!` conversions, and
+5. Done. The functions that only load or store return `PersistError` (see
+   above). `Fabrics::load_persist` keeps its `Result`, like the other
+   `load_persist`, though it can no longer fail. Their callers that mix them
+   with the legacy `Error` changed: two `.and()` chains in `rs-matter-node`
+   convert with `map_err` where they switch type, and five tail expressions in
+   `rs-matter-dm` became `Ok(x?)`. The one in the `disarm_with` closure of
+   `gen_comm.rs` can go in commit 10.
+6. Done. Add `FabricError`: the codes, the bridge, the `error_from!` conversions, and
    tests of the bridge and of the conversions.
 7. `fabric.rs` and `acl.rs` return `FabricError`, and their closures take the
    caller's error. `Fabrics` raises `FabricTableFull` and `LabelConflict`, and
    the two remaps go (see "Where `rs-matter-dm` acts on the codes"). Before
    fixing the dependents, count the errors per crate and file.
+
+   Done, with two differences:
+   - `Fabrics::add_with_post_init` takes a closure that returns `FabricError`,
+     not the caller's error. Generic, every `|_| Ok(())` given to it needed a
+     type annotation: about 12 of them in 7 test files, its only callers
+     outside `fabric.rs`. Its production callers, `add` and `add_with_acl`,
+     use `FabricError`. `acl_add_init` and `acl_update_init` take the
+     caller's error, as planned.
+   - `key_map_add` keeps the legacy `Error` until commit 8, as `FabricError`
+     has no code that gives `FAILURE`.
+
+   The dependents had 15 errors: 10 in the tests of the groups in
+   `fabric.rs`, 4 in `rs-matter-dm` (`groupcast.rs`, `groups.rs`, and the
+   remap in `noc.rs`), and one in a test of `rs-matter-transport`. One more
+   came up in `rs-matter/tests/commissioning.rs` once those were fixed.
+
+   `bloat-check` after commits 1 to 7, against 513b6318: thumbv7em `.text`
+   +216 bytes (285,404 to 285,620), `.rodata` +52; x86_64 `.text` +224,
+   `.rodata` +328.
 8. `key_map_add` raises `TableFull`, and `grp_key_mgmt.rs` turns it into
    `FAILURE`.
 9. Add `FailSafeError`: the codes, the bridge, the conversions, and tests,
