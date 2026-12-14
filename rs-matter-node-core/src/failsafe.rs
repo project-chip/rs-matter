@@ -17,15 +17,15 @@
 
 use core::num::NonZeroU8;
 
-use crate::cert::{CertRef, MAX_CERT_TLV_LEN};
+use crate::cert::{CertError, CertRef, MAX_CERT_TLV_LEN};
 use crate::crypto::{
-    CanonAeadKeyRef, CanonPkcSecretKey, CanonPkcSecretKeyRef, Crypto, PublicKey, SecretKey,
-    SigningSecretKey, PKC_SECRET_KEY_ZEROED,
+    CanonAeadKeyRef, CanonPkcSecretKey, CanonPkcSecretKeyRef, Crypto, CryptoError, PublicKey,
+    SecretKey, SigningSecretKey, PKC_SECRET_KEY_ZEROED,
 };
 use crate::dm::ROOT_ENDPOINT_ID;
 use crate::dm::{ClusterId, EndptId, HandlerContext, LifecycleOp};
 use crate::error::{Error, ErrorCode};
-use crate::fabric::{Fabric, Fabrics};
+use crate::fabric::{Fabric, FabricError, FabricErrorCode, Fabrics};
 use crate::persist::KvBlobStoreAccess;
 use crate::session::SessionMode;
 use crate::tlv::TLVElement;
@@ -34,6 +34,95 @@ use crate::utils::epoch::UtcTime;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
 use crate::utils::timers::{Duration, Instant};
+
+rs_matter_utils::error_type!(
+    /// The error of the commissioning fail-safe.
+    pub FailSafeError, FailSafeErrorCode
+);
+
+/// The errors of the commissioning fail-safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FailSafeErrorCode {
+    /// The fail-safe is not armed.
+    FailSafeRequired,
+    /// The fail-safe cannot be armed now: over CASE while a commissioning
+    /// window is open, or for a resumed commissioning while it is armed.
+    Busy,
+    /// The session is plain text, or the command needs a CASE session.
+    InvalidAuthentication,
+    /// The fail-safe was armed by another fabric.
+    ArmedForOtherFabric,
+    /// The command is out of order in the fail-safe, e.g. a second `AddNOC`.
+    OutOfSequence,
+    /// No `CSRRequest` was received in the fail-safe.
+    MissingCsr,
+    /// The root certificate does not verify, allows more than one
+    /// intermediate CA, or is too large.
+    InvalidRootCert,
+    /// The NOC chain does not verify.
+    InvalidNoc,
+    /// The public key of the NOC is not the one of the `CSRRequest`.
+    InvalidPublicKey,
+    /// A fabric with the same ID and root exists, or `UpdateNOC` changes the
+    /// fabric ID.
+    FabricConflict,
+    /// The `CaseAdminSubject` is neither a node ID nor a CAT.
+    InvalidAdminSubject,
+    /// A certificate that verified cannot be read, e.g. its fabric ID.
+    InvalidCert,
+    /// A cryptographic operation failed, e.g. generating the key of a
+    /// `CSRRequest`.
+    Crypto,
+    /// An error of the fabric table.
+    Fabric(FabricErrorCode),
+}
+
+// TODO: Remove this bridge once all dependent crates have been refactored to
+// explicitly handle `FailSafeError`.
+//
+// Each code maps to the legacy code that was raised for the same failure, so
+// that the status a peer gets, and the codes that `rs-matter-dm` matches on,
+// stay as they were.
+impl From<FailSafeErrorCode> for ErrorCode {
+    fn from(value: FailSafeErrorCode) -> Self {
+        match value {
+            FailSafeErrorCode::FailSafeRequired => ErrorCode::FailSafeRequired,
+            FailSafeErrorCode::Busy => ErrorCode::Busy,
+            FailSafeErrorCode::InvalidAuthentication => ErrorCode::GennCommInvalidAuthentication,
+            FailSafeErrorCode::ArmedForOtherFabric => ErrorCode::NocInvalidFabricIndex,
+            FailSafeErrorCode::OutOfSequence => ErrorCode::ConstraintError,
+            FailSafeErrorCode::MissingCsr => ErrorCode::NocMissingCsr,
+            FailSafeErrorCode::InvalidRootCert => ErrorCode::InvalidCommand,
+            FailSafeErrorCode::InvalidNoc => ErrorCode::NocInvalidNoc,
+            FailSafeErrorCode::InvalidPublicKey => ErrorCode::NocInvalidPublicKey,
+            FailSafeErrorCode::FabricConflict => ErrorCode::NocFabricConflict,
+            FailSafeErrorCode::InvalidAdminSubject => ErrorCode::NocInvalidAdminSubject,
+            FailSafeErrorCode::InvalidCert | FailSafeErrorCode::Crypto => ErrorCode::InvalidData,
+            FailSafeErrorCode::Fabric(code) => code.into(),
+        }
+    }
+}
+
+impl From<FabricErrorCode> for FailSafeErrorCode {
+    fn from(value: FabricErrorCode) -> Self {
+        Self::Fabric(value)
+    }
+}
+
+// A fabric error keeps its code, e.g. so that a fabric that is not found is
+// still answered with `NOT_FOUND`.
+rs_matter_utils::error_from!(FabricError => FailSafeError);
+
+// No caller acts on the code of a certificate or crypto error that the
+// fail-safe meets, so each becomes one code. With `alloc` and `backtrace`, the
+// error is kept as the source.
+rs_matter_utils::error_from!(CertError => FailSafeError, |err| {
+    err.convert(FailSafeErrorCode::InvalidCert).into()
+});
+rs_matter_utils::error_from!(CryptoError => FailSafeError, |err| {
+    err.convert(FailSafeErrorCode::Crypto).into()
+});
 
 bitflags! {
     #[repr(transparent)]
@@ -2338,5 +2427,38 @@ mod tests {
         // Arming normally after that is fine again
         fs.arm_resumed(idx(4), 30, 12).unwrap();
         assert!(fs.is_armed_for(4));
+    }
+
+    mod error {
+        use crate::cert::{CertError, CertErrorCode};
+        use crate::crypto::{CryptoError, CryptoErrorCode};
+        use crate::fabric::{FabricError, FabricErrorCode};
+
+        use super::super::{FailSafeError, FailSafeErrorCode};
+
+        #[test]
+        fn code_is_one_byte() {
+            // `Fabric` is the only variant with data, so the compiler can give
+            // the fabric codes values that the other codes do not use
+            assert_eq!(core::mem::size_of::<FailSafeErrorCode>(), 1);
+        }
+
+        #[test]
+        fn fabric_cert_and_crypto_errors_convert() {
+            let code = |err: FailSafeError| err.code();
+
+            assert_eq!(
+                code(FabricError::from(FabricErrorCode::LabelConflict).into()),
+                FailSafeErrorCode::Fabric(FabricErrorCode::LabelConflict)
+            );
+            assert_eq!(
+                code(CertError::new(CertErrorCode::NotFound).into()),
+                FailSafeErrorCode::InvalidCert
+            );
+            assert_eq!(
+                code(CryptoError::new(CryptoErrorCode::NoMemory).into()),
+                FailSafeErrorCode::Crypto
+            );
+        }
     }
 }

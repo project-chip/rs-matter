@@ -2028,7 +2028,7 @@ is measured before commit 1 and after commits 7, 10 and 12.
    `.rodata` +328.
 8. Done. `key_map_add` raises `TableFull`, and `grp_key_mgmt.rs` turns it into
    `FAILURE`.
-9. Add `FailSafeError`: the codes, the bridge, the conversions, and tests,
+9. Done. Add `FailSafeError`: the codes, the bridge, the conversions, and tests,
    including the size of the code.
 10. `failsafe.rs` returns `FailSafeError`, and `disarm_with` takes the caller's
     error.
