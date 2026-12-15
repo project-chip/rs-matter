@@ -88,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * Fix: a whole GroupKeyMap write is limited by `MaxGroupsPerFabric`, not `MaxGroupKeysPerFabric`
 
 ## [0.5.0] - 2026-11-27
+* Fix: four security issues, reported by Joseph Telaak (Pulzar) and Dickson Wu (CertiK) through the CSA. See the [security advisories](https://github.com/project-chip/rs-matter/security/advisories) (#650, #689, #717)
 * Breaking: the `mbedtls` feature uses `mbedtls-rs-sys` 0.4
 * All crypto backends now use a template based CSR logic that is crypto-independent (#693)
 * Breaking: the `rustcrypto` and `mbedtls` features no longer enable `alloc`, and `openssl` enables `std` instead. Enable `alloc` to keep the large CASE buffers on the heap (#693)
