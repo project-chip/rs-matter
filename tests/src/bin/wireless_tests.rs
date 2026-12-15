@@ -445,6 +445,6 @@ where
             return Ok(());
         };
 
-        store.store(NETWORKS_KEY, &blob[..len], buf)
+        Ok(store.store(NETWORKS_KEY, &blob[..len], buf)?)
     })
 }

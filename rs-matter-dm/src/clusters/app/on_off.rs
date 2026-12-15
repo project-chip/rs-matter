@@ -356,7 +356,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
 
         ctx.notify_cluster_changed(self.endpoint_id, Self::CLUSTER.id);
 
-        Persist::new(ctx.kv()).remove(self.kv_key)
+        Ok(Persist::new(ctx.kv()).remove(self.kv_key)?)
     }
 
     /// The attributes to persist, as they are now.
@@ -371,7 +371,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
     fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         self.persist.clear();
 
-        Persist::new(kv).store_tlv(self.kv_key, self.persisted())
+        Ok(Persist::new(kv).store_tlv(self.kv_key, self.persisted())?)
     }
 
     /// Switch the device on or off and record the new `OnOff` value.

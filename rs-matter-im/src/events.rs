@@ -21,7 +21,9 @@ use crate::access::NodeAccess as _;
 use crate::acl::Accessor;
 use crate::dm::{ClusterId, DynEventWriter, EndptId, EventId, EventTLVWrite, Node};
 use crate::error::{Error, ErrorCode};
-use crate::persist::{load_logged, KvBlobStore, KvBlobStoreAccess, Persist, EVENT_EPOCH_KEY};
+use crate::persist::{
+    load_logged, KvBlobStore, KvBlobStoreAccess, Persist, PersistError, EVENT_EPOCH_KEY,
+};
 use crate::tlv::{
     FromTLV, TLVArray, TLVElement, TLVSequence, TLVSequenceIter, TLVTag, TLVWrite, TagType,
     TlvError, TlvErrorCode, ToTLV,
@@ -275,7 +277,7 @@ impl<const N: usize> EventsInner<N> {
         self.reset();
 
         match load_logged(kv, EVENT_EPOCH_KEY, buf, |data| {
-            Ok(TLVElement::new(data).u64()?)
+            Ok::<_, PersistError>(TLVElement::new(data).u64()?)
         }) {
             Ok(Some(epoch)) => {
                 self.next_event_number = epoch;

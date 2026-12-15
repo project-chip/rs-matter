@@ -438,7 +438,7 @@ impl<'a, const N: usize> CryptoSensitiveRef<'a, N> {
         if slice.len() == L {
             let ptr = slice.as_ptr() as *const [u8; L];
 
-            // SAFETY: The underlying array of a slice can be reinterpreted as an actual array `[T; N]` if `N` is not greater than the slice's length.
+            // SAFETY: the slice is exactly `L` bytes long, and `[u8; L]` has the alignment of `u8`
             let me = unsafe { &*ptr };
             Some(me)
         } else {

@@ -599,7 +599,7 @@ where
     fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         self.persist.clear();
 
-        Persist::new(kv).store_tlv(self.kv_key, self.current_mode())
+        Ok(Persist::new(kv).store_tlv(self.kv_key, self.current_mode())?)
     }
 
     /// Persist `CurrentMode` once it has settled. Never returns.
@@ -777,7 +777,7 @@ where
                 self.persist.clear();
                 self.current_mode.lock(|mode| mode.set(H::CURRENT_MODE));
 
-                Persist::new(ctx.kv()).remove(self.kv_key)
+                Ok(Persist::new(ctx.kv()).remove(self.kv_key)?)
             }
             LifecycleOp::FabricRemoval { .. }
             | LifecycleOp::FailSafeCommit

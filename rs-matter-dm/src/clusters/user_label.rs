@@ -225,7 +225,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
         self.state.lock(|cell| cell.borrow_mut().clear());
 
-        store.remove(USER_LABELS_KEY, buf)
+        Ok(store.remove(USER_LABELS_KEY, buf)?)
     }
 
     /// Serialise the current registry to `ctx.kv()` under

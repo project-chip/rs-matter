@@ -20,6 +20,7 @@
 //! Check `embassy_sync::Mutex` for the original unconditional implementation.
 
 use core::cell::UnsafeCell;
+use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 
 use embassy_sync::blocking_mutex::raw::RawMutex;
@@ -110,7 +111,10 @@ where
             })
             .await;
 
-        IfMutexGuard { mutex: self }
+        IfMutexGuard {
+            mutex: self,
+            _data: PhantomData,
+        }
     }
 
     /// Waits for the mutex to become unlocked and then executes the provided closure.
@@ -137,7 +141,10 @@ where
             .await;
 
         // Construct and immediately drop the guard to unlock the mutex
-        let _ = IfMutexGuard { mutex: self };
+        let _ = IfMutexGuard {
+            mutex: self,
+            _data: PhantomData,
+        };
 
         result
     }
@@ -190,7 +197,10 @@ where
             }
         })?;
 
-        Ok(IfMutexGuard { mutex: self })
+        Ok(IfMutexGuard {
+            mutex: self,
+            _data: PhantomData,
+        })
     }
 
     /// Consumes this mutex, returning the underlying data.
@@ -222,6 +232,7 @@ where
     M: RawMutex,
 {
     mutex: &'a IfMutex<T, M>,
+    _data: PhantomData<&'a mut T>,
 }
 
 impl<T, M> Drop for IfMutexGuard<'_, T, M>
@@ -339,7 +350,10 @@ where
             })
             .await;
 
-        IfMultiMutexGuard { mutex: self }
+        IfMultiMutexGuard {
+            mutex: self,
+            _data: PhantomData,
+        }
     }
 
     /// Waits for the mutex to become unlocked and then executes the provided closure.
@@ -366,7 +380,10 @@ where
             .await;
 
         // Construct and immediately drop the guard to unlock the mutex
-        let _ = IfMultiMutexGuard { mutex: self };
+        let _ = IfMultiMutexGuard {
+            mutex: self,
+            _data: PhantomData,
+        };
 
         result
     }
@@ -419,7 +436,10 @@ where
             }
         })?;
 
-        Ok(IfMultiMutexGuard { mutex: self })
+        Ok(IfMultiMutexGuard {
+            mutex: self,
+            _data: PhantomData,
+        })
     }
 
     /// Consumes this mutex, returning the underlying data.
@@ -451,6 +471,7 @@ where
     M: RawMutex,
 {
     mutex: &'a IfMultiMutex<T, M>,
+    _data: PhantomData<&'a mut T>,
 }
 
 impl<T, M> Drop for IfMultiMutexGuard<'_, T, M>
@@ -710,5 +731,46 @@ mod tests {
 
         // SAFETY: `slot` was initialized by `init_with` above
         unsafe { slot.assume_init_drop() };
+    }
+
+    /// Compiles only if `$t` is not `Sync`: for a `Sync` type both impls apply, and
+    /// the call is ambiguous (the trick of `static_assertions::assert_not_impl_any`).
+    macro_rules! assert_not_sync {
+        ($t:ty) => {{
+            trait AmbiguousIfSync<A> {
+                fn some_item() {}
+            }
+
+            impl<T: ?Sized> AmbiguousIfSync<()> for T {}
+            impl<T: ?Sized + Sync> AmbiguousIfSync<u8> for T {}
+
+            let _ = <$t as AmbiguousIfSync<_>>::some_item;
+        }};
+    }
+
+    #[test]
+    fn guards_are_sync_only_for_sync_data() {
+        use core::cell::Cell;
+
+        use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+        use super::{IfMultiMutexGuard, IfMutexGuard};
+
+        fn assert_send<T: Send>() {}
+        fn assert_sync<T: Sync>() {}
+
+        // A mutex with a `Sync` raw mutex is `Sync` for `Send` data...
+        assert_sync::<IfMutex<Cell<u32>, CriticalSectionRawMutex>>();
+        assert_sync::<IfMultiMutex<Cell<u32>, CriticalSectionRawMutex>>();
+
+        // ... and its guards can move to another thread, but not be shared with one
+        assert_send::<IfMutexGuard<'static, Cell<u32>, CriticalSectionRawMutex>>();
+        assert_send::<IfMultiMutexGuard<'static, Cell<u32>, CriticalSectionRawMutex>>();
+        assert_not_sync!(IfMutexGuard<'static, Cell<u32>, CriticalSectionRawMutex>);
+        assert_not_sync!(IfMultiMutexGuard<'static, Cell<u32>, CriticalSectionRawMutex>);
+
+        // The guards of `Sync` data can be shared
+        assert_sync::<IfMutexGuard<'static, u32, CriticalSectionRawMutex>>();
+        assert_sync::<IfMultiMutexGuard<'static, u32, CriticalSectionRawMutex>>();
     }
 }

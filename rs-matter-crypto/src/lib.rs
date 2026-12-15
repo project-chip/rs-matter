@@ -446,7 +446,9 @@ pub trait Aead<const KEY_LEN: usize, const NONCE_LEN: usize> {
     ///
     /// # Returns
     /// - On success, returns a slice containing the ciphertext and tag.
-    /// - On failure, returns a `CryptoError`.
+    /// - On failure, returns a `CryptoError`: `BufferTooSmall` if `data` has no room for
+    ///   `data_len` bytes and the tag, `InvalidInput` if the cipher does not take messages
+    ///   of `data_len` bytes (AES-CCM with a 13-byte nonce takes up to 65535 bytes).
     fn encrypt_in_place<'a>(
         &mut self,
         key: CryptoSensitiveRef<'_, KEY_LEN>,
@@ -466,7 +468,8 @@ pub trait Aead<const KEY_LEN: usize, const NONCE_LEN: usize> {
     ///
     /// # Returns
     /// - On success, returns a slice containing the plaintext.
-    /// - On failure, returns a `CryptoError`.
+    /// - On failure, returns a `CryptoError`: `InvalidInput` if the data does not
+    ///   authenticate, is shorter than the tag, or is longer than the cipher takes.
     fn decrypt_in_place<'a>(
         &mut self,
         key: CryptoSensitiveRef<'_, KEY_LEN>,
@@ -1213,6 +1216,101 @@ mod tests {
         );
 
         assert_eq!(result.unwrap_err().code(), CryptoErrorCode::BufferTooSmall);
+    }
+
+    /// A plaintext length so large that adding the tag overflows is refused, not
+    /// wrapped around.
+    #[test]
+    fn aes_ccm_encrypt_overflowing_len_fails() {
+        let v = &CCM_VECTORS[1];
+
+        let crypto = test_only_crypto();
+        let mut aead = unwrap!(crypto.aead());
+
+        let mut buf = [0u8; 32];
+
+        let result = aead.encrypt_in_place(
+            CryptoSensitiveRef::new(&v.key),
+            CryptoSensitiveRef::new(&v.nonce),
+            v.aad,
+            &mut buf,
+            usize::MAX - 1,
+        );
+
+        assert_eq!(result.unwrap_err().code(), CryptoErrorCode::BufferTooSmall);
+    }
+
+    /// With the 13-byte nonce, AES-CCM takes messages of up to 65535 bytes. A longer
+    /// one fails with an error, so that a received one is dropped like any other bad
+    /// message.
+    #[test]
+    fn aes_ccm_message_len_limit() {
+        const MAX_LEN: usize = 65535;
+
+        let v = &CCM_VECTORS[1];
+
+        let crypto = test_only_crypto();
+        let mut aead = unwrap!(crypto.aead());
+
+        let mut buf = vec![0x5a; MAX_LEN + 1 + AEAD_TAG_LEN];
+
+        // The longest message
+        let len = unwrap!(aead.encrypt_in_place(
+            CryptoSensitiveRef::new(&v.key),
+            CryptoSensitiveRef::new(&v.nonce),
+            v.aad,
+            &mut buf[..MAX_LEN + AEAD_TAG_LEN],
+            MAX_LEN,
+        ))
+        .len();
+        assert_eq!(len, MAX_LEN + AEAD_TAG_LEN);
+
+        let plain = unwrap!(aead.decrypt_in_place(
+            CryptoSensitiveRef::new(&v.key),
+            CryptoSensitiveRef::new(&v.nonce),
+            v.aad,
+            &mut buf[..MAX_LEN + AEAD_TAG_LEN],
+        ));
+        assert!(plain.iter().all(|b| *b == 0x5a));
+
+        // One byte longer
+        let result = aead.encrypt_in_place(
+            CryptoSensitiveRef::new(&v.key),
+            CryptoSensitiveRef::new(&v.nonce),
+            v.aad,
+            &mut buf,
+            MAX_LEN + 1,
+        );
+        assert_eq!(result.unwrap_err().code(), CryptoErrorCode::InvalidInput);
+
+        let result = aead.decrypt_in_place(
+            CryptoSensitiveRef::new(&v.key),
+            CryptoSensitiveRef::new(&v.nonce),
+            v.aad,
+            &mut buf,
+        );
+        assert_eq!(result.unwrap_err().code(), CryptoErrorCode::InvalidInput);
+    }
+
+    /// `finish_current` gives the HMAC of the data so far, and the HMAC goes on.
+    #[test]
+    fn hmac_finish_current() {
+        let key = [0x0b; 20];
+
+        let crypto = test_only_crypto();
+
+        let mut hmac = unwrap!(crypto.hmac(CryptoSensitiveRef::new(&key)));
+        unwrap!(hmac.update(b"Hi "));
+
+        let mut current = CryptoSensitive::new();
+        unwrap!(hmac.finish_current(&mut current));
+        assert_eq!(*current.access(), hmac_sha256(&key, b"Hi "));
+
+        unwrap!(hmac.update(b"There"));
+
+        let mut out = CryptoSensitive::new();
+        unwrap!(hmac.finish(&mut out));
+        assert_eq!(*out.access(), hmac_sha256(&key, b"Hi There"));
     }
 
     /// The RFC 6979 P-256 key shared by all vectors in

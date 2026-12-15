@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: `rs-matter-node-core` reports an error for each of its modules, rather than the legacy `Error`. `fabric.rs` and `acl.rs` report `FabricError`, `failsafe.rs` reports `FailSafeError`, and `CommissioningHandover::validate` reports `HandoverError`. Each converts to `Error`, so `?` into a `Result<_, Error>` still compiles (#716)
+  * Breaking: the functions that only load or store report `PersistError`
+  * Breaking: `Fabric::acl_add_init`, `Fabric::acl_update_init`, `FailSafe::disarm_with` and `CommissioningHandover::with_pending` return the error of the closure they are given.
+  * Breaking: `Fabric::is_dest_id` returns `Result<bool, FabricError>`, rather than `NotFound` when the destination ID does not match
+  * Breaking: `Fabrics::add_load` returns nothing. It never failed: it logs a fabric that cannot be loaded, and skips it
+  * Breaking: the unused `failsafe::IMError` is removed
+  * New: `FabricError` and `FailSafeError` convert to `DmError`
+  * `AddNOC` and `UpdateNOC` answer a certificate that verifies but cannot be read with `FAILURE`, rather than `NOT_FOUND`. `CSRRequest`, `AddNOC` and `UpdateNOC` answer a crypto or cert backend that runs out of memory with `FAILURE`, rather than `RESOURCE_EXHAUSTED`. No other status sent to a peer changes
+  * `Fabrics::add_with_acl` on a full fabric table fails with `NocFabricTableFull`, rather than `ResourceExhausted`
+* New: a node whose Wi-Fi or Thread network is configured by other means than Matter can run without the Network Commissioning cluster: `MatterStack::run_wifi_no_net_comm` and `run_thread_no_net_comm`, with `wifi_no_net_comm_root_endpoint` and `thread_no_net_comm_root_endpoint`. Their drivers (`WifiNoNetCommDriver`, `ThreadNoNetCommDriver`) give only the diagnostics, no network controller. `rs-matter-dm` adds the `wifi_no_net_comm` and `thread_no_net_comm` tokens of `root_endpoint!` and `clusters!`, and `wifi_no_net_comm_handler` and `thread_no_net_comm_handler`
+* Fix: soundness and robustness fixes from a review of the `unsafe` code
+  * Fix: `Vec`'s `IntoIter` dropped elements twice when the `Drop` of one panicked
+  * Fix: `IfMutexGuard` and `IfMultiMutexGuard` were `Sync` for data that is not `Sync`
+  * Fix: the AES-CCM `encrypt_in_place` of the mbedtls backend did not check that `data_len` plus the tag does not overflow
+  * Fix: the AES-CCM backends return `InvalidInput` for a message longer than AES-CCM takes (65535 bytes), rather than panic (mbedtls, openssl) or return `BufferTooSmall` (rustcrypto)
+  * Fix: `Vec::extend_from_slice` overflowed on a long slice of a zero-sized type
+  * Fix: `Maybe::try_reinit` is `none` after a failed initializer whatever it left in the slot
+  * Fix: `rs-matter-stack`'s `Bump` logs an allocation outside its lock, which is a critical section with `send-sync` on bare metal
+  * Fix: `MbedtlsEntropy::add` and `add_weak` registered the source on a copy of the context
+  * Fix: `clone` and `finish_current` of the mbedtls HMAC panicked
+* Breaking: `KvBlobStore` and `Persist` report the new `PersistError` rather than the legacy `Error` (#713)
+  * Breaking: an implementation of `KvBlobStore` returns `PersistError`
+  * Breaking: `Persist::store`, `Persist::load` and `load_logged` return the error of the closure they are given, which a `PersistError` must convert into. `Persist::store_tlv`, `load_tlv` and `remove` return `PersistError`
+  * Fix: when a cluster handler stores a value with a strict `Persist`, a full storage now converts to the legacy `ResourceExhausted`, which the IM reports as `RESOURCE_EXHAUSTED`. A value too large for the buffer of `Persist` converts to the legacy `BufferTooSmall`, reported as `FAILURE`. Both used to convert to the legacy `NoSpace`, which drops the exchange without a reply
+  * Fix: `MemKvBlobStore::load` returns `BufferTooSmall` for a value larger than the buffer, rather than panicking
+  * New: `Error2::new_with_source`, which creates an error for an error of another kind, and keeps it as the source with `alloc` and `backtrace`
+* New: `GenDiag::active_hardware_faults` reports the device's active hardware faults; `GenDiagHandler` now serves `ActiveHardwareFaults` (empty by default) (#710)
 * Breaking: the builders that `codegen` generates for the cluster structs (their field methods, `push` and `end`) return `TlvError` rather than the legacy `Error`. A function that returns `Result<_, Error>` and ends on a builder call converts its result, e.g. `Ok(builder.end()?)` (#709)
   * Breaking: the closures that build a request return `TlvError`: those of `ImClient::read_with`, `write_with`, `invoke_with` and `subscribe_with`, of `read_attr`, `read_attr_with`, `write_attr` and `invoke_cmd`, of `Exchange::group_invoke_with`, and the `request` closure of the command methods of the generated cluster clients. A closure written as `Ok(x?)` returns `x` instead
   * Breaking: the closures that write the data of an event return `TlvError`: those of `EventEmitter::emit_event`, `OwnEventEmitter::emit_own_event`, `Events::push` and the generated `emit_for` and `emit`. The methods still return the legacy `Error`
@@ -61,6 +88,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * Fix: a whole GroupKeyMap write is limited by `MaxGroupsPerFabric`, not `MaxGroupKeysPerFabric`
 
 ## [0.5.0] - 2026-11-27
+* Fix: four security issues, reported by Joseph Telaak (Pulzar) and Dickson Wu (CertiK) through the CSA. See the [security advisories](https://github.com/project-chip/rs-matter/security/advisories) (#650, #689, #717)
 * Breaking: the `mbedtls` feature uses `mbedtls-rs-sys` 0.4
 * All crypto backends now use a template based CSR logic that is crypto-independent (#693)
 * Breaking: the `rustcrypto` and `mbedtls` features no longer enable `alloc`, and `openssl` enables `std` instead. Enable `alloc` to keep the large CASE buffers on the heap (#693)

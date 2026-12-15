@@ -440,7 +440,7 @@ where
     fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         self.persist.clear();
 
-        Persist::new(kv).store_tlv(self.kv_key, self.attrs())
+        Ok(Persist::new(kv).store_tlv(self.kv_key, self.attrs())?)
     }
 
     /// Whether `mode` is present in the mode table.
@@ -710,7 +710,7 @@ where
                 self.attrs
                     .lock(|attrs| attrs.set(PersistedAttrs::new::<H>()));
 
-                Persist::new(ctx.kv()).remove(self.kv_key)
+                Ok(Persist::new(ctx.kv()).remove(self.kv_key)?)
             }
             LifecycleOp::FabricRemoval { .. }
             | LifecycleOp::FailSafeCommit

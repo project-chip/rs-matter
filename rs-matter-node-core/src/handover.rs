@@ -35,6 +35,41 @@ use crate::tlv::{
 /// The envelope version.
 pub const HANDOVER_VERSION: u8 = 1;
 
+rs_matter_utils::error_type!(
+    /// The error of a [`CommissioningHandover`] that does not validate.
+    pub HandoverError, HandoverErrorCode
+);
+
+/// The errors of a [`CommissioningHandover`] that does not validate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum HandoverErrorCode {
+    /// The handover breaks a rule of the envelope: its version is not
+    /// supported, it has no ACL entry, or its country code is not two
+    /// letters.
+    Invalid,
+    /// A part of the handover cannot be decoded as TLV, e.g. its ACL.
+    Malformed,
+}
+
+// TODO: Remove this bridge once all dependent crates have been refactored to
+// explicitly handle `HandoverError`.
+//
+// Both codes map to the legacy code that was raised for them.
+impl From<HandoverErrorCode> for ErrorCode {
+    fn from(value: HandoverErrorCode) -> Self {
+        match value {
+            HandoverErrorCode::Invalid | HandoverErrorCode::Malformed => ErrorCode::InvalidData,
+        }
+    }
+}
+
+// No caller acts on the code of a TLV error in a handover, so it becomes one
+// code. With `alloc` and `backtrace`, the error is kept as the source.
+rs_matter_utils::error_from!(TlvError => HandoverError, |err| {
+    err.convert(HandoverErrorCode::Malformed).into()
+});
+
 /// A borrowed view of one staged network, convertible from and to
 /// [`WirelessCreds`].
 pub trait HandoverNetwork: Copy {
@@ -330,24 +365,24 @@ pub struct CommissioningHandover<'a> {
 impl CommissioningHandover<'_> {
     /// Structural validation: version, non-empty ACL, well-formed regulatory
     /// config. Certificates and keys are checked on import.
-    pub fn validate(&self) -> Result<(), Error> {
+    pub fn validate(&self) -> Result<(), HandoverError> {
         if self.version != HANDOVER_VERSION {
             error!(
                 "Unsupported commissioning handover version {} (expected {})",
                 self.version, HANDOVER_VERSION
             );
-            Err(ErrorCode::InvalidData)?;
+            Err(HandoverErrorCode::Invalid)?;
         }
 
         if self.acl.iter()?.next().is_none() {
             error!("Commissioning handover carries no ACL entries");
-            Err(ErrorCode::InvalidData)?;
+            Err(HandoverErrorCode::Invalid)?;
         }
 
         if let Some(regulatory) = &self.regulatory {
             if regulatory.country_code.len() != 2 {
                 error!("Commissioning handover carries an invalid country code");
-                Err(ErrorCode::InvalidData)?;
+                Err(HandoverErrorCode::Invalid)?;
             }
         }
 
@@ -355,17 +390,17 @@ impl CommissioningHandover<'_> {
     }
 
     /// Build the envelope for the pending `fabric` and hand it to `f`.
-    pub fn with_pending<N, F, R>(
+    pub fn with_pending<N, F, R, E>(
         fabric: &Fabric,
         networks: N,
         regulatory: Option<HandoverRegulatory<'_>>,
         fail_safe_remaining_secs: u16,
         breadcrumb: u64,
         f: F,
-    ) -> Result<R, Error>
+    ) -> Result<R, E>
     where
         N: Networks,
-        F: FnOnce(&CommissioningHandover<'_>) -> Result<R, Error>,
+        F: FnOnce(&CommissioningHandover<'_>) -> Result<R, E>,
     {
         let handover = CommissioningHandover {
             version: HANDOVER_VERSION,
@@ -557,13 +592,19 @@ mod tests {
             breadcrumb: 0,
         };
 
-        assert!(handover.validate().is_err());
+        assert_eq!(
+            handover.validate().unwrap_err().code(),
+            HandoverErrorCode::Invalid
+        );
 
         let handover = CommissioningHandover {
             version: HANDOVER_VERSION,
             ..handover
         };
-        assert!(handover.validate().is_err());
+        assert_eq!(
+            handover.validate().unwrap_err().code(),
+            HandoverErrorCode::Invalid
+        );
 
         let admin = [AclEntry::new(None, Privilege::ADMIN, AuthMode::Case)];
         let handover = CommissioningHandover {
@@ -572,5 +613,11 @@ mod tests {
         };
         assert!(handover.validate().is_ok());
         assert!(handover.wifi_networks.is_empty().unwrap());
+    }
+
+    #[test]
+    fn tlv_error_is_malformed() {
+        let err: HandoverError = TlvError::new(TlvErrorCode::TypeMismatch).into();
+        assert_eq!(err.code(), HandoverErrorCode::Malformed);
     }
 }

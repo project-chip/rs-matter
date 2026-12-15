@@ -666,16 +666,7 @@ impl ClusterHandler for NocHandler<'_> {
                 let fab_idx = NonZeroU8::new(sess.get_local_fabric_idx())
                     .ok_or(ErrorCode::GennCommInvalidAuthentication)?;
 
-                let fabric = state
-                    .fabrics
-                    .update_label(fab_idx, request.label()?)
-                    .map_err(|e| {
-                        if e.code() == ErrorCode::Invalid {
-                            ErrorCode::NocLabelConflict.into()
-                        } else {
-                            e
-                        }
-                    })?;
+                let fabric = state.fabrics.update_label(fab_idx, request.label()?)?;
 
                 updated_fab_idx = Some(fabric.fab_idx().get());
 
@@ -752,13 +743,13 @@ impl ClusterHandler for NocHandler<'_> {
         GenCommHandler::with_armed_failsafe(self.matter, &ctx, |state, _| {
             let sess = ctx.transaction_id().session(state.sessions);
 
-            state.failsafe.add_trusted_root_cert(
+            Ok(state.failsafe.add_trusted_root_cert(
                 ctx.crypto(),
                 state.rtc.utc_time(),
                 sess.get_session_mode(),
                 request.root_ca_certificate()?.0,
                 &mut buf,
-            )
+            )?)
         })
     }
 

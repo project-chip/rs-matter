@@ -19,8 +19,9 @@
 //! the code on top only provides the data model, the storage and a network driver.
 //!
 //! A driver brings up a network for as long as it runs a task of the stack, and hands it
-//! the objects of that network. See `EthernetDriver`, `WifiDriver`, `ThreadDriver`
-//! and `GattDriver`, and the `Preexisting*` types for a network which is already up.
+//! the objects of that network. See `EthernetDriver`, `WifiDriver`, `ThreadDriver`,
+//! `WifiNoNetCommDriver`, `ThreadNoNetCommDriver` and `GattDriver`, and the `Preexisting*`
+//! types for a network which is already up.
 #![cfg_attr(not(feature = "std"), no_std)]
 #![allow(async_fn_in_trait)]
 #![allow(unknown_lints)]

@@ -19,12 +19,13 @@
 
 use cfg_if::cfg_if;
 
-use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
+use crate::tlv::{FromTLV, TLVElement, TLVTag, TlvError, TlvErrorCode, ToTLV};
 use crate::utils::cell::RefCell;
-use crate::utils::error::Error;
+use crate::utils::error::{Error, ErrorCode};
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
+use crate::Loggable;
 
 #[cfg(feature = "std")]
 pub use fileio::*;
@@ -232,6 +233,73 @@ const SUBSCRIPTION_RANGE_PINNED: () = ::core::assert!(
 const _: () = SINGLETON_KEYS_FIT;
 const _: () = SUBSCRIPTION_RANGE_PINNED;
 
+rs_matter_utils::error_type!(
+    /// The error of a `KvBlobStore`, and of storing or loading a value with
+    /// `Persist`.
+    pub PersistError, PersistErrorCode
+);
+
+/// The errors of a `KvBlobStore`, and of storing or loading a value with
+/// `Persist`.
+///
+/// A `KvBlobStore` returns only `NoSpace`, `BufferTooSmall` and `Io`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[repr(u8)]
+pub enum PersistErrorCode {
+    // TODO: Until the legacy `ErrorCode` is gone, each code is written as the
+    // value of the legacy code it maps to, so that the bridge below compiles to
+    // nothing. The test `code_values` below checks the values. When the bridge
+    // goes, remove the values.
+    //
+    // `NoSpace` maps to the legacy `ResourceExhausted`, not to the legacy
+    // `NoSpace`: a cluster handler that returns the legacy `NoSpace` has its
+    // reply split into chunks by the Interaction Model.
+    /// The storage has no room for the value.
+    NoSpace = ErrorCode::ResourceExhausted as u8,
+    /// The value is larger than the buffer it is stored from or loaded into.
+    BufferTooSmall = ErrorCode::BufferTooSmall as u8,
+    /// The storage failed to read, write or remove, for any other reason, e.g.
+    /// a failure of the device, or a corruption the storage detects itself.
+    Io = ErrorCode::StdIoError as u8,
+    /// The value cannot be encoded or decoded as TLV. Only from `Persist`.
+    InvalidValue = ErrorCode::InvalidData as u8,
+}
+
+// TODO: Remove this bridge once all dependent crates have been refactored to
+// explicitly handle `PersistError`.
+impl From<PersistErrorCode> for ErrorCode {
+    fn from(value: PersistErrorCode) -> Self {
+        match value {
+            PersistErrorCode::NoSpace => ErrorCode::ResourceExhausted,
+            PersistErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
+            PersistErrorCode::Io => ErrorCode::StdIoError,
+            PersistErrorCode::InvalidValue => ErrorCode::InvalidData,
+        }
+    }
+}
+
+// For `Persist::store_tlv` and `Persist::load_tlv`. The TLV writer runs out of
+// room only in the buffer of `Persist`, which is too small for the value. Any
+// other TLV error is a value that cannot be encoded or decoded.
+rs_matter_utils::error_from!(TlvError => PersistError, |err| {
+    let code = match err.code() {
+        TlvErrorCode::NoSpace => PersistErrorCode::BufferTooSmall,
+        _ => PersistErrorCode::InvalidValue,
+    };
+
+    err.convert(code).into()
+});
+
+#[cfg(feature = "std")]
+impl From<std::io::Error> for PersistError {
+    rs_matter_utils::__error_track_caller! {
+        fn from(err: std::io::Error) -> Self {
+            crate::utils::error::Error2::new_with_source(PersistErrorCode::Io, err).into()
+        }
+    }
+}
+
 /// A trait representing a key-value BLOB storage.
 ///
 /// NOTE: For now, the trait is deliberately modeled as non-async, so that it can be used from
@@ -249,7 +317,7 @@ pub trait KvBlobStore {
     /// - `Ok(Some(&[u8]))` if the BLOB was successfully loaded,
     /// - `Ok(None)` if the BLOB with the specified key does not exist,
     /// - `Err` if an error occurred during loading.
-    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error>;
+    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, PersistError>;
 
     /// Store a BLOB with the specified key in the storage.
     ///
@@ -261,7 +329,7 @@ pub trait KvBlobStore {
     /// # Returns
     /// - `Ok(())` if the BLOB was successfully stored,
     /// - `Err` if an error occurred during storing.
-    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), Error>;
+    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), PersistError>;
 
     /// Remove a BLOB with the specified key from the storage.
     ///
@@ -272,36 +340,36 @@ pub trait KvBlobStore {
     /// # Returns
     /// - `Ok(())` if the BLOB was successfully removed or did not exist
     /// - `Err` if an error occurred during removing.
-    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), Error>;
+    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), PersistError>;
 }
 
 impl<T> KvBlobStore for &mut T
 where
     T: KvBlobStore,
 {
-    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, PersistError> {
         T::load(self, key, buf)
     }
 
-    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), Error> {
+    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), PersistError> {
         T::store(self, key, data, buf)
     }
 
-    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), Error> {
+    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), PersistError> {
         T::remove(self, key, buf)
     }
 }
 
 impl KvBlobStore for &mut dyn KvBlobStore {
-    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+    fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, PersistError> {
         (**self).load(key, buf)
     }
 
-    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), Error> {
+    fn store(&mut self, key: u16, data: &[u8], buf: &mut [u8]) -> Result<(), PersistError> {
         (**self).store(key, data, buf)
     }
 
-    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), Error> {
+    fn remove(&mut self, key: u16, buf: &mut [u8]) -> Result<(), PersistError> {
         (**self).remove(key, buf)
     }
 }
@@ -310,15 +378,19 @@ impl KvBlobStore for &mut dyn KvBlobStore {
 pub struct DummyKvBlobStore;
 
 impl KvBlobStore for DummyKvBlobStore {
-    fn load<'a>(&mut self, _key: u16, _buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+    fn load<'a>(
+        &mut self,
+        _key: u16,
+        _buf: &'a mut [u8],
+    ) -> Result<Option<&'a [u8]>, PersistError> {
         Ok(None)
     }
 
-    fn store(&mut self, _key: u16, _data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+    fn store(&mut self, _key: u16, _data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
         Ok(())
     }
 
-    fn remove(&mut self, _key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+    fn remove(&mut self, _key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
         Ok(())
     }
 }
@@ -417,11 +489,14 @@ where
     }
 
     /// Save a value in the storage with the specified key by calling the provided closure to serialize the value into a buffer.
-    pub fn store<F: FnOnce(&mut [u8]) -> Result<Option<usize>, Error>>(
-        &mut self,
-        key: u16,
-        f: F,
-    ) -> Result<(), Error> {
+    ///
+    /// The error is the one of the closure, which the errors of the storage
+    /// convert into.
+    pub fn store<E, F>(&mut self, key: u16, f: F) -> Result<(), E>
+    where
+        E: From<PersistError> + Loggable,
+        F: FnOnce(&mut [u8]) -> Result<Option<usize>, E>,
+    {
         let result = self.kvb.access(|kvb, buf| {
             if !buf.is_empty() {
                 // A no-op access (e.g. a dummy store with an empty buffer) skips persistence
@@ -438,7 +513,7 @@ where
     }
 
     /// Save a value that implements the `ToTLV` trait in the storage with the specified key.
-    pub fn store_tlv<T: ToTLV>(&mut self, key: u16, tlv: T) -> Result<(), Error> {
+    pub fn store_tlv<T: ToTLV>(&mut self, key: u16, tlv: T) -> Result<(), PersistError> {
         self.store(key, |buf| {
             let mut wb = WriteBuf::new(buf);
 
@@ -451,9 +526,13 @@ where
     /// Load a value from the storage with the specified key by calling the
     /// provided closure to deserialize it, or `None` if there is no value under
     /// that key.
-    pub fn load<T, F>(&mut self, key: u16, f: F) -> Result<Option<T>, Error>
+    ///
+    /// The error is the one of the closure, which the errors of the storage
+    /// convert into.
+    pub fn load<T, E, F>(&mut self, key: u16, f: F) -> Result<Option<T>, E>
     where
-        F: FnOnce(&[u8]) -> Result<T, Error>,
+        E: From<PersistError> + Loggable,
+        F: FnOnce(&[u8]) -> Result<T, E>,
     {
         let strict = self.strict;
 
@@ -473,17 +552,15 @@ where
 
     /// Load a value that implements the `FromTLV` trait from the storage with
     /// the specified key, or `None` if there is no value under that key.
-    pub fn load_tlv<T>(&mut self, key: u16) -> Result<Option<T>, Error>
+    pub fn load_tlv<T>(&mut self, key: u16) -> Result<Option<T>, PersistError>
     where
         T: for<'a> FromTLV<'a>,
     {
-        self.load(key, |data| {
-            T::from_tlv(&TLVElement::new(data)).map_err(Into::into)
-        })
+        self.load(key, |data| Ok(T::from_tlv(&TLVElement::new(data))?))
     }
 
     /// Remove the value with the specified key from the storage.
-    pub fn remove(&mut self, key: u16) -> Result<(), Error> {
+    pub fn remove(&mut self, key: u16) -> Result<(), PersistError> {
         let result = self.kvb.access(|kvb, buf| {
             if !buf.is_empty() {
                 // A no-op access (e.g. a dummy store with an empty buffer) skips persistence
@@ -505,7 +582,7 @@ where
     }
 
     /// Return `result` if strict, or log and ignore its error otherwise.
-    fn check(&self, key: u16, result: Result<(), Error>) -> Result<(), Error> {
+    fn check<E: Loggable>(&self, key: u16, result: Result<(), E>) -> Result<(), E> {
         match result {
             Err(e) if !self.strict => {
                 log_unwritable(key, &e);
@@ -523,18 +600,20 @@ where
 /// firmware) is logged here, leaving the caller to pick a fallback, since
 /// persisted state must not stop the node from booting. The BLOB is left in
 /// place, for the next store under `key` to replace.
-pub fn load_logged<'a, S, F, T>(
+pub fn load_logged<'a, S, E, F, T>(
     store: &mut S,
     key: u16,
     buf: &'a mut [u8],
     decode: F,
-) -> Result<Option<T>, Error>
+) -> Result<Option<T>, E>
 where
     S: KvBlobStore + ?Sized,
-    F: FnOnce(&'a [u8]) -> Result<T, Error>,
+    E: From<PersistError> + Loggable,
+    F: FnOnce(&'a [u8]) -> Result<T, E>,
 {
     let result = store
         .load(key, buf)
+        .map_err(|err| -> E { err.into() })
         .and_then(|data| data.map(decode).transpose());
 
     if let Err(e) = &result {
@@ -546,7 +625,7 @@ where
 
 #[cold]
 #[inline(never)]
-fn log_unwritable(key: u16, e: &Error) {
+fn log_unwritable<E: Loggable>(key: u16, e: &E) {
     error!(
         "Ignoring a failure to persist the value under key 0x{:x}: {:?}",
         key, e
@@ -555,7 +634,7 @@ fn log_unwritable(key: u16, e: &Error) {
 
 #[cold]
 #[inline(never)]
-fn log_unreadable(key: u16, e: &Error) {
+fn log_unreadable<E: Loggable>(key: u16, e: &E) {
     error!(
         "Ignoring the persisted value under key 0x{:x}, which cannot be loaded: {:?}",
         key, e
@@ -569,9 +648,7 @@ mod fileio {
     use std::io::{Read, Write};
     use std::path::{Path, PathBuf};
 
-    use crate::utils::error::{Error, ErrorCode};
-
-    use super::KvBlobStore;
+    use super::{KvBlobStore, PersistError, PersistErrorCode};
 
     extern crate std;
 
@@ -597,7 +674,7 @@ mod fileio {
         }
 
         /// Load a BLOB with the specified key from the directory.
-        pub fn load(&self, key: u16, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+        pub fn load(&self, key: u16, buf: &mut [u8]) -> Result<Option<usize>, PersistError> {
             let path = self.key_path(key);
 
             match File::open(path) {
@@ -611,7 +688,7 @@ mod fileio {
                             let mut probe = [0u8; 1];
 
                             if file.read(&mut probe)? != 0 {
-                                Err(ErrorCode::BufferTooSmall)?;
+                                Err(PersistErrorCode::BufferTooSmall)?;
                             }
 
                             break;
@@ -637,7 +714,7 @@ mod fileio {
         }
 
         /// Store a BLOB with the specified key in the directory.
-        pub fn store(&self, key: u16, data: &[u8]) -> Result<(), Error> {
+        pub fn store(&self, key: u16, data: &[u8]) -> Result<(), PersistError> {
             let path = self.key_path(key);
 
             std::fs::create_dir_all(unwrap!(path.parent()))?;
@@ -653,7 +730,7 @@ mod fileio {
 
         /// Remove a BLOB with the specified key from the directory.
         /// If the BLOB does not exist, this method does nothing.
-        pub fn remove(&self, key: u16) -> Result<(), Error> {
+        pub fn remove(&self, key: u16) -> Result<(), PersistError> {
             let path = self.key_path(key);
 
             if std::fs::remove_file(path).is_ok() {
@@ -675,15 +752,19 @@ mod fileio {
     }
 
     impl KvBlobStore for DirKvBlobStore {
-        fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+        fn load<'a>(
+            &mut self,
+            key: u16,
+            buf: &'a mut [u8],
+        ) -> Result<Option<&'a [u8]>, PersistError> {
             Ok(Self::load(self, key, buf)?.map(|len| &buf[..len]))
         }
 
-        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
             Self::store(self, key, data)
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
             Self::remove(self, key)
         }
     }
@@ -713,14 +794,14 @@ mod fileio {
         }
 
         /// Load a BLOB with the specified key from the file.
-        pub fn load(&mut self, key: u16, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+        pub fn load(&mut self, key: u16, buf: &mut [u8]) -> Result<Option<usize>, PersistError> {
             self.initialize()?;
 
             let blobs = self.blobs.as_ref().unwrap();
 
             if let Some(blob) = blobs.get(&key) {
                 if blob.len() > buf.len() {
-                    Err(ErrorCode::BufferTooSmall)?;
+                    Err(PersistErrorCode::BufferTooSmall)?;
                 }
 
                 buf[..blob.len()].copy_from_slice(blob);
@@ -732,7 +813,7 @@ mod fileio {
         }
 
         /// Store a BLOB with the specified key in the directory.
-        pub fn store(&mut self, key: u16, data: &[u8]) -> Result<(), Error> {
+        pub fn store(&mut self, key: u16, data: &[u8]) -> Result<(), PersistError> {
             self.initialize()?;
 
             let blobs = self.blobs.as_mut().unwrap();
@@ -744,7 +825,7 @@ mod fileio {
 
         /// Remove a BLOB with the specified key from the directory.
         /// If the BLOB does not exist, this method does nothing.
-        pub fn remove(&mut self, key: u16) -> Result<(), Error> {
+        pub fn remove(&mut self, key: u16) -> Result<(), PersistError> {
             self.initialize()?;
 
             let blobs = self.blobs.as_mut().unwrap();
@@ -754,7 +835,7 @@ mod fileio {
             Self::save_all(&self.path, blobs)
         }
 
-        fn initialize(&mut self) -> Result<(), Error> {
+        fn initialize(&mut self) -> Result<(), PersistError> {
             if self.blobs.is_none() {
                 let mut blobs = HashMap::new();
 
@@ -766,7 +847,7 @@ mod fileio {
             Ok(())
         }
 
-        fn load_all(path: &Path, blobs: &mut HashMap<u16, Vec<u8>>) -> Result<(), Error> {
+        fn load_all(path: &Path, blobs: &mut HashMap<u16, Vec<u8>>) -> Result<(), PersistError> {
             if let Ok(mut file) = File::open(path) {
                 loop {
                     let mut key_buf = [0; 2];
@@ -794,7 +875,7 @@ mod fileio {
             Ok(())
         }
 
-        fn save_all(path: &Path, blobs: &HashMap<u16, Vec<u8>>) -> Result<(), Error> {
+        fn save_all(path: &Path, blobs: &HashMap<u16, Vec<u8>>) -> Result<(), PersistError> {
             let mut file = File::create(path)?;
 
             for (key, data) in blobs {
@@ -814,15 +895,19 @@ mod fileio {
     }
 
     impl KvBlobStore for FileKvBlobStore {
-        fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+        fn load<'a>(
+            &mut self,
+            key: u16,
+            buf: &'a mut [u8],
+        ) -> Result<Option<&'a [u8]>, PersistError> {
             Ok(Self::load(self, key, buf)?.map(|len| &buf[..len]))
         }
 
-        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
             Self::store(self, key, data)
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
             Self::remove(self, key)
         }
     }
@@ -834,9 +919,7 @@ mod mem {
     use std::sync::{Arc, Mutex, PoisonError};
     use std::vec::Vec;
 
-    use crate::utils::error::Error;
-
-    use super::{KvBlobStore, KvBlobStoreAccess};
+    use super::{KvBlobStore, KvBlobStoreAccess, PersistError, PersistErrorCode};
 
     /// An in-memory `KvBlobStore`, for tests.
     ///
@@ -876,19 +959,26 @@ mod mem {
     }
 
     impl KvBlobStore for MemKvBlobStore {
-        fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
-            Ok(self
-                .blobs
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .get(&key)
-                .map(|data| {
-                    buf[..data.len()].copy_from_slice(data);
-                    &buf[..data.len()]
-                }))
+        fn load<'a>(
+            &mut self,
+            key: u16,
+            buf: &'a mut [u8],
+        ) -> Result<Option<&'a [u8]>, PersistError> {
+            let blobs = self.blobs.lock().unwrap_or_else(PoisonError::into_inner);
+
+            let Some(data) = blobs.get(&key) else {
+                return Ok(None);
+            };
+
+            let dst = buf
+                .get_mut(..data.len())
+                .ok_or(PersistErrorCode::BufferTooSmall)?;
+            dst.copy_from_slice(data);
+
+            Ok(Some(dst))
         }
 
-        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
             self.blobs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -897,7 +987,7 @@ mod mem {
             Ok(())
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
             self.blobs
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -949,7 +1039,10 @@ mod tests {
     use crate::utils::error::{Error, ErrorCode};
     use crate::utils::sync::blocking::Mutex;
 
-    use super::{DummyKvBlobStore, KvBlobStore, KvBlobStoreAccess, Persist, SharedKvBlobStore};
+    use super::{
+        DummyKvBlobStore, KvBlobStore, KvBlobStoreAccess, Persist, PersistError, PersistErrorCode,
+        SharedKvBlobStore,
+    };
 
     /// A minimal in-memory `KvBlobStore` whose contents can be inspected
     /// from outside via the shared `Rc`.
@@ -971,11 +1064,15 @@ mod tests {
     }
 
     impl KvBlobStore for MemKvBlobStore {
-        fn load<'a>(&mut self, key: u16, buf: &'a mut [u8]) -> Result<Option<&'a [u8]>, Error> {
+        fn load<'a>(
+            &mut self,
+            key: u16,
+            buf: &'a mut [u8],
+        ) -> Result<Option<&'a [u8]>, PersistError> {
             match self.blobs.borrow().get(&key) {
                 Some(v) => {
                     if v.len() > buf.len() {
-                        return Err(ErrorCode::NoSpace.into());
+                        return Err(PersistErrorCode::BufferTooSmall.into());
                     }
                     buf[..v.len()].copy_from_slice(v);
                     Ok(Some(&buf[..v.len()]))
@@ -984,15 +1081,15 @@ mod tests {
             }
         }
 
-        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), Error> {
+        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
             if self.fail_store {
-                return Err(ErrorCode::NoSpace.into());
+                return Err(PersistErrorCode::NoSpace.into());
             }
             self.blobs.borrow_mut().insert(key, data.to_vec());
             Ok(())
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
             self.blobs.borrow_mut().remove(&key);
             Ok(())
         }
@@ -1020,6 +1117,26 @@ mod tests {
         assert_eq!(super::BASIC_INFO_KEY, 256);
         assert!(super::REBOOT_COUNT_KEY < super::PERSISTENT_SUBSCRIPTIONS_START);
         assert!(super::KV_BUF_SIZE >= 1024);
+    }
+
+    #[test]
+    fn bridge_keeps_the_value() {
+        for code in [
+            PersistErrorCode::NoSpace,
+            PersistErrorCode::BufferTooSmall,
+            PersistErrorCode::Io,
+            PersistErrorCode::InvalidValue,
+        ] {
+            assert_eq!(ErrorCode::from(code) as u8, code as u8);
+        }
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn io_error_is_io() {
+        let err = PersistError::from(std::io::Error::other("disk on fire"));
+
+        assert_eq!(err.code(), PersistErrorCode::Io);
     }
 
     #[test]
@@ -1097,7 +1214,7 @@ mod tests {
                 buf[..4].copy_from_slice(&[1, 2, 3, 4]);
                 // Bytes beyond the returned length are scratch and must not be stored
                 buf[4] = 0xee;
-                Ok(Some(4))
+                Ok::<_, PersistError>(Some(4))
             })
             .unwrap();
 
@@ -1112,14 +1229,16 @@ mod tests {
         let shared = SharedKvBlobStore::new(mem.clone(), &buf);
         let mut persist = Persist::new(&shared);
 
-        persist.store(5, |_| Ok(Some(2))).unwrap();
+        persist
+            .store(5, |_| Ok::<_, PersistError>(Some(2)))
+            .unwrap();
         assert!(mem.get(5).is_some());
 
         // `None` is "nothing to persist": the existing value stays as-is
-        persist.store(5, |_| Ok(None)).unwrap();
+        persist.store(5, |_| Ok::<_, PersistError>(None)).unwrap();
         assert_eq!(mem.get(5).as_deref(), Some(&[0, 0][..]));
 
-        persist.store(6, |_| Ok(None)).unwrap();
+        persist.store(6, |_| Ok::<_, PersistError>(None)).unwrap();
         assert_eq!(mem.get(6), None);
         assert_eq!(mem.len(), 1);
     }
@@ -1133,14 +1252,18 @@ mod tests {
 
         // Serializer error
         let err = persist
-            .store(1, |_| Err::<Option<usize>, _>(ErrorCode::NoSpace.into()))
+            .store(1, |_| {
+                Err::<Option<usize>, Error>(ErrorCode::NoSpace.into())
+            })
             .unwrap_err();
         assert_eq!(err.code(), ErrorCode::NoSpace);
         assert_eq!(mem.len(), 0);
 
         // ... ignored unless strict
         Persist::new(&shared)
-            .store(1, |_| Err::<Option<usize>, _>(ErrorCode::NoSpace.into()))
+            .store(1, |_| {
+                Err::<Option<usize>, Error>(ErrorCode::NoSpace.into())
+            })
             .unwrap();
         assert_eq!(mem.len(), 0);
 
@@ -1151,11 +1274,15 @@ mod tests {
         };
         let shared = SharedKvBlobStore::new(failing, &buf);
         let mut persist = Persist::strict(&shared);
-        let err = persist.store(1, |_| Ok(Some(1))).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::NoSpace);
+        let err = persist
+            .store(1, |_| Ok::<_, PersistError>(Some(1)))
+            .unwrap_err();
+        assert_eq!(err.code(), PersistErrorCode::NoSpace);
 
         // ... ignored unless strict
-        Persist::new(&shared).store(1, |_| Ok(Some(1))).unwrap();
+        Persist::new(&shared)
+            .store(1, |_| Ok::<_, PersistError>(Some(1)))
+            .unwrap();
     }
 
     #[test]
@@ -1218,11 +1345,28 @@ mod tests {
             .store(0x1003, |buf| {
                 let mut wb = crate::utils::storage::WriteBuf::new(buf);
                 big.to_tlv(&TLVTag::Anonymous, &mut wb)?;
-                Ok(Some(wb.get_tail()))
+                Ok::<_, PersistError>(Some(wb.get_tail()))
             })
             .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::NoSpace);
+        assert_eq!(err.code(), PersistErrorCode::BufferTooSmall);
         assert_eq!(mem.get(0x1003), None);
+    }
+
+    #[test]
+    fn persist_load_tlv_of_an_undecodable_value_is_invalid() {
+        let mut mem = MemKvBlobStore::default();
+        let buf = Mutex::new(RefCell::new([0u8; 32]));
+
+        // A `u8` stored where a `bool` is loaded
+        mem.store(1, &[0x04, 42], &mut []).unwrap();
+
+        let shared = SharedKvBlobStore::new(mem, &buf);
+
+        let err = Persist::strict(&shared).load_tlv::<bool>(1).unwrap_err();
+        assert_eq!(err.code(), PersistErrorCode::InvalidValue);
+
+        // ... read as absent unless strict
+        assert_eq!(Persist::new(&shared).load_tlv::<bool>(1).unwrap(), None);
     }
 
     #[test]
@@ -1262,8 +1406,7 @@ mod tests {
 
     #[cfg(feature = "std")]
     mod fileio {
-        use super::super::{DirKvBlobStore, FileKvBlobStore, KvBlobStore};
-        use crate::utils::error::ErrorCode;
+        use super::super::{DirKvBlobStore, FileKvBlobStore, KvBlobStore, PersistErrorCode};
 
         fn exercise(store: &mut dyn KvBlobStore) {
             let mut buf = [0u8; 64];
@@ -1289,7 +1432,7 @@ mod tests {
             let mut small = [0u8; 10];
             assert_eq!(
                 store.load(2, &mut small).unwrap_err().code(),
-                ErrorCode::BufferTooSmall
+                PersistErrorCode::BufferTooSmall
             );
             // Remove (twice) then load
             store.remove(1, &mut buf).unwrap();

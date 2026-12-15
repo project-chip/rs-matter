@@ -299,7 +299,9 @@ impl<'a> GroupcastHandler<'a> {
             return Err(ErrorCode::NotFound.into());
         }
 
-        fabric.groups_mut().key_map_set_group(group_id, key_set_id)
+        Ok(fabric
+            .groups_mut()
+            .key_map_set_group(group_id, key_set_id)?)
     }
 
     /// Serialize one `Membership` list entry.

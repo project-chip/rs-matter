@@ -35,7 +35,9 @@ use crate::fabric::Fabrics;
 use crate::group_keys::KeySet;
 use crate::mrp::{self, ReliableMessage};
 #[cfg(feature = "groups")]
-use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist, GROUP_DATA_COUNTER_KEY};
+use crate::persist::{
+    KvBlobStore, KvBlobStoreAccess, Persist, PersistError, PersistErrorCode, GROUP_DATA_COUNTER_KEY,
+};
 use crate::sc::{SessionParameters, DEFAULT_MAX_TCP_MESSAGE_SIZE};
 use crate::utils::init::{init, Init, IntoFallibleInit};
 use crate::utils::storage::{ParseBuf, Vec, WriteBuf};
@@ -1473,8 +1475,9 @@ impl Sessions {
     /// its whole range, so no value is certain to be past the previous run's.
     pub fn load_persist<S: KvBlobStoreAccess>(&mut self, kv: S) -> Result<(), Error> {
         let boundary = Persist::new(kv).load(GROUP_DATA_COUNTER_KEY, |data| {
-            Ok(u32::from_le_bytes(
-                data.try_into().map_err(|_| ErrorCode::InvalidData)?,
+            Ok::<_, PersistError>(u32::from_le_bytes(
+                data.try_into()
+                    .map_err(|_| PersistErrorCode::InvalidValue)?,
             ))
         })?;
 

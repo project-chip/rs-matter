@@ -437,7 +437,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
 
         let persisted = self.with_state(|state| state.persisted(self.current_level()));
 
-        Persist::new(kv).store_tlv(self.kv_key, persisted)
+        Ok(Persist::new(kv).store_tlv(self.kv_key, persisted)?)
     }
 
     /// Apply the `StartUpCurrentLevel` attribute and set the device to the
@@ -485,7 +485,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
 
         ctx.notify_cluster_changed(self.endpoint_id, Self::CLUSTER.id);
 
-        Persist::new(ctx.kv()).remove(self.kv_key)
+        Ok(Persist::new(ctx.kv()).remove(self.kv_key)?)
     }
 
     /// Adapt the handler instance to the generic `rs-matter` `Handler` trait

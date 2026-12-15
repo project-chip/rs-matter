@@ -86,7 +86,8 @@ impl<const N: usize> Bump<N> {
     /// will get their memory corrupted and overwritten with new objects.
     ///
     /// Make sure that NO previously allocated objects are still in use
-    /// when calling this method.
+    /// when calling this method. A pinned object (see `pin_alloc`) must have been dropped,
+    /// not forgotten: `Pin` requires that its memory is not reused before it is dropped.
     pub unsafe fn reset(&self) {
         self.inner.lock(|inner| inner.offset.set(0));
     }
@@ -219,35 +220,48 @@ impl<const N: usize> Bump<N> {
     // Not generic over the allocated type, so all allocations share one copy of this code.
     #[inline(never)]
     fn reserve_raw(&self, size: usize, align: usize, location: &str) -> NonNull<u8> {
-        self.inner.lock(|inner| {
+        // Logged outside the lock, which is a critical section with `send-sync` on bare metal
+        let (offset, slot) = self.inner.lock(|inner| {
             let offset = inner.offset.get();
-
-            info!(
-                "BUMP[{}]: {}b (U:{}b/F:{}b)",
-                location,
-                size,
-                offset,
-                N - offset
-            );
 
             if size == 0 {
                 // Safety: `align` is a power of two, so it is not zero
-                return unsafe { NonNull::new_unchecked(core::ptr::without_provenance_mut(align)) };
+                let slot =
+                    unsafe { NonNull::new_unchecked(core::ptr::without_provenance_mut(align)) };
+
+                return (offset, Some(slot));
             }
 
             let memory = inner.memory.get().cast::<u8>();
 
             let start = offset + ((memory.addr() + offset).wrapping_neg() & (align - 1));
             if start > N || N - start < size {
-                panic!("Out of bump memory");
+                return (offset, None);
             }
 
             inner.offset.set(start + size);
 
             // Safety: `start < N`, so the pointer is within the arena. The memory past `offset`
             // is not referenced by any previously handed out slot.
-            unsafe { NonNull::new_unchecked(memory.add(start)) }
-        })
+            (
+                offset,
+                Some(unsafe { NonNull::new_unchecked(memory.add(start)) }),
+            )
+        });
+
+        info!(
+            "BUMP[{}]: {}b (U:{}b/F:{}b)",
+            location,
+            size,
+            offset,
+            N - offset
+        );
+
+        let Some(slot) = slot else {
+            panic!("Out of bump memory");
+        };
+
+        slot
     }
 }
 

@@ -17,15 +17,15 @@
 
 use core::num::NonZeroU8;
 
-use crate::cert::{CertRef, MAX_CERT_TLV_LEN};
+use crate::cert::{CertError, CertRef, MAX_CERT_TLV_LEN};
 use crate::crypto::{
-    CanonAeadKeyRef, CanonPkcSecretKey, CanonPkcSecretKeyRef, Crypto, PublicKey, SecretKey,
-    SigningSecretKey, PKC_SECRET_KEY_ZEROED,
+    CanonAeadKeyRef, CanonPkcSecretKey, CanonPkcSecretKeyRef, Crypto, CryptoError, PublicKey,
+    SecretKey, SigningSecretKey, PKC_SECRET_KEY_ZEROED,
 };
 use crate::dm::ROOT_ENDPOINT_ID;
-use crate::dm::{ClusterId, EndptId, HandlerContext, LifecycleOp};
-use crate::error::{Error, ErrorCode};
-use crate::fabric::{Fabric, Fabrics};
+use crate::dm::{ClusterId, DmError, DmErrorCode, EndptId, HandlerContext, LifecycleOp};
+use crate::error::ErrorCode;
+use crate::fabric::{Fabric, FabricError, FabricErrorCode, Fabrics};
 use crate::im::ImStatusErrorCode;
 use crate::persist::KvBlobStoreAccess;
 use crate::session::SessionMode;
@@ -35,6 +35,127 @@ use crate::utils::epoch::UtcTime;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
 use crate::utils::timers::{Duration, Instant};
+
+rs_matter_utils::error_type!(
+    /// The error of the commissioning fail-safe.
+    pub FailSafeError, FailSafeErrorCode
+);
+
+/// The errors of the commissioning fail-safe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FailSafeErrorCode {
+    /// The fail-safe is not armed.
+    FailSafeRequired,
+    /// The fail-safe cannot be armed now: over CASE while a commissioning
+    /// window is open, or for a resumed commissioning while it is armed.
+    Busy,
+    /// The session is plain text, or the command needs a CASE session.
+    InvalidAuthentication,
+    /// The fail-safe was armed by another fabric.
+    ArmedForOtherFabric,
+    /// The command is out of order in the fail-safe, e.g. a second `AddNOC`.
+    OutOfSequence,
+    /// No `CSRRequest` was received in the fail-safe.
+    MissingCsr,
+    /// The root certificate does not verify, allows more than one
+    /// intermediate CA, or is too large.
+    InvalidRootCert,
+    /// The NOC chain does not verify.
+    InvalidNoc,
+    /// The public key of the NOC is not the one of the `CSRRequest`.
+    InvalidPublicKey,
+    /// A fabric with the same ID and root exists, or `UpdateNOC` changes the
+    /// fabric ID.
+    FabricConflict,
+    /// The `CaseAdminSubject` is neither a node ID nor a CAT.
+    InvalidAdminSubject,
+    /// A certificate that verified cannot be read, e.g. its fabric ID.
+    InvalidCert,
+    /// A cryptographic operation failed, e.g. generating the key of a
+    /// `CSRRequest`.
+    Crypto,
+    /// An error of the fabric table.
+    Fabric(FabricErrorCode),
+}
+
+// TODO: Remove this bridge once all dependent crates have been refactored to
+// explicitly handle `FailSafeError`.
+//
+// Each code maps to the legacy code that was raised for the same failure, so
+// that the status a peer gets, and the codes that `rs-matter-dm` matches on,
+// stay as they were.
+impl From<FailSafeErrorCode> for ErrorCode {
+    fn from(value: FailSafeErrorCode) -> Self {
+        match value {
+            FailSafeErrorCode::FailSafeRequired => ErrorCode::FailSafeRequired,
+            FailSafeErrorCode::Busy => ErrorCode::Busy,
+            FailSafeErrorCode::InvalidAuthentication => ErrorCode::GennCommInvalidAuthentication,
+            FailSafeErrorCode::ArmedForOtherFabric => ErrorCode::NocInvalidFabricIndex,
+            FailSafeErrorCode::OutOfSequence => ErrorCode::ConstraintError,
+            FailSafeErrorCode::MissingCsr => ErrorCode::NocMissingCsr,
+            FailSafeErrorCode::InvalidRootCert => ErrorCode::InvalidCommand,
+            FailSafeErrorCode::InvalidNoc => ErrorCode::NocInvalidNoc,
+            FailSafeErrorCode::InvalidPublicKey => ErrorCode::NocInvalidPublicKey,
+            FailSafeErrorCode::FabricConflict => ErrorCode::NocFabricConflict,
+            FailSafeErrorCode::InvalidAdminSubject => ErrorCode::NocInvalidAdminSubject,
+            FailSafeErrorCode::InvalidCert | FailSafeErrorCode::Crypto => ErrorCode::InvalidData,
+            FailSafeErrorCode::Fabric(code) => code.into(),
+        }
+    }
+}
+
+impl From<FabricErrorCode> for FailSafeErrorCode {
+    fn from(value: FabricErrorCode) -> Self {
+        Self::Fabric(value)
+    }
+}
+
+// A fabric error keeps its code, e.g. so that a fabric that is not found is
+// still answered with `NOT_FOUND`.
+rs_matter_utils::error_from!(FabricError => FailSafeError);
+
+// No caller acts on the code of a certificate or crypto error that the
+// fail-safe meets, so each becomes one code. With `alloc` and `backtrace`, the
+// error is kept as the source.
+rs_matter_utils::error_from!(CertError => FailSafeError, |err| {
+    err.convert(FailSafeErrorCode::InvalidCert).into()
+});
+rs_matter_utils::error_from!(CryptoError => FailSafeError, |err| {
+    err.convert(FailSafeErrorCode::Crypto).into()
+});
+
+/// For the cluster handlers of `rs-matter-dm`: each code becomes the status
+/// that the peer gets for it.
+///
+/// The commissioning commands answer some codes with a status code of their
+/// cluster, e.g. `InvalidNoc`. Those codes become `FAILURE` here: the handlers
+/// pick the cluster's status code before they convert.
+impl From<FailSafeErrorCode> for DmErrorCode {
+    fn from(value: FailSafeErrorCode) -> Self {
+        let status = match value {
+            FailSafeErrorCode::FailSafeRequired => ImStatusErrorCode::FailSafeRequired,
+            FailSafeErrorCode::Busy => ImStatusErrorCode::Busy,
+            FailSafeErrorCode::OutOfSequence => ImStatusErrorCode::ConstraintError,
+            FailSafeErrorCode::InvalidRootCert => ImStatusErrorCode::InvalidCommand,
+            FailSafeErrorCode::Fabric(code) => return code.into(),
+            FailSafeErrorCode::InvalidAuthentication
+            | FailSafeErrorCode::ArmedForOtherFabric
+            | FailSafeErrorCode::MissingCsr
+            | FailSafeErrorCode::InvalidNoc
+            | FailSafeErrorCode::InvalidPublicKey
+            | FailSafeErrorCode::FabricConflict
+            | FailSafeErrorCode::InvalidAdminSubject
+            | FailSafeErrorCode::InvalidCert
+            | FailSafeErrorCode::Crypto => ImStatusErrorCode::Failure,
+        };
+
+        DmErrorCode::Status(status)
+    }
+}
+
+// With `alloc` and `backtrace`, the `FailSafeError` is kept as the source.
+rs_matter_utils::error_from!(FailSafeError => DmError);
 
 bitflags! {
     #[repr(transparent)]
@@ -87,23 +208,6 @@ impl ArmedCtx {
 pub enum State {
     Idle,
     Armed(ArmedCtx),
-}
-
-pub enum IMError {
-    Error(Error),
-    Status(ImStatusErrorCode),
-}
-
-impl From<Error> for IMError {
-    fn from(e: Error) -> Self {
-        IMError::Error(e)
-    }
-}
-
-impl From<ImStatusErrorCode> for IMError {
-    fn from(e: ImStatusErrorCode) -> Self {
-        IMError::Status(e)
-    }
 }
 
 /// Default fail-safe expiry length used when the device implicitly arms the
@@ -199,7 +303,7 @@ impl FailSafe {
         kv: S,
         mdns_notif: impl FnMut(),
         notify_change: impl FnMut(EndptId, ClusterId),
-    ) -> Result<Option<Expiry>, Error>
+    ) -> Result<Option<Expiry>, FailSafeError>
     where
         S: KvBlobStoreAccess,
     {
@@ -237,7 +341,7 @@ impl FailSafe {
         kv: S,
         mut mdns_notif: impl FnMut(),
         mut notify_change: impl FnMut(EndptId, ClusterId),
-    ) -> Result<Option<Expiry>, Error>
+    ) -> Result<Option<Expiry>, FailSafeError>
     where
         S: KvBlobStoreAccess,
     {
@@ -256,12 +360,12 @@ impl FailSafe {
         kv.access(|mut kv, buf| {
             if let Some(fab_idx) = NonZeroU8::new(fab_idx_raw) {
                 fabrics.remove(fab_idx)?;
-                fabrics.add_load(fab_idx.get(), &mut kv, buf)?;
+                fabrics.add_load(fab_idx.get(), &mut kv, buf);
 
                 removed_fabric = fabrics.get(fab_idx).is_none().then_some(fab_idx);
             }
 
-            Ok::<_, Error>(())
+            Ok::<_, FailSafeError>(())
         })?;
 
         // Any PASE session that was in flight under this fail-safe is
@@ -297,21 +401,21 @@ impl FailSafe {
         breadcrumb: u64,
         session_mode: &SessionMode,
         comm_window_open: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), FailSafeError> {
         if matches!(self.state, State::Idle) {
             if matches!(session_mode, SessionMode::PlainText) {
                 // Only PASE and CASE sessions supported
-                return Err(ErrorCode::GennCommInvalidAuthentication.into());
+                return Err(FailSafeErrorCode::InvalidAuthentication.into());
             }
 
             if comm_window_open && matches!(session_mode, SessionMode::Case { .. }) {
                 // Cannot arm via CASE while there's an active window
-                return Err(ErrorCode::Busy.into());
+                return Err(FailSafeErrorCode::Busy.into());
             }
 
             // if !comm_window_open && !matches!(session_mode, SessionMode::Case { .. }) {
             //     // Cannot arm via PASE if there is no active commissioning window
-            //     return Err(ErrorCode::GennCommInvalidAuthentication.into());
+            //     return Err(FailSafeErrorCode::InvalidAuthentication.into());
             // }
 
             if timeout_secs == 0 {
@@ -361,24 +465,25 @@ impl FailSafe {
         &mut self,
         session_mode: &SessionMode,
         fabrics: &'a mut Fabrics,
-    ) -> Result<&'a mut Fabric, Error> {
+    ) -> Result<&'a mut Fabric, FailSafeError> {
         self.disarm_with(session_mode, fabrics, |_| Ok(()))
     }
 
     /// Like [`Self::disarm`], running `commit` on the fabric first. If `commit`
     /// fails, the fail-safe stays armed, for its expiry to revert the fabric.
-    pub fn disarm_with<'a, F>(
+    pub fn disarm_with<'a, F, E>(
         &mut self,
         session_mode: &SessionMode,
         fabrics: &'a mut Fabrics,
         commit: F,
-    ) -> Result<&'a mut Fabric, Error>
+    ) -> Result<&'a mut Fabric, E>
     where
-        F: FnOnce(&Fabric) -> Result<(), Error>,
+        F: FnOnce(&Fabric) -> Result<(), E>,
+        E: From<FailSafeError>,
     {
         if matches!(self.state, State::Idle) {
             error!("Received Fail-Safe Disarm without it being armed");
-            return Err(ErrorCode::FailSafeRequired.into());
+            return Err(FailSafeError::from(FailSafeErrorCode::FailSafeRequired).into());
         }
 
         // Has to be a CASE session
@@ -391,7 +496,9 @@ impl FailSafe {
             NocFlags::empty(),
         )?;
 
-        let fabric = fabrics.fabric_mut(fab_idx)?;
+        let fabric = fabrics
+            .fabric_mut(fab_idx)
+            .map_err(|err| -> FailSafeError { err.into() })?;
 
         commit(fabric)?;
 
@@ -475,7 +582,7 @@ impl FailSafe {
                 .intersects(NocFlags::ADD_NOC_RECVD | NocFlags::UPDATE_NOC_RECVD)
     }
 
-    pub fn check_armed(&self, session_mode: &SessionMode) -> Result<(), Error> {
+    pub fn check_armed(&self, session_mode: &SessionMode) -> Result<(), FailSafeError> {
         self.check_state(
             session_mode,
             NocFlags::empty(),
@@ -491,7 +598,7 @@ impl FailSafe {
         session_mode: &SessionMode,
         root_ca: &[u8],
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), FailSafeError> {
         self.check_state(
             session_mode,
             NocFlags::empty(),
@@ -504,13 +611,13 @@ impl FailSafe {
         // the certificate's signature). Any decode or signature failure must
         // surface as `INVALID_COMMAND` per Matter Core spec
         // (`AddTrustedRootCertificate`), not as the generic `Failure` we'd
-        // otherwise get from `ErrorCode::InvalidSignature`.
+        // otherwise get from the `CertError`.
         {
             let root_ref = CertRef::new(TLVElement::new(root_ca));
             root_ref
                 .verify_chain_start(&crypto, time)
                 .finalise(buf)
-                .map_err(|_| ErrorCode::InvalidCommand)?;
+                .map_err(|_| FailSafeErrorCode::InvalidRootCert)?;
 
             // Matter spec extra: an RCAC SHALL NOT carry a
             // `pathLenConstraint` greater than `1` — the deepest valid
@@ -519,10 +626,10 @@ impl FailSafe {
             // `ValidateChipRCAC`.
             if let Some(path_len) = root_ref
                 .basic_constraints_path_len()
-                .map_err(|_| ErrorCode::InvalidCommand)?
+                .map_err(|_| FailSafeErrorCode::InvalidRootCert)?
             {
                 if path_len > 1 {
-                    Err(ErrorCode::InvalidCommand)?;
+                    Err(FailSafeErrorCode::InvalidRootCert)?;
                 }
             }
         }
@@ -530,7 +637,7 @@ impl FailSafe {
         self.root_ca.clear();
         self.root_ca
             .extend_from_slice(root_ca)
-            .map_err(|_| ErrorCode::InvalidCommand)?;
+            .map_err(|_| FailSafeErrorCode::InvalidRootCert)?;
 
         self.add_flags(NocFlags::ADD_ROOT_CERT_RECVD);
 
@@ -541,7 +648,7 @@ impl FailSafe {
         &mut self,
         crypto: C,
         session_mode: &SessionMode,
-    ) -> Result<CanonPkcSecretKeyRef<'_>, Error> {
+    ) -> Result<CanonPkcSecretKeyRef<'_>, FailSafeError> {
         self.check_state(
             session_mode,
             NocFlags::empty(),
@@ -561,7 +668,7 @@ impl FailSafe {
         &mut self,
         crypto: C,
         session_mode: &SessionMode,
-    ) -> Result<CanonPkcSecretKeyRef<'_>, Error> {
+    ) -> Result<CanonPkcSecretKeyRef<'_>, FailSafeError> {
         // Must be a CASE session
         Self::get_case_fab_idx(session_mode)?;
 
@@ -592,7 +699,7 @@ impl FailSafe {
         noc: &[u8],
         buf: &mut [u8],
         mut mdns_notif: impl FnMut(),
-    ) -> Result<&'a mut Fabric, Error> {
+    ) -> Result<&'a mut Fabric, FailSafeError> {
         let fab_idx = Self::get_case_fab_idx(session_mode)?;
 
         // `UpdateNOC` only requires the corresponding `CSRRequest` (with
@@ -627,7 +734,7 @@ impl FailSafe {
             // staged root) is reported as `kInvalidNOC` cluster status per
             // Matter Core spec (`UpdateNOC`).
             Self::validate_certs(&crypto, time, &noc_ref, icac_ref.as_ref(), &root_ref, buf)
-                .map_err(|_| ErrorCode::NocInvalidNoc)?;
+                .map_err(|_| FailSafeErrorCode::InvalidNoc)?;
 
             // The NOC's public key must match the public key derived from
             // the most recent `CSRRequest(isForUpdateNOC=true)` (Matter
@@ -638,7 +745,7 @@ impl FailSafe {
                 .pub_key()?
                 .write_canon(&mut csr_pubkey)?;
             if csr_pubkey.access().as_slice() != noc_ref.pubkey()? {
-                Err(ErrorCode::NocInvalidPublicKey)?;
+                Err(FailSafeErrorCode::InvalidPublicKey)?;
             }
 
             // Check that the fabric ID in the NOC matches the fabric
@@ -649,7 +756,7 @@ impl FailSafe {
             let fabric = fabrics.fabric(fab_idx)?;
 
             if fabric_id != fabric.fabric_id() {
-                Err(ErrorCode::NocFabricConflict)?;
+                Err(FailSafeErrorCode::FabricConflict)?;
             }
         }
 
@@ -692,7 +799,7 @@ impl FailSafe {
         case_admin_subject: u64,
         buf: &mut [u8],
         mut mdns_notif: impl FnMut(),
-    ) -> Result<&'a mut Fabric, Error> {
+    ) -> Result<&'a mut Fabric, FailSafeError> {
         self.check_state(
             session_mode,
             NocFlags::ADD_ROOT_CERT_RECVD | NocFlags::ADD_CSR_REQ_RECVD,
@@ -705,7 +812,7 @@ impl FailSafe {
         // (`AddNOC`). Anything else (most commonly 0) is reported as
         // `kInvalidAdminSubject` cluster status.
         if !crate::acl::is_node(case_admin_subject) && !crate::acl::is_noc_cat(case_admin_subject) {
-            Err(ErrorCode::NocInvalidAdminSubject)?;
+            Err(FailSafeErrorCode::InvalidAdminSubject)?;
         }
 
         // `self.secret_key` was stashed by `add_csr_req`
@@ -720,24 +827,16 @@ impl FailSafe {
             buf,
         )?;
 
-        let fabric = fabrics
-            .add(
-                &crypto,
-                self.secret_key.reference(),
-                &self.root_ca,
-                noc,
-                icac.unwrap_or(&[]),
-                Some(CanonAeadKeyRef::try_new(ipk)?),
-                vendor_id,
-                case_admin_subject,
-            )
-            .map_err(|e| {
-                if e.code() == ErrorCode::ResourceExhausted {
-                    ErrorCode::NocFabricTableFull.into()
-                } else {
-                    e
-                }
-            })?;
+        let fabric = fabrics.add(
+            &crypto,
+            self.secret_key.reference(),
+            &self.root_ca,
+            noc,
+            icac.unwrap_or(&[]),
+            Some(CanonAeadKeyRef::try_new(ipk)?),
+            vendor_id,
+            case_admin_subject,
+        )?;
 
         info!(
             "Added operational fabric with local index {}",
@@ -794,9 +893,9 @@ impl FailSafe {
         fab_idx: NonZeroU8,
         timeout_secs: u16,
         breadcrumb: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<(), FailSafeError> {
         if !matches!(self.state, State::Idle) {
-            return Err(ErrorCode::Busy.into());
+            return Err(FailSafeErrorCode::Busy.into());
         }
 
         self.state = State::Armed(ArmedCtx::new(
@@ -823,7 +922,7 @@ impl FailSafe {
         noc: &[u8],
         secret_key: CanonPkcSecretKeyRef<'_>,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), FailSafeError> {
         let noc_ref = CertRef::new(TLVElement::new(noc));
         let icac_ref = icac.map(|icac| CertRef::new(TLVElement::new(icac)));
         let root_ref = CertRef::new(TLVElement::new(root_ca));
@@ -833,7 +932,7 @@ impl FailSafe {
         // staged root) is reported as `kInvalidNOC` cluster status per
         // Matter Core spec (`AddNOC`).
         Self::validate_certs(crypto, time, &noc_ref, icac_ref.as_ref(), &root_ref, buf)
-            .map_err(|_| ErrorCode::NocInvalidNoc)?;
+            .map_err(|_| FailSafeErrorCode::InvalidNoc)?;
 
         // The NOC's public key must match the public key derived from
         // the most recent `CSRRequest` (Matter Core spec).
@@ -843,7 +942,7 @@ impl FailSafe {
             .pub_key()?
             .write_canon(&mut csr_pubkey)?;
         if csr_pubkey.access().as_slice() != noc_ref.pubkey()? {
-            Err(ErrorCode::NocInvalidPublicKey)?;
+            Err(FailSafeErrorCode::InvalidPublicKey)?;
         }
 
         // Check that there is no fabric with the same fabric ID and root cert pubkey
@@ -860,7 +959,7 @@ impl FailSafe {
                 if root_cert_pubkey == f_root_pubkey {
                     // A fabric with the same ID and root cert pubkey already exists,
                     // which means that this NOC cannot be accepted
-                    Err(ErrorCode::NocFabricConflict)?;
+                    Err(FailSafeErrorCode::FabricConflict)?;
                 }
             }
         }
@@ -876,7 +975,7 @@ impl FailSafe {
         icac: Option<&CertRef>,
         root: &CertRef,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), FailSafeError> {
         let mut verifier = noc.verify_chain_start(crypto, time);
 
         if let Some(icac) = icac {
@@ -885,7 +984,7 @@ impl FailSafe {
             // the spec requires the ICAC to be a separate CA cert
             // (i.e. not self-signed).
             if icac.is_self_signed()? {
-                return Err(ErrorCode::InvalidData.into());
+                return Err(FailSafeErrorCode::InvalidNoc.into());
             }
             verifier = verifier.add_cert(icac, buf)?;
         }
@@ -893,12 +992,12 @@ impl FailSafe {
         Ok(verifier.add_cert(root, buf)?.finalise(buf)?)
     }
 
-    fn get_case_fab_idx(session_mode: &SessionMode) -> Result<NonZeroU8, Error> {
+    fn get_case_fab_idx(session_mode: &SessionMode) -> Result<NonZeroU8, FailSafeError> {
         if let SessionMode::Case { fab_idx, .. } = session_mode {
             Ok(*fab_idx)
         } else {
             // Only CASE session supported
-            Err(ErrorCode::GennCommInvalidAuthentication.into())
+            Err(FailSafeErrorCode::InvalidAuthentication.into())
         }
     }
 
@@ -908,22 +1007,22 @@ impl FailSafe {
         present: NocFlags,
         absent: NocFlags,
         op: NocFlags,
-    ) -> Result<(), Error> {
+    ) -> Result<(), FailSafeError> {
         if let State::Armed(ctx) = &self.state {
             if matches!(session_mode, SessionMode::PlainText) {
                 // Session is plain text
-                Err(ErrorCode::GennCommInvalidAuthentication)?;
+                Err(FailSafeErrorCode::InvalidAuthentication)?;
             }
 
             if op == NocFlags::UPDATE_NOC_RECVD && !matches!(session_mode, SessionMode::Case { .. })
             {
                 // Update NOC requires a CASE session
-                Err(ErrorCode::GennCommInvalidAuthentication)?;
+                Err(FailSafeErrorCode::InvalidAuthentication)?;
             }
 
             if ctx.fab_idx != session_mode.fab_idx() {
                 // Fabric index does not match
-                Err(ErrorCode::NocInvalidFabricIndex)?;
+                Err(FailSafeErrorCode::ArmedForOtherFabric)?;
             }
 
             if !ctx.flags.contains(present) {
@@ -941,10 +1040,10 @@ impl FailSafe {
                     .flags
                     .intersects(NocFlags::ADD_CSR_REQ_RECVD | NocFlags::UPDATE_CSR_REQ_RECVD);
                 if (op == NocFlags::ADD_NOC_RECVD || op == NocFlags::UPDATE_NOC_RECVD) && !any_csr {
-                    Err(ErrorCode::NocMissingCsr)?;
+                    Err(FailSafeErrorCode::MissingCsr)?;
                 }
 
-                Err(ErrorCode::ConstraintError)?;
+                Err(FailSafeErrorCode::OutOfSequence)?;
             }
 
             if !ctx.flags.intersection(absent).is_empty() {
@@ -957,11 +1056,11 @@ impl FailSafe {
                 //   * the most recent `CSRRequest` had the wrong
                 //     `isForUpdateNOC` flag for the command being
                 //     processed (e.g. UpdateNOC after an AddNOC-style CSR)
-                Err(ErrorCode::ConstraintError)?;
+                Err(FailSafeErrorCode::OutOfSequence)?;
             }
         } else {
             // Fail-safe is not armed
-            Err(ErrorCode::FailSafeRequired)?;
+            Err(FailSafeErrorCode::FailSafeRequired)?;
         }
 
         Ok(())
@@ -990,17 +1089,16 @@ mod tests {
     use crate::crypto::{test_only_crypto, CanonPkcSecretKey, Crypto, PKC_CANON_SECRET_KEY_LEN};
     use crate::dm::ROOT_ENDPOINT_ID;
     use crate::dm::{ClusterId, EndptId};
-    use crate::error::{Error, ErrorCode};
     use crate::fabric::tests::{
         add_fabric, mint_icac, mint_noc, mint_noc_for_pubkey, mint_rcac, pubkey_of, TestRcac,
         TEST_IPK,
     };
-    use crate::fabric::{FabricPersist, Fabrics, MAX_FABRICS};
+    use crate::fabric::{FabricErrorCode, FabricPersist, Fabrics, MAX_FABRICS};
     use crate::persist::{MemKv, MemKvBlobStore};
     use crate::session::SessionMode;
     use crate::utils::epoch::UtcTime;
 
-    use super::{Expiry, FailSafe, DEFAULT_FAILSAFE_EXPIRY_SECS};
+    use super::{Expiry, FailSafe, FailSafeError, FailSafeErrorCode, DEFAULT_FAILSAFE_EXPIRY_SECS};
 
     fn pase(fab_idx: u8) -> SessionMode {
         SessionMode::Pase { fab_idx }
@@ -1022,7 +1120,7 @@ mod tests {
         UtcTime::Reliable(VALID_FOREVER.not_before as u64 * 1_000_000)
     }
 
-    fn code<T>(r: Result<T, Error>) -> ErrorCode {
+    fn code<T>(r: Result<T, FailSafeError>) -> FailSafeErrorCode {
         r.err().expect("expected an error").code()
     }
 
@@ -1152,8 +1250,14 @@ mod tests {
             assert_eq!(fs.breadcrumb(), 0);
             assert!(fs.pending_root_ca().is_none());
             assert!(fs.pending_add_noc().is_none());
-            assert_eq!(code(fs.check_armed(&pase(0))), ErrorCode::FailSafeRequired);
-            assert_eq!(code(fs.check_armed(&case(1))), ErrorCode::FailSafeRequired);
+            assert_eq!(
+                code(fs.check_armed(&pase(0))),
+                FailSafeErrorCode::FailSafeRequired
+            );
+            assert_eq!(
+                code(fs.check_armed(&case(1))),
+                FailSafeErrorCode::FailSafeRequired
+            );
         }
     }
 
@@ -1173,15 +1277,15 @@ mod tests {
         fs.check_armed(&pase(0)).unwrap();
         assert_eq!(
             code(fs.check_armed(&case(1))),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
         assert_eq!(
             code(fs.check_armed(&pase(1))),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
         assert_eq!(
             code(fs.check_armed(&SessionMode::PlainText)),
-            ErrorCode::GennCommInvalidAuthentication
+            FailSafeErrorCode::InvalidAuthentication
         );
     }
 
@@ -1198,11 +1302,11 @@ mod tests {
         fs.check_armed(&case(2)).unwrap();
         assert_eq!(
             code(fs.check_armed(&case(1))),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
         assert_eq!(
             code(fs.check_armed(&pase(0))),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
     }
 
@@ -1212,7 +1316,7 @@ mod tests {
 
         assert_eq!(
             code(fs.arm(60, 1, &SessionMode::PlainText, false)),
-            ErrorCode::GennCommInvalidAuthentication
+            FailSafeErrorCode::InvalidAuthentication
         );
         assert!(!fs.is_armed());
         assert_eq!(fs.breadcrumb(), 0);
@@ -1221,7 +1325,7 @@ mod tests {
     #[test]
     fn arm_over_case_with_open_commissioning_window_is_busy() {
         let mut fs = FailSafe::new();
-        assert_eq!(code(fs.arm(60, 1, &case(1), true)), ErrorCode::Busy);
+        assert_eq!(code(fs.arm(60, 1, &case(1), true)), FailSafeErrorCode::Busy);
         assert!(!fs.is_armed());
 
         // PASE arming is fine while the window is open
@@ -1253,11 +1357,11 @@ mod tests {
 
         assert_eq!(
             code(fs.arm(60, 2, &case(1), false)),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
         assert_eq!(
             code(fs.arm(60, 2, &SessionMode::PlainText, false)),
-            ErrorCode::GennCommInvalidAuthentication
+            FailSafeErrorCode::InvalidAuthentication
         );
 
         assert!(fs.is_armed_for(0));
@@ -1267,7 +1371,7 @@ mod tests {
         fs.arm(60, 1, &case(1), false).unwrap();
         assert_eq!(
             code(fs.arm(60, 2, &case(2), false)),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
         assert!(fs.is_armed_for(1));
     }
@@ -1296,7 +1400,7 @@ mod tests {
             fs.arm(0, 5, &SessionMode::PlainText, false)
                 .unwrap_err()
                 .code(),
-            ErrorCode::GennCommInvalidAuthentication
+            FailSafeErrorCode::InvalidAuthentication
         );
     }
 
@@ -1351,7 +1455,7 @@ mod tests {
         let mut fs = FailSafe::new();
         assert_eq!(
             code(fs.disarm(&case(1), &mut fabrics)),
-            ErrorCode::FailSafeRequired
+            FailSafeErrorCode::FailSafeRequired
         );
 
         // Armed over PASE: PASE cannot disarm, nor can a CASE session of
@@ -1359,17 +1463,20 @@ mod tests {
         let mut fs = armed(&pase(0));
         assert_eq!(
             code(fs.disarm(&pase(0), &mut fabrics)),
-            ErrorCode::GennCommInvalidAuthentication
+            FailSafeErrorCode::InvalidAuthentication
         );
         assert_eq!(
             code(fs.disarm(&case(1), &mut fabrics)),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
         assert!(fs.is_armed_for(0));
 
         // Armed over CASE for a fabric that is not in the table
         let mut fs = armed(&case(2));
-        assert_eq!(code(fs.disarm(&case(2), &mut fabrics)), ErrorCode::NotFound);
+        assert_eq!(
+            code(fs.disarm(&case(2), &mut fabrics)),
+            FailSafeErrorCode::Fabric(FabricErrorCode::NotFound)
+        );
         assert!(fs.is_armed_for(2));
 
         // Armed over CASE for an existing fabric
@@ -1411,7 +1518,7 @@ mod tests {
         let mut fs = FailSafe::new();
         assert_eq!(
             code(fs.add_trusted_root_cert(&crypto, now(), &pase(0), &rcac.cert, &mut buf)),
-            ErrorCode::FailSafeRequired
+            FailSafeErrorCode::FailSafeRequired
         );
 
         let mut fs = armed(&pase(0));
@@ -1419,18 +1526,18 @@ mod tests {
         // Wrong session
         assert_eq!(
             code(fs.add_trusted_root_cert(&crypto, now(), &case(1), &rcac.cert, &mut buf)),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
 
         // Garbage and non-self-signed certs are INVALID_COMMAND
         assert_eq!(
             code(fs.add_trusted_root_cert(&crypto, now(), &pase(0), &[1, 2, 3], &mut buf)),
-            ErrorCode::InvalidCommand
+            FailSafeErrorCode::InvalidRootCert
         );
         let icac = mint_icac(&crypto, &rcac);
         assert_eq!(
             code(fs.add_trusted_root_cert(&crypto, now(), &pase(0), &icac.cert, &mut buf)),
-            ErrorCode::InvalidCommand
+            FailSafeErrorCode::InvalidRootCert
         );
         assert!(fs.pending_root_ca().is_none());
 
@@ -1441,7 +1548,7 @@ mod tests {
         // Only once per fail-safe context
         assert_eq!(
             code(fs.add_trusted_root_cert(&crypto, now(), &pase(0), &rcac.cert, &mut buf)),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
         assert_eq!(fs.pending_root_ca(), Some(rcac.cert.as_slice()));
     }
@@ -1462,7 +1569,7 @@ mod tests {
         assert!(fs.is_armed());
         assert_eq!(
             code(fs.add_trusted_root_cert(&crypto, now(), &pase(0), &rcac.cert, &mut buf)),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
 
         // A root that `AddNOC` bound to the pending fabric stays
@@ -1480,13 +1587,13 @@ mod tests {
         let mut fs = FailSafe::new();
         assert_eq!(
             code(fs.add_csr_req(&crypto, &pase(0))),
-            ErrorCode::FailSafeRequired
+            FailSafeErrorCode::FailSafeRequired
         );
 
         let mut fs = armed(&pase(0));
         assert_eq!(
             code(fs.add_csr_req(&crypto, &case(1))),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
 
         let key = CanonPkcSecretKey::new_from_ref(fs.add_csr_req(&crypto, &pase(0)).unwrap());
@@ -1494,11 +1601,11 @@ mod tests {
 
         assert_eq!(
             code(fs.add_csr_req(&crypto, &pase(0))),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
         assert_eq!(
             code(fs.update_csr_req(&crypto, &pase(0))),
-            ErrorCode::GennCommInvalidAuthentication
+            FailSafeErrorCode::InvalidAuthentication
         );
     }
 
@@ -1509,7 +1616,7 @@ mod tests {
         let mut fs = armed(&case(1));
         assert_eq!(
             code(fs.update_csr_req(&crypto, &case(2))),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
 
         let key = CanonPkcSecretKey::new_from_ref(fs.update_csr_req(&crypto, &case(1)).unwrap());
@@ -1517,11 +1624,11 @@ mod tests {
 
         assert_eq!(
             code(fs.update_csr_req(&crypto, &case(1))),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
         assert_eq!(
             code(fs.add_csr_req(&crypto, &case(1))),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
     }
 
@@ -1551,7 +1658,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocMissingCsr
+            FailSafeErrorCode::MissingCsr
         );
 
         // AddNOC after a CSR but without a trusted root
@@ -1571,7 +1678,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
 
         // UpdateNOC over PASE is never allowed
@@ -1586,7 +1693,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::GennCommInvalidAuthentication
+            FailSafeErrorCode::InvalidAuthentication
         );
 
         // UpdateNOC over CASE without any CSR
@@ -1602,7 +1709,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocMissingCsr
+            FailSafeErrorCode::MissingCsr
         );
 
         // UpdateNOC over CASE after an AddNOC-style CSR
@@ -1618,7 +1725,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
 
         // AddNOC over CASE after an UpdateNOC-style CSR
@@ -1638,7 +1745,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
 
         // A trusted root staged in an UpdateNOC context blocks UpdateNOC
@@ -1655,7 +1762,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
 
         // Nothing is allowed from another session
@@ -1670,7 +1777,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
     }
 
@@ -1739,7 +1846,7 @@ mod tests {
         // The PASE session is expected to be upgraded to the new fabric
         assert_eq!(
             code(fs.check_armed(&pase(0))),
-            ErrorCode::NocInvalidFabricIndex
+            FailSafeErrorCode::ArmedForOtherFabric
         );
         fs.check_armed(&pase(1)).unwrap();
 
@@ -1758,11 +1865,11 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
         assert_eq!(
             code(fs.add_csr_req(&crypto, &pase(1))),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
         assert_eq!(fabrics.iter().count(), 1);
     }
@@ -1828,7 +1935,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocInvalidNoc
+            FailSafeErrorCode::InvalidNoc
         );
     }
 
@@ -1859,7 +1966,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocInvalidAdminSubject
+            FailSafeErrorCode::InvalidAdminSubject
         );
 
         // A NOC for some other key than the CSR's
@@ -1878,7 +1985,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocInvalidPublicKey
+            FailSafeErrorCode::InvalidPublicKey
         );
 
         // A NOC not chaining to the staged root
@@ -1899,7 +2006,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocInvalidNoc
+            FailSafeErrorCode::InvalidNoc
         );
 
         // A malformed IPK
@@ -1917,7 +2024,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::InvalidData
+            FailSafeErrorCode::Crypto
         );
 
         // None of the failures consumed the context or added a fabric
@@ -1989,7 +2096,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocFabricConflict
+            FailSafeErrorCode::FabricConflict
         );
         assert_eq!(fabrics.iter().count(), 1);
 
@@ -2012,7 +2119,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocFabricTableFull
+            FailSafeErrorCode::Fabric(FabricErrorCode::FabricTableFull)
         );
         assert_eq!(fabrics.iter().count(), MAX_FABRICS);
         assert!(fs.pending_add_noc().is_none());
@@ -2056,7 +2163,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocInvalidPublicKey
+            FailSafeErrorCode::InvalidPublicKey
         );
 
         // A NOC not chaining to the fabric's root
@@ -2073,7 +2180,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::NocInvalidNoc
+            FailSafeErrorCode::InvalidNoc
         );
         assert_eq!(fabrics.get(idx(1)).unwrap().node_id(), 0x1111);
         assert!(!fs.has_pending_noc_for(idx(1)));
@@ -2119,7 +2226,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
     }
 
@@ -2333,13 +2440,16 @@ mod tests {
         assert!(fs.pending_root_ca().is_none());
 
         // Already armed
-        assert_eq!(code(fs.arm_resumed(idx(4), 30, 12)), ErrorCode::Busy);
+        assert_eq!(
+            code(fs.arm_resumed(idx(4), 30, 12)),
+            FailSafeErrorCode::Busy
+        );
         assert!(fs.is_armed_for(3));
 
         // The NOC commands are consumed, exactly as after a real AddNOC
         assert_eq!(
             code(fs.add_csr_req(&crypto, &pase(3))),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
         assert_eq!(
             code(fs.add_noc(
@@ -2355,7 +2465,7 @@ mod tests {
                 &mut buf,
                 || {}
             )),
-            ErrorCode::ConstraintError
+            FailSafeErrorCode::OutOfSequence
         );
 
         // Re-arming from the same session and disarming work as usual
@@ -2367,5 +2477,73 @@ mod tests {
         // Arming normally after that is fine again
         fs.arm_resumed(idx(4), 30, 12).unwrap();
         assert!(fs.is_armed_for(4));
+    }
+
+    mod error {
+        use crate::cert::{CertError, CertErrorCode};
+        use crate::crypto::{CryptoError, CryptoErrorCode};
+        use crate::fabric::{FabricError, FabricErrorCode};
+
+        use crate::dm::{DmError, DmErrorCode};
+        use crate::error::ErrorCode;
+        use crate::fabric::FABRIC_ERROR_CODES;
+        use crate::im::ImStatusErrorCode;
+
+        use super::super::{FailSafeError, FailSafeErrorCode};
+
+        #[test]
+        fn code_is_one_byte() {
+            // `Fabric` is the only variant with data, so the compiler can give
+            // the fabric codes values that the other codes do not use
+            assert_eq!(core::mem::size_of::<FailSafeErrorCode>(), 1);
+        }
+
+        #[test]
+        fn dm_error_has_the_status_of_the_legacy_code() {
+            let codes = [
+                FailSafeErrorCode::FailSafeRequired,
+                FailSafeErrorCode::Busy,
+                FailSafeErrorCode::InvalidAuthentication,
+                FailSafeErrorCode::ArmedForOtherFabric,
+                FailSafeErrorCode::OutOfSequence,
+                FailSafeErrorCode::MissingCsr,
+                FailSafeErrorCode::InvalidRootCert,
+                FailSafeErrorCode::InvalidNoc,
+                FailSafeErrorCode::InvalidPublicKey,
+                FailSafeErrorCode::FabricConflict,
+                FailSafeErrorCode::InvalidAdminSubject,
+                FailSafeErrorCode::InvalidCert,
+                FailSafeErrorCode::Crypto,
+            ]
+            .into_iter()
+            .chain(FABRIC_ERROR_CODES.map(FailSafeErrorCode::Fabric));
+
+            for code in codes {
+                let status = ImStatusErrorCode::from(ErrorCode::from(code));
+
+                assert_eq!(
+                    DmError::from(FailSafeError::from(code)).code(),
+                    DmErrorCode::Status(status)
+                );
+            }
+        }
+
+        #[test]
+        fn fabric_cert_and_crypto_errors_convert() {
+            let code = |err: FailSafeError| err.code();
+
+            assert_eq!(
+                code(FabricError::from(FabricErrorCode::LabelConflict).into()),
+                FailSafeErrorCode::Fabric(FabricErrorCode::LabelConflict)
+            );
+            assert_eq!(
+                code(CertError::new(CertErrorCode::NotFound).into()),
+                FailSafeErrorCode::InvalidCert
+            );
+            assert_eq!(
+                code(CryptoError::new(CryptoErrorCode::NoMemory).into()),
+                FailSafeErrorCode::Crypto
+            );
+        }
     }
 }

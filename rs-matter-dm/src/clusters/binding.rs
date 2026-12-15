@@ -171,7 +171,7 @@ impl<const N: usize> Bindings<N> {
     fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
         self.state.lock(|cell| cell.borrow_mut().clear());
 
-        store.remove(BINDINGS_KEY, buf)
+        Ok(store.remove(BINDINGS_KEY, buf)?)
     }
 
     /// Drop every binding belonging to `fab_idx`, returning whether anything

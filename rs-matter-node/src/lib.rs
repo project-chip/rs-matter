@@ -789,7 +789,8 @@ impl<'a> Matter<'a> {
             // The next fabric index is saved too, so that the removed one is not reused
             let mut persisted = persist
                 .store_next_fab_idx(state.fabrics.next_fab_idx())
-                .and(persist.remove(fab_idx));
+                .and(persist.remove(fab_idx))
+                .map_err(|err| -> Error { err.into() });
 
             // Matter Core spec: if the removed fabric is the
             // one that installed the TrustedTimeSource, the device SHALL
@@ -1175,7 +1176,8 @@ impl<'a> Matter<'a> {
                     .fabrics
                     .reset_persist(&mut store, buf)
                     .and(state.basic_info_settings.reset_persist(&mut store, buf))
-                    .and(state.rtc.reset_persist(&mut store, buf));
+                    .and(state.rtc.reset_persist(&mut store, buf))
+                    .map_err(|err| -> Error { err.into() });
                 #[cfg(feature = "case-resumption")]
                 let result = result.and(state.resumption.reset_persist(&mut store, buf));
                 #[cfg(feature = "groups")]
@@ -1183,7 +1185,11 @@ impl<'a> Matter<'a> {
 
                 *state.operational_hours = 0;
 
-                result.and(store.remove(OPERATIONAL_HOURS_KEY, buf))
+                result.and(
+                    store
+                        .remove(OPERATIONAL_HOURS_KEY, buf)
+                        .map_err(|err| -> Error { err.into() }),
+                )
             })
         });
 
@@ -1563,6 +1569,9 @@ impl NodeState {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod test {
+    use crate::error::Error;
+    #[cfg(feature = "groups")]
+    use crate::persist::{KvBlobStore, PersistError, PersistErrorCode};
     use crate::persist::{KvBlobStoreAccess, OPERATIONAL_HOURS_KEY};
     use crate::persist::{MemKv, MemKvBlobStore};
     use crate::tlv::{TLVTag, ToTLV};
@@ -1690,7 +1699,9 @@ pub mod test {
             let len = wb.get_tail();
             let (data, buf) = buf.split_at_mut(len);
 
-            store.store(OPERATIONAL_HOURS_KEY, data, buf)
+            store
+                .store(OPERATIONAL_HOURS_KEY, data, buf)
+                .map_err(|err| -> Error { err.into() })
         })
         .unwrap();
 
@@ -1718,29 +1729,30 @@ pub mod test {
     struct GroupCtrKv(std::collections::HashMap<u16, std::vec::Vec<u8>>);
 
     #[cfg(all(feature = "groups", feature = "std"))]
-    impl crate::persist::KvBlobStore for &mut GroupCtrKv {
+    impl KvBlobStore for &mut GroupCtrKv {
         fn load<'a>(
             &mut self,
             key: u16,
             buf: &'a mut [u8],
-        ) -> Result<Option<&'a [u8]>, crate::error::Error> {
-            Ok(self.0.get(&key).map(|v| {
-                buf[..v.len()].copy_from_slice(v);
-                &buf[..v.len()]
-            }))
+        ) -> Result<Option<&'a [u8]>, PersistError> {
+            let Some(v) = self.0.get(&key) else {
+                return Ok(None);
+            };
+
+            let dst = buf
+                .get_mut(..v.len())
+                .ok_or(PersistErrorCode::BufferTooSmall)?;
+            dst.copy_from_slice(v);
+
+            Ok(Some(dst))
         }
 
-        fn store(
-            &mut self,
-            key: u16,
-            data: &[u8],
-            _buf: &mut [u8],
-        ) -> Result<(), crate::error::Error> {
+        fn store(&mut self, key: u16, data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
             self.0.insert(key, data.to_vec());
             Ok(())
         }
 
-        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), crate::error::Error> {
+        fn remove(&mut self, key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
             self.0.remove(&key);
             Ok(())
         }
