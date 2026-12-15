@@ -2153,11 +2153,36 @@ The rest of `rs-matter-dm` is converted in the `dm` step (13).
 Each commit builds and passes the checks of "Working on a step". `bloat-check`
 is measured before commit 1 and after commits 2, 5 and 7.
 
-1. The closures of `networks`, `creds`, `next_creds` and
+1. Done. The closures of `networks`, `creds`, `next_creds` and
    `HandoverNetworks::for_each` no longer fail (see "The closures"). The
    methods still return what they return today. About 16 closures change, in
    `net_comm.rs`, `mgr.rs`, `wireless.rs`, `any.rs` and `handover.rs`, and in
    tests.
+
+   The functions of `WirelessNetworks` that the trait calls changed the same
+   way: `networks` takes a closure that returns `ControlFlow<()>`, and
+   `network` and `next_network` take a closure that returns nothing. Then
+   `networks` and `next_network` cannot fail, so `networks` returns nothing
+   and `next_network` returns `bool`.
+
+   The callers that can fail:
+   - The networks list read in `net_comm.rs` and the `ConnectNetwork`
+     command: the fallible part of the closure is a closure of its own, named
+     `push`, `read` or `copy`. Its result is kept, and returned after the
+     call.
+   - `next_creds` and `creds_offsets` in `mgr.rs` keep the result of
+     `copy_creds`.
+   - In `handover.rs`, `to_tlv` keeps the `TlvError` of the network it
+     writes. Before, it carried the TLV code out through the legacy `Error`.
+     `stage_networks` stages the networks of each kind in a new function,
+     `stage`.
+
+   Three closures now stop early: `is_empty` in `handover.rs` and the check
+   for any network in `net_comm.rs` stop at the first network, and the
+   networks list read of one entry stops at that entry.
+
+   `bloat-check`, against 13f4ab06: thumbv7em `.text` -76 bytes (286,372 to
+   286,296), `.rodata` +4; x86_64 `.text` +128, `.rodata` +8.
 2. `NetworksError` becomes an `error_type!` with `NetworksErrorCode`: the
    codes, the bridge, the conversions from `TlvError` and `PersistError`, and
    tests. `Other(Error)` goes. A temporary conversion from the legacy `Error`
@@ -2182,3 +2207,4 @@ is measured before commit 1 and after commits 2, 5 and 7.
    in step 8.
 8. Replace this section with the record of the step, and update the
    changelog.
+

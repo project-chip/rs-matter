@@ -21,6 +21,7 @@
 //! They are the same types whatever the network, so a data model handler built
 //! from them (see `endpoints::any_net_handler`) is compiled once.
 
+use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
 
 use crate::dm::clusters::eth_diag::{EthDiag, PHYRateEnum};
@@ -223,14 +224,14 @@ impl<const N: usize> Networks for AnyNetworks<N> {
         dispatch!(self, networks => Networks::max_networks(networks))
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
         dispatch!(self, networks => Networks::networks(networks, f))
     }
 
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
         dispatch!(self, networks => Networks::creds(networks, network_id, f))
     }
@@ -238,7 +239,7 @@ impl<const N: usize> Networks for AnyNetworks<N> {
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<bool, Error> {
         dispatch!(self, networks => Networks::next_creds(networks, last_network_id, f))
     }
@@ -547,7 +548,7 @@ mod tests {
 
         Networks::networks(networks, &mut |_| {
             count += 1;
-            Ok(())
+            ControlFlow::Continue(())
         })
         .unwrap();
 

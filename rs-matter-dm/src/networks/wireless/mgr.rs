@@ -17,6 +17,7 @@
 
 //! This module contains a wireless manager that - post commissioning - tries to maintain the wireless connectivity.
 
+use core::ops::ControlFlow;
 use core::pin::pin;
 
 use crate::dm::clusters::net_comm::{
@@ -162,7 +163,7 @@ where
             networks.networks(&mut |_| {
                 networks_count += 1;
 
-                Ok(())
+                ControlFlow::Continue(())
             })
         })?;
 
@@ -253,15 +254,15 @@ where
         last_network_id: Option<&[u8]>,
         buf: &'d mut [u8],
     ) -> Result<Option<WirelessCreds<'d>>, Error> {
-        let mut offsets = None;
+        let mut copied = None;
 
         networks.access(|networks| {
             networks.next_creds(last_network_id, &mut |creds| {
-                offsets = Some(copy_creds(buf, creds)?);
-
-                Ok(())
+                copied = Some(copy_creds(buf, creds));
             })
         })?;
+
+        let offsets = copied.transpose()?;
 
         Ok(offsets.map(|offsets| rebuild_creds(buf, offsets)))
     }
@@ -294,7 +295,7 @@ where
                 networks.networks(&mut |network_id| {
                     found |= network_id == id;
 
-                    Ok(())
+                    ControlFlow::Continue(())
                 })
             })?;
 
@@ -440,12 +441,10 @@ fn creds_offsets(
     network_id: &[u8],
     buf: &mut [u8],
 ) -> Result<Option<(usize, Option<usize>)>, Error> {
-    let mut offsets = None;
+    let mut copied = None;
 
     let found = networks.creds(network_id, &mut |creds| {
-        offsets = Some(copy_creds(buf, creds)?);
-
-        Ok(())
+        copied = Some(copy_creds(buf, creds));
     });
 
     // A missing network is not an error here - the caller decides what to do.
@@ -458,7 +457,7 @@ fn creds_offsets(
         _ => ErrorCode::InvalidData.into(),
     })?;
 
-    Ok(offsets)
+    copied.transpose()
 }
 
 /// Copy the credentials yielded by a `Networks` accessor into `buf`,

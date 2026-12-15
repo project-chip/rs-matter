@@ -18,6 +18,7 @@
 //! This module contains the `Networks` trait implementation and the `NetCtl` trait implementation for Ethernet.
 
 use core::future::pending;
+use core::ops::ControlFlow;
 
 use crate::dm::clusters::net_comm::{
     self, NetCtl, NetCtlError, NetCtlStatus, NetworkCommissioningStatusEnum, NetworkScanInfo,
@@ -58,14 +59,17 @@ impl net_comm::Networks for EthNetwork<'_> {
         Ok(1)
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
-        f(self.network_id.as_bytes())
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
+        // One network: whether `f` stops does not matter
+        let _ = f(self.network_id.as_bytes());
+
+        Ok(())
     }
 
     fn creds(
         &self,
         _network_id: &[u8],
-        _f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        _f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
         Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
     }
@@ -73,7 +77,7 @@ impl net_comm::Networks for EthNetwork<'_> {
     fn next_creds(
         &self,
         _last_network_id: Option<&[u8]>,
-        _f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        _f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<bool, Error> {
         Err(ErrorCode::InvalidAction.into())
     }

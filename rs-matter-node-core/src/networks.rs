@@ -19,6 +19,7 @@
 //! it may connect to, and their persistence.
 
 use core::fmt;
+use core::ops::ControlFlow;
 
 use rs_matter_tlv::TlvError;
 
@@ -134,19 +135,25 @@ pub trait Networks: MaybeSendSync {
     fn max_networks(&self) -> Result<u8, Error>;
 
     /// Iterate over the networks recorded in the implementation and call the provided function for each network
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error>;
+    ///
+    /// The function returns `ControlFlow::Break` to stop the iteration. It does not return an error.
+    /// If the work in it can fail, keep the error in a variable outside it, return
+    /// `ControlFlow::Break`, and handle the error after this call returns.
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error>;
 
     /// Get the credentials for the given network ID by calling the provided function
     ///
     /// For `NetworkType::Ethernet` this method should always fail with an error.
     ///
-    /// The function will be called with the credentials for the network ID, or an error if the network ID is not found.
+    /// The function will be called with the credentials for the network ID, if it is found. It does not
+    /// return an error. If the work in it can fail, keep the error in a variable outside it, and handle
+    /// the error after this call returns.
     ///
     /// Return the index of the network ID if found, or an error if not found.
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError>;
 
     /// Return the next credentials after the ones corresponding to the given network ID by calling the provided function
@@ -156,15 +163,18 @@ pub trait Networks: MaybeSendSync {
     /// If the network ID is `None` or credentials with the provided network ID cannot be found,
     /// the first credentials will be returned.
     ///
-    /// If the credentials corresponding to the network ID are the last ones recorded in the `Netwrks` trait implementation,
+    /// If the credentials corresponding to the network ID are the last ones recorded in the `Networks` trait implementation,
     /// the method will wrap-over and will return the first credentials or even the same credentials again if there is only one
     /// recorded network.
+    ///
+    /// The function does not return an error. If the work in it can fail, keep the error in a variable
+    /// outside it, and handle the error after this call returns.
     ///
     /// Return `true` if the credentials were found, `false` otherwise.
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<bool, Error>;
 
     /// Return whether the network interface is enabled
@@ -251,14 +261,14 @@ where
         (**self).max_networks()
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
         (**self).networks(f)
     }
 
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
         (**self).creds(network_id, f)
     }
@@ -266,7 +276,7 @@ where
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<bool, Error> {
         (**self).next_creds(last_network_id, f)
     }
@@ -321,14 +331,14 @@ impl Networks for &mut dyn Networks {
         (**self).max_networks()
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
         (**self).networks(f)
     }
 
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
         (**self).creds(network_id, f)
     }
@@ -336,7 +346,7 @@ impl Networks for &mut dyn Networks {
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<bool, Error> {
         (**self).next_creds(last_network_id, f)
     }
@@ -394,14 +404,14 @@ impl Networks for DummyNetworks {
         Ok(0)
     }
 
-    fn networks(&self, _f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+    fn networks(&self, _f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
         Ok(())
     }
 
     fn creds(
         &self,
         _network_id: &[u8],
-        _f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        _f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
         Err(NetworksError::NetworkIdNotFound)
     }
@@ -409,7 +419,7 @@ impl Networks for DummyNetworks {
     fn next_creds(
         &self,
         _last_network_id: Option<&[u8]>,
-        _f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        _f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<bool, Error> {
         Ok(false)
     }

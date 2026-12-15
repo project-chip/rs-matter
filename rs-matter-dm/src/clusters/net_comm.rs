@@ -19,6 +19,7 @@
 
 use core::fmt::{self, Debug};
 use core::future::{ready, Future};
+use core::ops::ControlFlow;
 
 use crate::dm::clusters::gen_comm::{self, CommPolicy, GenCommHandler};
 use crate::dm::clusters::wifi_diag::WirelessDiag;
@@ -576,14 +577,14 @@ impl Networks for NotifyingNetworks<'_> {
         self.networks.max_networks()
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
         self.networks.networks(f)
     }
 
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
         self.networks.creds(network_id, f)
     }
@@ -591,7 +592,7 @@ impl Networks for NotifyingNetworks<'_> {
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<bool, Error> {
         self.networks.next_creds(last_network_id, f)
     }
@@ -790,7 +791,8 @@ impl<'a, N, T> NetCommHandler<'a, N, T> {
             networks.networks(&mut |_| {
                 any = true;
 
-                Ok(())
+                // One is enough
+                ControlFlow::Break(())
             })?;
 
             Ok(any)
@@ -1046,7 +1048,7 @@ where
             ArrayAttributeRead::ReadAll(builder) => builder.with(|builder| {
                 let mut builder = Some(builder);
 
-                networks.networks(&mut |network_id| {
+                let mut push = |network_id: &[u8]| -> Result<(), Error> {
                     builder = Some(network_read_into(
                         network_id,
                         connected(network_id)?,
@@ -1054,7 +1056,21 @@ where
                     )?);
 
                     Ok(())
+                };
+
+                let mut result = Ok(());
+
+                networks.networks(&mut |network_id| {
+                    result = push(network_id);
+
+                    if result.is_ok() {
+                        ControlFlow::Continue(())
+                    } else {
+                        ControlFlow::Break(())
+                    }
                 })?;
+
+                result?;
 
                 Ok::<_, Error>(unwrap!(builder.take()).end()?)
             }),
@@ -1063,19 +1079,32 @@ where
                 let mut builder = Some(builder);
                 let mut parent = None;
 
+                let mut read = |network_id: &[u8]| -> Result<(), Error> {
+                    parent = Some(network_read_into(
+                        network_id,
+                        connected(network_id)?,
+                        unwrap!(builder.take()),
+                    )?);
+
+                    Ok(())
+                };
+
+                let mut result = Ok(());
+
                 networks.networks(&mut |network_id| {
                     if current == index {
-                        parent = Some(network_read_into(
-                            network_id,
-                            connected(network_id)?,
-                            unwrap!(builder.take()),
-                        )?);
+                        result = read(network_id);
+
+                        // The network asked for is read
+                        return ControlFlow::Break(());
                     }
 
                     current += 1;
 
-                    Ok(())
+                    ControlFlow::Continue(())
                 })?;
+
+                result?;
 
                 if let Some(parent) = parent {
                     Ok(parent)
@@ -1425,7 +1454,7 @@ where
                 let (status, err_code, _) = NetworkCommissioningStatusEnum::map(
                     GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
                         self.networks.access(|networks| {
-                            let index = networks.creds(request.network_id()?.0, &mut |creds| {
+                            let mut copy = |creds: &WirelessCreds| -> Result<(), Error> {
                                 let WirelessCreds::Thread { dataset_tlv } = creds else {
                                     error!("Thread creds expected");
                                     return Err(ErrorCode::InvalidAction.into());
@@ -1440,7 +1469,15 @@ where
                                 dataset_len = dataset_tlv.len();
 
                                 Ok(())
+                            };
+
+                            let mut copied = Ok(());
+
+                            let index = networks.creds(request.network_id()?.0, &mut |creds| {
+                                copied = copy(creds)
                             })?;
+
+                            copied?;
 
                             // `ConnectNetwork` is a staged, fail-safe-gated
                             // change like the list mutations: flip the store
@@ -1471,7 +1508,7 @@ where
                 let (status, err_code, _) = NetworkCommissioningStatusEnum::map(
                     GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
                         self.networks.access(|networks| {
-                            let index = networks.creds(request.network_id()?.0, &mut |creds| {
+                            let mut copy = |creds: &WirelessCreds| -> Result<(), Error> {
                                 let WirelessCreds::Wifi { ssid, pass } = creds else {
                                     error!("Wifi creds expected");
                                     return Err(ErrorCode::InvalidAction.into());
@@ -1493,7 +1530,15 @@ where
                                 pass_len = pass.len();
 
                                 Ok(())
+                            };
+
+                            let mut copied = Ok(());
+
+                            let index = networks.creds(request.network_id()?.0, &mut |creds| {
+                                copied = copy(creds)
                             })?;
+
+                            copied?;
 
                             // As for the Thread branch: `ConnectNetwork` is a
                             // staged, fail-safe-gated change.

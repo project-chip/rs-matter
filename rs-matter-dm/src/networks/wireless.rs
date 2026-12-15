@@ -18,6 +18,7 @@
 //! A module containing various types for managing Thread and Wifi networks.
 
 use core::fmt::{Debug, Display};
+use core::ops::ControlFlow;
 
 use crate::dm::clusters::net_comm::{
     self, NetCtlError, NetworkCommissioningStatusEnum, NetworkCommissioningStatusMap as _,
@@ -343,16 +344,17 @@ where
     /// Iterate over the registered network credentials
     ///
     /// # Arguments
-    /// - `f`: A closure that will be called for each network registered in the storage
-    pub fn networks<F>(&self, mut f: F) -> Result<(), Error>
+    /// - `f`: A closure that will be called for each network registered in the storage, until it
+    ///   returns `ControlFlow::Break`
+    pub fn networks<F>(&self, mut f: F)
     where
-        F: FnMut(&T) -> Result<(), Error>,
+        F: FnMut(&T) -> ControlFlow<()>,
     {
         for network in self.networks.iter() {
-            f(network)?;
+            if f(network).is_break() {
+                break;
+            }
         }
-
-        Ok(())
     }
 
     /// Get the credentials of a network by its ID
@@ -364,7 +366,7 @@ where
     /// Returns the index of the network in the storage if the network exists, `NetworkError::NetworkIdNotFound` otherwise
     pub fn network<F>(&self, network_id: &[u8], f: F) -> Result<u8, NetworksError>
     where
-        F: FnOnce(&T) -> Result<(), Error>,
+        F: FnOnce(&T),
     {
         let networks = self
             .networks
@@ -373,7 +375,7 @@ where
             .find(|(_, network)| network.id() == network_id);
 
         if let Some((index, network)) = networks {
-            f(network)?;
+            f(network);
 
             Ok(index as _)
         } else {
@@ -386,9 +388,9 @@ where
     /// # Arguments
     /// - `after_network_id`: The ID of the network to get the next one after.
     ///   If no network with the provided network ID exists, the first network in the storage will be returned.
-    pub fn next_network<F>(&self, last_network_id: Option<&[u8]>, f: F) -> Result<bool, Error>
+    pub fn next_network<F>(&self, last_network_id: Option<&[u8]>, f: F) -> bool
     where
-        F: FnOnce(&T) -> Result<(), Error>,
+        F: FnOnce(&T),
     {
         if let Some(last_network_id) = last_network_id {
             info!(
@@ -410,8 +412,8 @@ where
             if let Some(network) = network {
                 info!("Trying with next network - ID: {}", network.display());
 
-                f(network)?;
-                return Ok(true);
+                f(network);
+                return true;
             }
         }
 
@@ -421,11 +423,11 @@ where
         if let Some(network) = self.networks.first() {
             info!("Trying with first network - ID: {}", network.display());
 
-            f(network)?;
-            Ok(true)
+            f(network);
+            true
         } else {
             info!("No networks available");
-            Ok(false)
+            false
         }
     }
 
@@ -609,14 +611,16 @@ where
         Ok(N as _)
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
-        WirelessNetworks::networks(self, |network| f(network.id()))
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
+        WirelessNetworks::networks(self, |network| f(network.id()));
+
+        Ok(())
     }
 
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&net_comm::WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&net_comm::WirelessCreds),
     ) -> Result<u8, NetworksError> {
         WirelessNetworks::network(self, network_id, |network| f(&network.creds()))
     }
@@ -624,9 +628,13 @@ where
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<bool, Error> {
-        WirelessNetworks::next_network(self, last_network_id, |network| f(&network.creds()))
+        Ok(WirelessNetworks::next_network(
+            self,
+            last_network_id,
+            |network| f(&network.creds()),
+        ))
     }
 
     fn enabled(&self) -> Result<bool, Error> {
@@ -1228,6 +1236,8 @@ where
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use core::ops::ControlFlow;
+
     use crate::dm::clusters::net_comm::{NetworksCell, NetworksError, WirelessCreds};
     use crate::dm::networks::NetChangeNotif;
     use crate::utils::futures::block_on;
@@ -1245,9 +1255,8 @@ mod tests {
         let mut ids = Vec::new();
         nets.networks(|n| {
             ids.push(n.id().to_vec());
-            Ok(())
-        })
-        .unwrap();
+            ControlFlow::Continue(())
+        });
         ids
     }
 
@@ -1295,7 +1304,6 @@ mod tests {
             if let WirelessCreds::Wifi { pass: p, .. } = w.creds() {
                 pass.extend_from_slice(p);
             }
-            Ok(())
         })
         .unwrap();
         assert_eq!(pass, b"New");
@@ -1394,12 +1402,9 @@ mod tests {
 
         let get_next = |last: Option<&[u8]>| -> Option<Vec<u8>> {
             let mut result = None;
-            let found = nets
-                .next_network(last, |w| {
-                    result = Some(w.id().to_vec());
-                    Ok(())
-                })
-                .unwrap();
+            let found = nets.next_network(last, |w| {
+                result = Some(w.id().to_vec());
+            });
             if found {
                 result
             } else {
@@ -1419,7 +1424,7 @@ mod tests {
     #[test]
     fn next_network_empty_returns_false() {
         let nets = WifiNetworks::<4>::new();
-        let found = nets.next_network(None, |_| Ok(())).unwrap();
+        let found = nets.next_network(None, |_| {});
         assert!(!found);
     }
 
@@ -1589,7 +1594,7 @@ mod tests {
             networks
                 .networks(&mut |_info| {
                     count += 1;
-                    Ok(())
+                    ControlFlow::Continue(())
                 })
                 .unwrap();
             count
@@ -1631,7 +1636,6 @@ mod tests {
                         if let WirelessCreds::Wifi { ssid, .. } = creds {
                             result = Some(ssid.to_vec());
                         }
-                        Ok(())
                     })
                     .unwrap();
                 if found {
@@ -1724,12 +1728,10 @@ mod tests {
         let mut thread = ThreadNetworks::<4>::new();
         thread.load(&buf[..len]).unwrap();
         let mut count = 0;
-        thread
-            .networks(|_| {
-                count += 1;
-                Ok(())
-            })
-            .unwrap();
+        thread.networks(|_| {
+            count += 1;
+            ControlFlow::Continue(())
+        });
         assert_eq!(count, 0);
         assert!(!thread.managed());
     }
