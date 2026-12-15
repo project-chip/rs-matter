@@ -38,11 +38,13 @@ pub enum NetworkType {
 
 impl NetworkType {
     /// Check if the given credentials match the network type
-    pub fn check_creds(&self, creds: &WirelessCreds<'_>) -> Result<(), Error> {
+    ///
+    /// Fails with `WrongNetworkType` if they do not.
+    pub fn check_creds(&self, creds: &WirelessCreds<'_>) -> Result<(), NetworksError> {
         match creds {
             WirelessCreds::Wifi { .. } if matches!(self, NetworkType::Wifi) => Ok(()),
             WirelessCreds::Thread { .. } if matches!(self, NetworkType::Thread) => Ok(()),
-            _ => Err(ErrorCode::InvalidAction.into()),
+            _ => Err(NetworksErrorCode::WrongNetworkType.into()),
         }
     }
 }
@@ -60,7 +62,9 @@ impl WirelessCreds<'_> {
     /// Return the network ID of the credentials
     /// For Wifi networks, this is the SSID
     /// For Thread networks, this is the extended PAN ID
-    pub fn id(&self) -> Result<&[u8], Error> {
+    ///
+    /// Fails with `InvalidValue` for a Thread dataset without an extended PAN ID.
+    pub fn id(&self) -> Result<&[u8], NetworksError> {
         match self {
             WirelessCreds::Wifi { ssid, .. } => Ok(ssid),
             WirelessCreds::Thread { dataset_tlv } => ThreadTLV::new(dataset_tlv).ext_pan_id(),
@@ -584,14 +588,16 @@ impl<'a> ThreadTLV<'a> {
     }
 
     /// Get the Extended PAN ID from the operational dataset
-    pub fn ext_pan_id(&mut self) -> Result<&'a [u8], Error> {
+    ///
+    /// Fails with `InvalidValue` if the dataset has none.
+    pub fn ext_pan_id(&mut self) -> Result<&'a [u8], NetworksError> {
         const EXT_PAN_ID: u8 = 2;
 
         let ext_pan_id =
             self.find_map(|(tlv_type, tlv_value)| (tlv_type == EXT_PAN_ID).then_some(tlv_value));
 
         let Some(ext_pan_id) = ext_pan_id else {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworksErrorCode::InvalidValue.into());
         };
 
         Ok(ext_pan_id)

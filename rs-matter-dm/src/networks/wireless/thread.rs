@@ -19,7 +19,7 @@
 
 use core::fmt::{Debug, Display};
 
-use crate::dm::clusters::net_comm::{NetworkType, WirelessCreds};
+use crate::dm::clusters::net_comm::{NetworkType, NetworksError, WirelessCreds};
 use crate::error::{Error, ErrorCode};
 use crate::tlv::{FromTLV, OctetsOwned, ToTLV};
 use crate::utils::init::{init, Init, IntoFallibleInit};
@@ -62,7 +62,7 @@ impl Thread {
     }
 
     /// Get the Extended PAN ID from the operational dataset
-    pub fn dataset_ext_pan_id(dataset_tlv: &[u8]) -> Result<&[u8], Error> {
+    pub fn dataset_ext_pan_id(dataset_tlv: &[u8]) -> Result<&[u8], NetworksError> {
         ThreadTLV::new(dataset_tlv).ext_pan_id()
     }
 

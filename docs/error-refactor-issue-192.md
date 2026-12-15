@@ -2212,8 +2212,10 @@ is measured before commit 1 and after commits 2, 5 and 7.
    the commands of the Network Commissioning cluster are inlined, and
    `networks_failure` (76 bytes). Part of it is the temporary conversion from
    the legacy `Error`, which goes in commit 6.
-3. `ThreadTLV::ext_pan_id`, `WirelessCreds::id` and `NetworkType::check_creds`
-   return `NetworksError`.
+3. Done. `ThreadTLV::ext_pan_id`, `WirelessCreds::id` and
+   `NetworkType::check_creds` return `NetworksError`. A temporary
+   `From<NetworksError> for NetCtlError` in `net_comm.rs` goes through the
+   legacy `Error`, until `NetCtlError` is converted in the `dm` step.
 4. The methods of the trait return `NetworksError`, and so do the functions
    of `rs-matter-dm` listed in "What changes in `rs-matter-dm`". Before
    fixing the dependents, count the errors per crate and file. If there are
@@ -2229,4 +2231,3 @@ is measured before commit 1 and after commits 2, 5 and 7.
    in step 8.
 8. Replace this section with the record of the step, and update the
    changelog.
-

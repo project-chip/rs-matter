@@ -206,6 +206,14 @@ impl From<Error> for NetCtlError {
     }
 }
 
+// TODO: Remove once `NetCtlError` is refactored, in the `dm` step.
+impl From<NetworksError> for NetCtlError {
+    #[track_caller]
+    fn from(err: NetworksError) -> Self {
+        NetCtlError::Other(err.into())
+    }
+}
+
 /// Mapping of the results of the network operations to their status codes
 pub trait NetworkCommissioningStatusMap: Sized {
     /// Map the result of a network storage operation to a `NetworkCommissioningStatusEnum` if the operation
