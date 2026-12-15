@@ -32,7 +32,6 @@
 // the test modules are then excluded from the coverage report
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
-use core::cell::Cell;
 use core::future::Future;
 use core::num::NonZeroU8;
 use core::pin::pin;
@@ -133,7 +132,7 @@ pub struct InteractionModelState<
 > {
     subscriptions: Subscriptions<NS>,
     events: Events<NE>,
-    boot_emitted: Mutex<Cell<bool>>,
+    boot_emitted: Mutex<bool>,
 }
 
 impl<const NS: usize, const NE: usize> Default for InteractionModelState<NS, NE> {
@@ -148,7 +147,7 @@ impl<const NS: usize, const NE: usize> InteractionModelState<NS, NE> {
         Self {
             subscriptions: Subscriptions::new(),
             events: Events::new(),
-            boot_emitted: Mutex::new(Cell::new(false)),
+            boot_emitted: Mutex::new(false),
         }
     }
 
@@ -158,7 +157,7 @@ impl<const NS: usize, const NE: usize> InteractionModelState<NS, NE> {
         init!(Self {
             subscriptions <- Subscriptions::init(),
             events <- Events::init(),
-            boot_emitted: Mutex::new(Cell::new(false)),
+            boot_emitted: Mutex::new(false),
         })
     }
 
@@ -170,7 +169,7 @@ impl<const NS: usize, const NE: usize> InteractionModelState<NS, NE> {
     /// device boot - e.g. a warm restart of the Matter stack within a running
     /// process, or a test fixture that needs a deterministic events queue.
     pub fn suppress_start_up_event(&self) {
-        self.boot_emitted.lock(|flag| flag.set(true));
+        self.boot_emitted.lock(|flag| *flag = true);
     }
 
     /// Reset this state's persisted contents to factory defaults - the
@@ -454,7 +453,10 @@ where
     /// Failure to emit (e.g. events buffer exhaustion) is logged, not fatal:
     /// a missing diagnostic event must not take the node down.
     fn emit_boot_events_once(&self) {
-        let emit = self.state.boot_emitted.lock(|flag| !flag.replace(true));
+        let emit = self
+            .state
+            .boot_emitted
+            .lock(|flag| !core::mem::replace(flag, true));
 
         if emit {
             use crate::dm::ROOT_ENDPOINT_ID;

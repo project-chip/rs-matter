@@ -919,10 +919,10 @@ where
         // performed here - before the handler borrows the networks store. The
         // target network ID is the one the commissioner selected, remembered in
         // `NetCtlState`.
-        let deferred_connect_id = self.stack.net_state.lock(|state| {
-            let state = state.borrow();
-            state.is_prov_ready().then(|| state.network_id.clone())
-        });
+        let deferred_connect_id = self
+            .stack
+            .net_state
+            .lock(|state| state.is_prov_ready().then(|| state.network_id.clone()));
 
         if let Some(network_id) = deferred_connect_id {
             info!("Non-concurrent commissioning: performing the deferred connect");

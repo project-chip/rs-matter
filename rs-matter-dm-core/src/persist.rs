@@ -20,7 +20,6 @@
 use cfg_if::cfg_if;
 
 use crate::tlv::{FromTLV, TLVElement, TLVTag, TlvError, TlvErrorCode, ToTLV};
-use crate::utils::cell::RefCell;
 use crate::utils::error::{Error, ErrorCode};
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::blocking::Mutex;
@@ -432,15 +431,15 @@ pub type MatterKvBlobStoreAccess<'a, S> = SharedKvBlobStore<'a, S, { KV_BUF_SIZE
 /// persistence-consuming API without a real store) by pairing a
 /// [`DummyKvBlobStore`] with a caller-owned buffer.
 pub struct SharedKvBlobStore<'a, S, const KB: usize> {
-    store: Mutex<RefCell<S>>,
-    buf: &'a Mutex<RefCell<[u8; KB]>>,
+    store: Mutex<S>,
+    buf: &'a Mutex<[u8; KB]>,
 }
 
 impl<'a, S, const KB: usize> SharedKvBlobStore<'a, S, KB> {
     /// Create a new access object owning `store` and borrowing `buf`.
-    pub const fn new(store: S, buf: &'a Mutex<RefCell<[u8; KB]>>) -> Self {
+    pub const fn new(store: S, buf: &'a Mutex<[u8; KB]>) -> Self {
         Self {
-            store: Mutex::new(RefCell::new(store)),
+            store: Mutex::new(store),
             buf,
         }
     }
@@ -454,12 +453,7 @@ where
     where
         F: FnOnce(&mut dyn KvBlobStore, &mut [u8]) -> R,
     {
-        self.buf.lock(|cell| {
-            let mut buf = cell.borrow_mut();
-
-            self.store
-                .lock(|store| f(&mut *store.borrow_mut(), &mut *buf))
-        })
+        self.buf.lock(|buf| self.store.lock(|store| f(store, buf)))
     }
 }
 
@@ -1035,7 +1029,6 @@ mod tests {
     use std::rc::Rc;
 
     use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
-    use crate::utils::cell::RefCell;
     use crate::utils::error::{Error, ErrorCode};
     use crate::utils::sync::blocking::Mutex;
 
@@ -1154,7 +1147,7 @@ mod tests {
     #[test]
     fn shared_store_access_lends_store_and_buffer() {
         let mem = MemKvBlobStore::default();
-        let buf = Mutex::new(RefCell::new([0u8; 64]));
+        let buf = Mutex::new([0u8; 64]);
         let shared = SharedKvBlobStore::new(mem.clone(), &buf);
 
         shared.access(|kvb, buf| {
@@ -1204,7 +1197,7 @@ mod tests {
     #[test]
     fn persist_store_closure_some_writes_prefix() {
         let mem = MemKvBlobStore::default();
-        let buf = Mutex::new(RefCell::new([0u8; 32]));
+        let buf = Mutex::new([0u8; 32]);
         let shared = SharedKvBlobStore::new(mem.clone(), &buf);
         let mut persist = Persist::new(&shared);
 
@@ -1225,7 +1218,7 @@ mod tests {
     #[test]
     fn persist_store_closure_none_skips_write() {
         let mem = MemKvBlobStore::default();
-        let buf = Mutex::new(RefCell::new([0u8; 32]));
+        let buf = Mutex::new([0u8; 32]);
         let shared = SharedKvBlobStore::new(mem.clone(), &buf);
         let mut persist = Persist::new(&shared);
 
@@ -1246,7 +1239,7 @@ mod tests {
     #[test]
     fn persist_store_propagates_errors_if_strict() {
         let mem = MemKvBlobStore::default();
-        let buf = Mutex::new(RefCell::new([0u8; 32]));
+        let buf = Mutex::new([0u8; 32]);
         let shared = SharedKvBlobStore::new(mem.clone(), &buf);
         let mut persist = Persist::strict(&shared);
 
@@ -1288,7 +1281,7 @@ mod tests {
     #[test]
     fn persist_empty_buffer_skips_everything() {
         let mem = MemKvBlobStore::default();
-        let buf = Mutex::new(RefCell::new([0u8; 0]));
+        let buf = Mutex::new([0u8; 0]);
         let shared = SharedKvBlobStore::new(mem.clone(), &buf);
         let mut persist = Persist::new(&shared);
 
@@ -1317,7 +1310,7 @@ mod tests {
         }
 
         let mem = MemKvBlobStore::default();
-        let buf = Mutex::new(RefCell::new([0u8; 64]));
+        let buf = Mutex::new([0u8; 64]);
         let shared = SharedKvBlobStore::new(mem.clone(), &buf);
         let mut persist = Persist::new(&shared);
 
@@ -1355,7 +1348,7 @@ mod tests {
     #[test]
     fn persist_load_tlv_of_an_undecodable_value_is_invalid() {
         let mut mem = MemKvBlobStore::default();
-        let buf = Mutex::new(RefCell::new([0u8; 32]));
+        let buf = Mutex::new([0u8; 32]);
 
         // A `u8` stored where a `bool` is loaded
         mem.store(1, &[0x04, 42], &mut []).unwrap();
@@ -1372,7 +1365,7 @@ mod tests {
     #[test]
     fn persist_remove_then_load_is_none() {
         let mem = MemKvBlobStore::default();
-        let buf = Mutex::new(RefCell::new([0u8; 32]));
+        let buf = Mutex::new([0u8; 32]);
         let shared = SharedKvBlobStore::new(mem.clone(), &buf);
         let mut persist = Persist::new(&shared);
 
@@ -1394,7 +1387,7 @@ mod tests {
 
     #[test]
     fn persist_with_dummy_store() {
-        let buf = Mutex::new(RefCell::new([0u8; 32]));
+        let buf = Mutex::new([0u8; 32]);
         let shared = SharedKvBlobStore::new(DummyKvBlobStore, &buf);
         let mut persist = Persist::new(&shared);
 

@@ -15,7 +15,6 @@
  *    limitations under the License.
  */
 
-use core::cell::Cell;
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
 use core::{ptr, slice};
@@ -96,9 +95,9 @@ pub struct Win32WifiCtl {
     /// Serializes the scans and the connects
     op: IfMultiMutex<()>,
     /// What `connected` returned last, for `wait_changed` to compare with
-    connected: blocking::Mutex<Cell<bool>>,
+    connected: blocking::Mutex<bool>,
     /// The packet counts at the last `reset_counts`
-    counts_base: blocking::Mutex<Cell<Counts>>,
+    counts_base: blocking::Mutex<Counts>,
 }
 
 impl Win32WifiCtl {
@@ -125,8 +124,8 @@ impl Win32WifiCtl {
             client: blocking::Mutex::new(client),
             interface,
             op: IfMultiMutex::new(()),
-            connected: blocking::Mutex::new(Cell::new(false)),
-            counts_base: blocking::Mutex::new(Cell::new(Counts::default())),
+            connected: blocking::Mutex::new(false),
+            counts_base: blocking::Mutex::new(Counts::default()),
         })
     }
 
@@ -254,7 +253,7 @@ impl Win32WifiCtl {
     /// One of the packet counts, since the last `reset_counts`.
     fn count(&self, pick: fn(&Counts) -> u64) -> Nullable<u32> {
         Nullable::new(self.counts().map(|now| {
-            let base = pick(&self.counts_base.lock(Cell::get));
+            let base = pick(&self.counts_base.lock(|v| *v));
             let now = pick(&now);
 
             // A count lower than at the reset has started over
@@ -454,7 +453,7 @@ impl WirelessDiag for Win32WifiCtl {
     fn connected(&self) -> Result<bool, Error> {
         let connected = self.query_connected();
 
-        self.connected.lock(|cell| cell.set(connected));
+        self.connected.lock(|s| *s = connected);
 
         Ok(connected)
     }
@@ -518,7 +517,7 @@ impl WifiDiag for Win32WifiCtl {
 
     fn reset_counts(&self) -> Result<(), Error> {
         if let Some(counts) = self.counts() {
-            self.counts_base.lock(|base| base.set(counts));
+            self.counts_base.lock(|base| *base = counts);
         }
 
         Ok(())
@@ -537,7 +536,7 @@ impl NetChangeNotif for Win32WifiCtl {
 
         // Registered before looking, so that no change is missed
         let connected = self.query_connected();
-        if self.connected.lock(|cell| cell.get()) != connected {
+        if self.connected.lock(|connected| *connected) != connected {
             return;
         }
 

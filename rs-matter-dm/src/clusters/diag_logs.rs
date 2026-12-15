@@ -60,7 +60,6 @@ use crate::error::{Error, ErrorCode};
 use crate::sc::ExchangeInitiator as _;
 use crate::tlv::{Octets, TLVBuilderParent};
 use crate::transport::exchange::Exchange;
-use crate::utils::cell::RefCell;
 use crate::utils::storage::pooled::ByteBuffers;
 use crate::utils::storage::String;
 use crate::utils::sync::blocking::Mutex;
@@ -181,7 +180,7 @@ pub struct DiagLogsHandler<'a, B, P> {
     buffers: B,
     logs: P,
     /// The BDX transfer slot.
-    bdx: Mutex<RefCell<Bdx>>,
+    bdx: Mutex<Bdx>,
     /// Wakes [`run`](Self::run) when a job is posted.
     job_posted: Notification,
     /// Carries the handshake outcome (`true` = accepted) from `run` back to the
@@ -198,7 +197,7 @@ impl<'a, B, P> DiagLogsHandler<'a, B, P> {
             matter,
             buffers,
             logs,
-            bdx: Mutex::new(RefCell::new(Bdx::Idle)),
+            bdx: Mutex::new(Bdx::Idle),
             job_posted: Notification::new(),
             handshake: Signal::new(None),
         }
@@ -410,8 +409,7 @@ where
         };
 
         // Claim the single transfer slot; if one is already in flight, we are busy.
-        let claimed = self.bdx.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        let claimed = self.bdx.lock(|state| {
             if matches!(&*state, Bdx::Idle) {
                 *state = Bdx::Requested(job);
                 true
@@ -443,8 +441,7 @@ where
 
             // Take the posted job and mark the slot in-flight (so concurrent
             // requests get `Busy` until the transfer finishes).
-            let job = self.bdx.lock(|cell| {
-                let mut state = cell.borrow_mut();
+            let job = self.bdx.lock(|state| {
                 match core::mem::replace(&mut *state, Bdx::InProgress) {
                     Bdx::Requested(job) => Some(job),
                     // Spurious wakeup: restore and keep waiting.
@@ -462,7 +459,7 @@ where
             let result = self.run_transfer(&ctx, &job).await;
 
             // Free the slot for the next request.
-            self.bdx.lock(|cell| *cell.borrow_mut() = Bdx::Idle);
+            self.bdx.lock(|bdx| *bdx = Bdx::Idle);
 
             // A failed transfer is, in practice, the requestor aborting it with a
             // Secure Channel `StatusReport` (mid-handshake or mid-data); mirror the

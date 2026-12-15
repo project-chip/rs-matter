@@ -33,7 +33,6 @@
 //! The hooks of the clusters accept what they are asked to do. Where rs-matter has hooks
 //! for tests, the node uses them.
 
-use core::cell::Cell;
 use core::mem::MaybeUninit;
 
 use rs_matter::crypto::{test_only_crypto, Crypto};
@@ -111,7 +110,6 @@ use rs_matter::im::FabricIndex;
 use rs_matter::persist::VENDOR_KEYS_START;
 use rs_matter::tlv::TLVArray;
 use rs_matter::transport::MatterBuffers;
-use rs_matter::utils::cell::RefCell;
 use rs_matter::utils::init::InitMaybeUninit;
 use rs_matter::utils::sync::blocking::Mutex;
 use rs_matter::{clusters, devices, with};
@@ -253,14 +251,13 @@ pub fn run(data: &[u8], observe: impl FnMut(u16, u8, &[u8])) {
 
     // Endpoint 1
     let mut unit_testing = MaybeUninit::uninit();
-    let unit_testing =
-        unit_testing.init_with(Mutex::init(RefCell::init(UnitTestingHandlerData::init())));
+    let unit_testing = unit_testing.init_with(Mutex::init(UnitTestingHandlerData::init()));
     let scenes: ScenesState<SCENES> = ScenesState::new();
     let identify_1 = IdentifyHandler::new(Dataver::new_rand(&mut rand));
     let patterns = ModeSelectHandler::new(
         Dataver::new_rand(&mut rand),
         VENDOR_KEYS_START + 0x13,
-        Patterns(Mutex::new(Cell::new(0))),
+        Patterns(Mutex::new(0)),
     );
     let on_off_1 = OnOffHandler::new(
         Dataver::new_rand(&mut rand),
@@ -530,7 +527,7 @@ pub fn run(data: &[u8], observe: impl FnMut(u16, u8, &[u8])) {
             Async(laundry_washer_mode::HandlerAdaptor(ModeHandler::new(
                 Dataver::new_rand(&mut rand),
                 VENDOR_KEYS_START + 0x14,
-                WashCycles(Mutex::new(Cell::new(0))),
+                WashCycles(Mutex::new(0)),
             ))),
         )
         .chain(
@@ -632,7 +629,7 @@ const fn full_view(video_stream_id: u16) -> DptzView {
 }
 
 /// The modes of Mode Select
-struct Patterns(Mutex<Cell<mode_select::ModeId>>);
+struct Patterns(Mutex<mode_select::ModeId>);
 
 const PATTERNS: &[mode_select::Mode] = &[
     mode_select::Mode::new(
@@ -665,14 +662,14 @@ impl ModeSelectHooks for Patterns {
     }
 
     fn change_to_mode(&self, mode: mode_select::ModeId) -> Result<(), Error> {
-        self.0.lock(|current| current.set(mode));
+        self.0.lock(|current| *current = mode);
 
         Ok(())
     }
 }
 
 /// The modes of Laundry Washer Mode, a cluster derived from Mode Base
-struct WashCycles(Mutex<Cell<mode::ModeId>>);
+struct WashCycles(Mutex<mode::ModeId>);
 
 const WASH_CYCLES: &[mode::Mode<laundry_washer_mode::ModeTag>] = &[
     mode::Mode::new(
@@ -707,7 +704,7 @@ impl ModeHooks for WashCycles {
     }
 
     fn change_to_mode(&self, mode: mode::ModeId) -> Result<(), ModeChangeError> {
-        self.0.lock(|current| current.set(mode));
+        self.0.lock(|current| *current = mode);
 
         Ok(())
     }

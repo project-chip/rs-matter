@@ -444,12 +444,12 @@ struct NetworkReceiveImpl<'a, const N: usize>(Receiver<'a, MatterRawMutex, Vec<u
 
 impl<const N: usize> NetworkSend for NetworkSendImpl<'_, N> {
     async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
-        let vec = self.0.send().await;
+        let mut slot = self.0.send().await;
 
-        vec.clear();
-        vec.extend_from_slice(data).unwrap();
+        slot.clear();
+        slot.extend_from_slice(data).unwrap();
 
-        self.0.send_done();
+        slot.send_done();
 
         Ok(())
     }
@@ -484,12 +484,12 @@ impl<const N: usize> NetworkReceive for NetworkReceiveImpl<'_, N> {
     }
 
     async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
-        let vec = self.0.receive().await;
+        let slot = self.0.receive().await;
 
-        buffer[..vec.len()].copy_from_slice(vec);
-        let len = vec.len();
+        let len = slot.len();
+        buffer[..len].copy_from_slice(&slot);
 
-        self.0.receive_done();
+        slot.receive_done();
 
         Ok((len, self.1))
     }

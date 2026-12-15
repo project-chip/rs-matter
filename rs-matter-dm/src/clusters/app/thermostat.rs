@@ -40,7 +40,6 @@
 //! them needs a non-zero events buffer in its `InteractionModelState` -
 //! `NoEvents` fails every emission with nothing but a log line.
 
-use core::cell::Cell;
 use core::future::Future;
 use core::pin::pin;
 
@@ -53,7 +52,6 @@ use crate::dm::{
 use crate::error::{Error, ErrorCode};
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{FromTLV, Nullable, TLVBuilderParent, ToTLV};
-use crate::utils::cell::RefCell;
 use crate::utils::futures::{select4, Either4};
 use crate::utils::storage::Vec;
 use crate::utils::sync::blocking::Mutex;
@@ -215,7 +213,7 @@ pub struct ThermostatHandler<H: ThermostatHooks> {
     /// The KV store key the non-volatile attributes are persisted under.
     kv_key: u16,
     /// The attributes the handler owns and persists.
-    attrs: Mutex<Cell<PersistedAttrs>>,
+    attrs: Mutex<PersistedAttrs>,
     persist: DeferredPersist,
     /// Bitmask of attributes awaiting a re-report, fed by
     /// [`Self::out_of_band_message`] and drained by [`Self::run`].
@@ -225,7 +223,7 @@ pub struct ThermostatHandler<H: ThermostatHooks> {
     /// the first. Also carries [`PENDING_EVENT_SWEEP`].
     pending: Signal<u16>,
     /// What the last sweep left behind - see [`EventState`].
-    event_state: Mutex<RefCell<EventState>>,
+    event_state: Mutex<EventState>,
     /// How the setpoint last moved: bookkeeping about the *path* a change
     /// took, which only the handler knows, so unlike the rest of the state it
     /// does not live in the hooks.
@@ -291,7 +289,7 @@ fn local_temperature_event_due(
 /// Everything the five served events report, in one `Copy` value.
 ///
 /// `local_temperature` is an `Option<i16>`, not a [`Nullable`]: `Nullable` has
-/// a `Drop` impl, so it is not `Copy` and cannot live in a [`Cell`].
+/// a `Drop` impl, so it is not `Copy`.
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Snapshot {
     local_temperature: Option<i16>,
@@ -357,10 +355,10 @@ struct EventState {
 
 /// The three `SetpointChange*` attributes as a unit: they move together.
 ///
-/// One `Mutex<RefCell<_>>`, the way `on_off` keeps its cluster state: with
+/// One [`Mutex`], the way `on_off` keeps its cluster state: with
 /// `send-sync` the handler is `Sync`, and without it the mutex is a
-/// `NoopRawMutex` and costs nothing.
-struct SetpointChangeRecord(Mutex<RefCell<SetpointChangeState>>);
+/// `NoopRawMutex`, which takes no critical section.
+struct SetpointChangeRecord(Mutex<SetpointChangeState>);
 
 /// The state behind a [`SetpointChangeRecord`].
 ///
@@ -394,30 +392,29 @@ struct SetpointChangeState {
 
 impl SetpointChangeRecord {
     const fn new() -> Self {
-        Self(Mutex::new(RefCell::new(SetpointChangeState {
+        Self(Mutex::new(SetpointChangeState {
             source: SetpointChangeSourceEnum::Manual,
             amount: None,
             timestamp: 0,
             attributed: None,
             armed: None,
-        })))
+        }))
     }
 
     /// The record as it stands. All five fields are `Copy`, so one read
     /// serves the three attributes and the sweep.
     fn get(&self) -> SetpointChangeState {
-        self.0.lock(|state| *state.borrow())
+        self.0.lock(|state| *state)
     }
 
     /// Claim `current` as attributed, so the sweep does not call it `Manual`.
     fn attribute(&self, current: (i16, i16)) {
-        self.0
-            .lock(|state| state.borrow_mut().attributed = Some(current));
+        self.0.lock(|state| state.attributed = Some(current));
     }
 
     /// Stash the node's idea of the time for the operation in flight.
     fn arm(&self, now: Option<u32>) {
-        self.0.lock(|state| state.borrow_mut().armed = now);
+        self.0.lock(|state| state.armed = now);
     }
 
     /// Record a setpoint movement of `amount` from `source`, as of `now`.
@@ -428,8 +425,6 @@ impl SetpointChangeRecord {
     /// fresh amount.
     fn record(&self, source: SetpointChangeSourceEnum, amount: i16, now: Option<u32>) {
         self.0.lock(|state| {
-            let mut state = state.borrow_mut();
-
             let armed = state.armed.take();
 
             state.source = source;
@@ -453,13 +448,13 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
             endpoint_id,
             hooks,
             kv_key,
-            attrs: Mutex::new(Cell::new(PersistedAttrs::new::<H>())),
+            attrs: Mutex::new(PersistedAttrs::new::<H>()),
             persist: DeferredPersist::new(),
             pending: Signal::new(0),
-            event_state: Mutex::new(RefCell::new(EventState {
+            event_state: Mutex::new(EventState {
                 shadow: None,
                 last_local_temperature: None,
-            })),
+            }),
             setpoint_change: SetpointChangeRecord::new(),
         }
     }
@@ -471,7 +466,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
 
     /// The non-volatile attributes the handler owns, as they are now.
     fn attrs(&self) -> PersistedAttrs {
-        self.attrs.lock(|attrs| attrs.get())
+        self.attrs.lock(|attrs| *attrs)
     }
 
     /// Update the non-volatile attributes, to be persisted once they settle.
@@ -480,11 +475,11 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         F: FnOnce(&mut PersistedAttrs),
     {
         let changed = self.attrs.lock(|attrs| {
-            let mut updated = attrs.get();
+            let mut updated = *attrs;
             f(&mut updated);
 
-            let changed = updated != attrs.get();
-            attrs.set(updated);
+            let changed = updated != *attrs;
+            *attrs = updated;
 
             changed
         });
@@ -497,7 +492,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
     /// Restore the attributes persisted under the handler's KV key, if any.
     fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         if let Some(persisted) = Persist::new(kv).load_tlv::<PersistedAttrs>(self.kv_key)? {
-            self.attrs.lock(|attrs| attrs.set(persisted));
+            self.attrs.lock(|attrs| *attrs = persisted);
         }
 
         Ok(())
@@ -515,8 +510,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
     /// the next `apply`.
     fn factory_reset(&self, ctx: impl HandlerContext) -> Result<(), Error> {
         self.persist.clear();
-        self.attrs
-            .lock(|attrs| attrs.set(PersistedAttrs::new::<H>()));
+        self.attrs.lock(|attrs| *attrs = PersistedAttrs::new::<H>());
 
         ctx.notify_cluster_changed(self.endpoint_id, Self::CLUSTER.id);
 
@@ -890,8 +884,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
     fn seed_events(&self) {
         let snapshot = self.snapshot();
 
-        self.event_state
-            .lock(|state| state.borrow_mut().shadow = Some(snapshot));
+        self.event_state.lock(|state| state.shadow = Some(snapshot));
         self.claim_setpoints();
     }
 
@@ -911,8 +904,6 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         // and leave the pair disagreeing. Nothing in here reaches for a hook -
         // `current` was taken above.
         let seeded = self.event_state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             let Some(previous) = state.shadow else {
                 // Not seeded yet: adopt the world as it is and report nothing.
                 return false;
@@ -1076,11 +1067,9 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
             return None;
         }
 
-        let (shadow, last) = self.event_state.lock(|state| {
-            let state = state.borrow();
-
-            (state.shadow, state.last_local_temperature)
-        });
+        let (shadow, last) = self
+            .event_state
+            .lock(|state| (state.shadow, state.last_local_temperature));
 
         let shadow = shadow?;
 
@@ -2359,7 +2348,6 @@ where
 }
 
 pub mod test {
-    use crate::utils::cell::RefCell;
     use crate::utils::sync::blocking::Mutex;
 
     use crate::dm::clusters::decl::thermostat as thermostat_cluster;
@@ -2390,7 +2378,7 @@ pub mod test {
     /// restart; see `examples/src/bin/dimmable_light.rs` and
     /// `tests/src/bin/light_tests.rs` for real persistence.
     pub struct TestThermostatDeviceLogic {
-        state: Mutex<RefCell<TestThermostatState>>,
+        state: Mutex<TestThermostatState>,
     }
 
     /// The simulated thermostat's state, behind one lock the way `on_off`
@@ -2407,25 +2395,23 @@ pub mod test {
         /// Idle at [`AMBIENT`], with a 20.00°C setpoint.
         pub const fn new() -> Self {
             Self {
-                state: Mutex::new(RefCell::new(TestThermostatState {
+                state: Mutex::new(TestThermostatState {
                     local_temperature: AMBIENT,
                     occupied_heating_setpoint: Self::OCCUPIED_HEATING_SETPOINT,
                     system_mode: Self::SYSTEM_MODE,
                     heating: false,
-                })),
+                }),
             }
         }
 
         /// Whether the simulated heater is currently calling for heat.
         pub fn heating(&self) -> bool {
-            self.state.lock(|state| state.borrow().heating)
+            self.state.lock(|state| state.heating)
         }
 
         /// Advance the room by one [`TICK`]; `true` if the temperature moved.
         fn tick(&self) -> bool {
             self.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
                 let previous = state.local_temperature;
 
                 let temperature = if state.heating {
@@ -2502,7 +2488,7 @@ pub mod test {
         }
 
         fn local_temperature(&self) -> Option<i16> {
-            Some(self.state.lock(|state| state.borrow().local_temperature))
+            Some(self.state.lock(|state| state.local_temperature))
         }
 
         /// A single-stage heater with no fan: only `Heat` is ever energised.
@@ -2524,8 +2510,6 @@ pub mod test {
             _cooling_setpoint: i16,
         ) {
             self.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
                 state.system_mode = system_mode;
                 state.occupied_heating_setpoint = heating_setpoint;
             });
@@ -2540,8 +2524,6 @@ pub mod test {
             // Re-evaluate the relay immediately rather than waiting a tick, so
             // that switching to `Heat` has a visible effect right away.
             self.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
                 state.heating = matches!(system_mode, SystemModeEnum::Heat)
                     && state.local_temperature < heating_setpoint;
             });
@@ -2586,7 +2568,6 @@ mod tests {
         Privilege, Quality,
     };
     use crate::error::{Error, ErrorCode};
-    use crate::utils::cell::RefCell;
     use crate::utils::futures::block_on;
     use crate::utils::storage::Vec;
     use crate::utils::sync::blocking::Mutex;
@@ -2678,7 +2659,7 @@ mod tests {
     /// Hooks whose feature map is a const parameter, so each test can pick its
     /// own cluster configuration. Mirrors `color_control::tests::MockHooks`.
     struct MockHooks<const F: u32> {
-        state: Mutex<RefCell<MockState>>,
+        state: Mutex<MockState>,
     }
 
     /// The attributes [`MockHooks`] stands in for, behind one lock.
@@ -2692,22 +2673,22 @@ mod tests {
     impl<const F: u32> MockHooks<F> {
         const fn new() -> Self {
             Self {
-                state: Mutex::new(RefCell::new(MockState {
+                state: Mutex::new(MockState {
                     local_temperature: Some(1900),
                     running_state: RelayStateBitmap::empty(),
                     applied: 0,
-                })),
+                }),
             }
         }
 
         /// Read one field of the simulated device.
         fn get<R>(&self, f: impl FnOnce(&MockState) -> R) -> R {
-            self.state.lock(|state| f(&state.borrow()))
+            self.state.lock(|state| f(&*state))
         }
 
         /// Set one field of the simulated device, as the device itself would.
         fn set(&self, f: impl FnOnce(&mut MockState)) {
-            self.state.lock(|state| f(&mut state.borrow_mut()));
+            self.state.lock(f);
         }
     }
 

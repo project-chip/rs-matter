@@ -20,7 +20,7 @@ use core::future::Future;
 use core::ops::{Deref, DerefMut};
 use core::pin::pin;
 
-use embassy_sync::blocking_mutex::raw::RawMutex;
+use mutex_traits::{ConstInit, ScopedRawMutex};
 
 use crate::futures::{select, Either};
 use crate::init::{init, Init, InitDefault, UnsafeCellInit};
@@ -125,7 +125,7 @@ pub struct PooledBuffers<T, const N: usize = DEFAULT_BUFFER_POOL_SIZE, M = Matte
 
 impl<T, const N: usize, M> PooledBuffers<T, N, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex + ConstInit,
 {
     /// Create a new instance of `PooledBuffers` with the default (zero) wait
     /// timeout, i.e. buffer access is denied immediately when none is free.
@@ -164,7 +164,12 @@ where
             wait_timeout_ms,
         })
     }
+}
 
+impl<T, const N: usize, M> PooledBuffers<T, N, M>
+where
+    M: ScopedRawMutex,
+{
     /// Get a unique reference to the buffer at `index`.
     ///
     /// The reference is derived from a raw pointer to the pool rather than from a
@@ -215,7 +220,7 @@ where
 
 impl<T, const N: usize, M> Default for PooledBuffers<T, N, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex + ConstInit,
 {
     fn default() -> Self {
         Self::new()
@@ -225,21 +230,21 @@ where
 unsafe impl<T, const N: usize, M> Send for PooledBuffers<T, N, M>
 where
     T: Send,
-    M: RawMutex + Send,
+    M: ScopedRawMutex + Send,
 {
 }
 
 unsafe impl<T, const N: usize, M> Sync for PooledBuffers<T, N, M>
 where
     T: Send,
-    M: RawMutex + Send + Sync,
+    M: ScopedRawMutex + Send + Sync,
 {
 }
 
 impl<T, const N: usize, M> Buffers<T> for PooledBuffers<T, N, M>
 where
     T: InitDefault + MaybeSendSync,
-    M: RawMutex + MaybeSendSync,
+    M: ScopedRawMutex + MaybeSendSync,
 {
     type Buffer<'b>
         = PooledBuffer<'b, T, N, M>
@@ -313,7 +318,7 @@ where
 impl<const L: usize, const N: usize, M> ByteBuffers
     for PooledBuffers<crate::storage::Vec<u8, L>, N, M>
 where
-    M: RawMutex + MaybeSendSync,
+    M: ScopedRawMutex + MaybeSendSync,
 {
     type Buffer<'b>
         = PooledByteBuffer<'b, L, N, M>
@@ -342,7 +347,7 @@ where
 
 pub struct PooledBuffer<'a, T, const N: usize, M = MatterRawMutex>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     index: usize,
     buffer: &'a mut T,
@@ -351,7 +356,7 @@ where
 
 impl<T, const N: usize, M> Drop for PooledBuffer<'_, T, N, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     fn drop(&mut self) {
         self.access.available.modify(|available| {
@@ -363,7 +368,7 @@ where
 
 impl<T, const N: usize, M> Deref for PooledBuffer<'_, T, N, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     type Target = T;
 
@@ -374,7 +379,7 @@ where
 
 impl<T, const N: usize, M> DerefMut for PooledBuffer<'_, T, N, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.buffer.deref_mut()
@@ -386,11 +391,11 @@ pub struct PooledByteBuffer<'a, const L: usize, const N: usize, M = MatterRawMut
     PooledBuffer<'a, crate::storage::Vec<u8, L>, N, M>,
 )
 where
-    M: RawMutex;
+    M: ScopedRawMutex;
 
 impl<'a, const L: usize, const N: usize, M> PooledByteBuffer<'a, L, N, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     /// `len` must not be larger than `L`.
     fn new(mut buffer: PooledBuffer<'a, crate::storage::Vec<u8, L>, N, M>, len: usize) -> Self {
@@ -402,7 +407,7 @@ where
 
 impl<const L: usize, const N: usize, M> Deref for PooledByteBuffer<'_, L, N, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     type Target = [u8];
 
@@ -413,7 +418,7 @@ where
 
 impl<const L: usize, const N: usize, M> DerefMut for PooledByteBuffer<'_, L, N, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.0.as_mut_slice()
@@ -522,7 +527,7 @@ where
 mod tests {
     use core::mem::MaybeUninit;
 
-    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+    use crate::sync::blocking::raw::NoopRawMutex;
 
     use futures_lite::future::block_on;
 
@@ -617,7 +622,7 @@ mod tests {
     mod bytes {
         use core::mem::MaybeUninit;
 
-        use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+        use crate::sync::blocking::raw::NoopRawMutex;
 
         use futures_lite::future::block_on;
 

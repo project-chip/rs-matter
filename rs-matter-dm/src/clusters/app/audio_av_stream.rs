@@ -21,7 +21,6 @@
 //! `Feature::AUDIO | Feature::SPEAKER` with zero video/snapshot state bloat.
 //! Shares core data structures and serialization helpers with [`super::cam_av_stream`].
 
-use core::cell::RefCell;
 use core::future::Future;
 
 use crate::dm::clusters::decl::camera_av_stream_management as decl;
@@ -216,7 +215,7 @@ pub struct AudioAvStreamHandler<'a, H: AudioAvStreamHooks, const NA: usize> {
     endpoint_id: EndptId,
     config: AudioAvStreamConfig<'a>,
     hooks: H,
-    state: Mutex<RefCell<State<NA>>>,
+    state: Mutex<State<NA>>,
     notify_change: Notification,
 }
 
@@ -259,10 +258,10 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> AudioAvStreamHandler<'a, H, NA>
             endpoint_id,
             config,
             hooks,
-            state: Mutex::new(RefCell::new(State::new(
+            state: Mutex::new(State::new(
                 config.mic_level.default_volume,
                 config.speaker_level.default_volume,
-            ))),
+            )),
             notify_change: Notification::new(),
         }
     }
@@ -370,11 +369,11 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> AudioAvStreamHandler<'a, H, NA>
     }
 
     fn with_state<R>(&self, f: impl FnOnce(&State<NA>) -> R) -> R {
-        self.state.lock(|cell| f(&cell.borrow()))
+        self.state.lock(|state| f(&*state))
     }
 
     fn with_state_mut<R>(&self, f: impl FnOnce(&mut State<NA>) -> R) -> R {
-        self.state.lock(|cell| f(&mut cell.borrow_mut()))
+        self.state.lock(f)
     }
 
     fn speaker_muted(&self) -> bool {

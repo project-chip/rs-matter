@@ -38,7 +38,6 @@ use crate::persist::{
 };
 use crate::sc::checkin::{CheckIn, CheckInCounter};
 use crate::tlv::{FromTLV, TLVBuilderParent, ToTLV};
-use crate::utils::cell::RefCell;
 use crate::utils::futures::{select, Either};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
@@ -170,7 +169,7 @@ impl LitState {
 /// power mode state machine, [`icd`](Self::icd).
 pub struct LitIcd {
     icd: Icd,
-    state: Mutex<RefCell<LitState>>,
+    state: Mutex<LitState>,
     /// Signalled whenever the operating mode changed.
     /// Single waiter: the handler's `run` hook, which re-advertises it.
     mode_changed: Notification,
@@ -202,7 +201,7 @@ impl LitIcd {
     pub const fn new(epoch: u32, mode: IcdModeConfig, sit_slow_poll_ms: u32) -> Self {
         Self {
             icd: Icd::with_sit_slow_poll(mode, sit_slow_poll_ms),
-            state: Mutex::new(RefCell::new(LitState::new(CheckInCounter::new(0, epoch)))),
+            state: Mutex::new(LitState::new(CheckInCounter::new(0, epoch))),
             mode_changed: Notification::new(),
         }
     }
@@ -217,7 +216,7 @@ impl LitIcd {
     pub fn init(epoch: u32, mode: IcdModeConfig, sit_slow_poll_ms: u32) -> impl Init<Self> {
         init!(Self {
             icd <- Icd::init_with_sit_slow_poll(mode, sit_slow_poll_ms),
-            state <- Mutex::init(RefCell::init(LitState::init(CheckInCounter::new(0, epoch)))),
+            state <- Mutex::init(LitState::init(CheckInCounter::new(0, epoch))),
             mode_changed <- Notification::init(),
         })
     }
@@ -242,9 +241,7 @@ impl LitIcd {
     /// Mutate the LIT state, and have the operating mode follow it.
     fn update<R>(&self, f: impl FnOnce(&mut LitState) -> R) -> R {
         let (result, mode) = self.state.lock(|s| {
-            let mut s = s.borrow_mut();
-
-            let result = f(&mut s);
+            let result = f(s);
 
             (result, s.operating_mode())
         });
@@ -261,8 +258,6 @@ impl LitIcd {
     /// `LitIcd` was constructed with. The new boundary is not persisted yet.
     fn reseed_counter(&self, start: u32) {
         self.state.lock(|s| {
-            let mut s = s.borrow_mut();
-
             let epoch = s.counter.epoch();
             s.counter = CheckInCounter::new(start, epoch);
             s.counter_persisted = false;
@@ -282,19 +277,14 @@ impl LitIcd {
     /// The total number of registrations across all fabrics.
     #[cfg(test)]
     fn registrations_len(&self) -> usize {
-        self.state.lock(|s| s.borrow().clients.len())
+        self.state.lock(|s| s.clients.len())
     }
 
     /// The number of registrations on `fab_idx`.
     #[cfg(test)]
     fn fabric_registrations_len(&self, fab_idx: NonZeroU8) -> usize {
-        self.state.lock(|s| {
-            s.borrow()
-                .clients
-                .iter()
-                .filter(|c| c.fab_idx == fab_idx)
-                .count()
-        })
+        self.state
+            .lock(|s| s.clients.iter().filter(|c| c.fab_idx == fab_idx).count())
     }
 
     /// Register a client, or update the existing registration with the same
@@ -362,7 +352,7 @@ impl LitIcd {
         key: Option<&[u8]>,
     ) -> KeyVerdict {
         self.state.lock(|s| {
-            let state = s.borrow();
+            let state = s;
             let Some(entry) = state
                 .clients
                 .iter()
@@ -395,7 +385,7 @@ impl LitIcd {
     /// The closure runs under the lock, so it must not re-enter the ICD state and
     /// must not `.await`.
     fn with_registrations<R>(&self, f: impl FnOnce(&[MonitoringRegistration]) -> R) -> R {
-        self.state.lock(|s| f(&s.borrow().clients))
+        self.state.lock(|s| f(&s.clients))
     }
 
     /// Persist the current registrations to `ctx.kv()`.
@@ -405,8 +395,6 @@ impl LitIcd {
         let mut persist = Persist::strict(ctx.kv());
 
         self.state.lock(|s| {
-            let mut s = s.borrow_mut();
-
             persist.store_tlv(ICD_REGISTERED_CLIENTS_KEY, &s.clients)?;
 
             // The current registrations replaced the stale ones
@@ -422,12 +410,12 @@ impl LitIcd {
 
     /// The value of the Check-In counter: the last one used.
     fn counter(&self) -> u32 {
-        self.state.lock(|s| s.borrow().counter.value())
+        self.state.lock(|s| s.counter.value())
     }
 
     /// The counter value the next Check-In message will use (a peek).
     fn next_counter(&self) -> u32 {
-        self.state.lock(|s| s.borrow().counter.next())
+        self.state.lock(|s| s.counter.next())
     }
 
     /// Advance the Check-In counter after sending, persisting to `kv` when a new
@@ -437,8 +425,6 @@ impl LitIcd {
     /// [`next_counter`](Self::next_counter) value).
     fn advance_counter<S: KvBlobStore>(&self, kv: S, buf: &mut [u8]) -> Result<(), Error> {
         let crossed = self.state.lock(|s| {
-            let mut s = s.borrow_mut();
-
             let crossed = s.counter.advance().is_some();
             s.counter_persisted &= !crossed;
 
@@ -465,8 +451,6 @@ impl LitIcd {
     #[must_use = "a moved boundary must be persisted via persist_counter"]
     pub fn invalidate_counter(&self, delta: u32) -> bool {
         self.state.lock(|s| {
-            let mut s = s.borrow_mut();
-
             let moved = s.counter.advance_by(delta).is_some();
             s.counter_persisted &= !moved;
 
@@ -476,16 +460,15 @@ impl LitIcd {
 
     /// Persist the current Check-In counter boundary to `kv`.
     pub fn persist_counter<S: KvBlobStore>(&self, mut kv: S, buf: &mut [u8]) -> Result<(), Error> {
-        if self.state.lock(|s| s.borrow().stale_registrations) {
+        if self.state.lock(|s| s.stale_registrations) {
             kv.remove(ICD_REGISTERED_CLIENTS_KEY, buf)?;
-            self.state
-                .lock(|s| s.borrow_mut().stale_registrations = false);
+            self.state.lock(|s| s.stale_registrations = false);
         }
 
-        let value = self.state.lock(|s| s.borrow().counter.persist_value());
+        let value = self.state.lock(|s| s.counter.persist_value());
         kv.store(ICD_CHECK_IN_COUNTER_KEY, &value.to_le_bytes(), buf)?;
 
-        self.state.lock(|s| s.borrow_mut().counter_persisted = true);
+        self.state.lock(|s| s.counter_persisted = true);
 
         Ok(())
     }
@@ -601,8 +584,7 @@ impl LitIcd {
         let key = self
             .state
             .lock(|s| {
-                s.borrow()
-                    .clients
+                s.clients
                     .iter()
                     .find(|c| c.fab_idx == fab_idx && c.check_in_node_id == node_id)
                     .map(|c| c.key.clone())
@@ -654,7 +636,7 @@ impl CheckIns for LitIcd {
             return Ok(());
         }
 
-        if !self.state.lock(|s| s.borrow().counter_persisted) {
+        if !self.state.lock(|s| s.counter_persisted) {
             if let Err(e) = ctx
                 .kv()
                 .access(|store, kv_buf| self.persist_counter(store, kv_buf))
@@ -1393,7 +1375,7 @@ mod tests {
 
     /// Re-hydrate `lit` from `kv`, the way `LifecycleOp::Startup` does.
     fn load(lit: &LitIcd, kv: &mut MemKv) -> Result<(), Error> {
-        let buf = Mutex::new(RefCell::new([0u8; 256]));
+        let buf = Mutex::new([0u8; 256]);
 
         lit.load_persist(test_only_crypto(), SharedKvBlobStore::new(kv, &buf))
     }

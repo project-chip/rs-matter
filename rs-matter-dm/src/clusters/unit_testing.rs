@@ -29,7 +29,6 @@ use crate::tlv::{
     TLVBuilder, TLVBuilderParent, TLVTag, TLVWrite, ToTLVArrayBuilder, ToTLVBuilder, Utf8Str,
     Utf8StrBuilder,
 };
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init, IntoFallibleInit};
 use crate::utils::storage::{String, Vec};
 use crate::utils::sync::blocking::Mutex;
@@ -504,20 +503,20 @@ impl UnitTestingHandlerData {
 
 pub struct UnitTestingHandler<'a> {
     dataver: Dataver,
-    data: &'a Mutex<RefCell<UnitTestingHandlerData>>,
+    data: &'a Mutex<UnitTestingHandlerData>,
 }
 
 impl<'a> UnitTestingHandler<'a> {
-    pub const fn new(dataver: Dataver, data: &'a Mutex<RefCell<UnitTestingHandlerData>>) -> Self {
+    pub const fn new(dataver: Dataver, data: &'a Mutex<UnitTestingHandlerData>) -> Self {
         Self { dataver, data }
     }
 
     fn with<R>(&self, f: impl FnOnce(&UnitTestingHandlerData) -> R) -> R {
-        self.data.lock(|data| f(&data.borrow()))
+        self.data.lock(|data| f(&*data))
     }
 
     fn with_mut<R>(&self, f: impl FnOnce(&mut UnitTestingHandlerData) -> R) -> R {
-        self.data.lock(|data| f(&mut data.borrow_mut()))
+        self.data.lock(f)
     }
 
     pub const fn adapt(self) -> HandlerAdaptor<Self> {

@@ -38,7 +38,6 @@ use mbedtls_rs_sys::{merr, MbedtlsError};
 use rand_core::{CryptoRng, Rng, TryCryptoRng, TryRng};
 
 use crate::error::{CryptoError, CryptoErrorCode};
-use crate::utils::cell::RefCell;
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::MaybeSend;
 use crate::{CanonPkcSecretKeyRef, CryptoSensitive, CryptoSensitiveRef, SharedRand};
@@ -854,14 +853,14 @@ unsafe impl Send for Mpi {}
 /// Necessary because a lot of MbedTLS EC functions require a mutable reference to the group,
 /// even for read-only operations.
 pub struct SharedECGroup<const LEN: usize, const SCALAR_LEN: usize> {
-    inner: Mutex<RefCell<ECGroup<LEN, SCALAR_LEN>>>,
+    inner: Mutex<ECGroup<LEN, SCALAR_LEN>>,
 }
 
 impl<const LEN: usize, const SCALAR_LEN: usize> SharedECGroup<LEN, SCALAR_LEN> {
     /// Create a new shared EC group instance.
     pub const fn new(group: ECGroup<LEN, SCALAR_LEN>) -> Self {
         Self {
-            inner: Mutex::new(RefCell::new(group)),
+            inner: Mutex::new(group),
         }
     }
 
@@ -872,7 +871,7 @@ impl<const LEN: usize, const SCALAR_LEN: usize> SharedECGroup<LEN, SCALAR_LEN> {
     where
         F: FnOnce(&mut ECGroup<LEN, SCALAR_LEN>) -> R,
     {
-        self.inner.lock(|group| f(&mut group.borrow_mut()))
+        self.inner.lock(f)
     }
 }
 

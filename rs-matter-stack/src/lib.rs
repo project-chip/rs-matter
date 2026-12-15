@@ -31,7 +31,6 @@
 #![warn(clippy::large_stack_frames)]
 #![warn(clippy::large_types_passed_by_value)]
 
-use core::cell::Cell;
 use core::future::Future;
 use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 use core::pin::pin;
@@ -61,7 +60,6 @@ use rs_matter_transport::network::{
     Address, ChainedNetwork, NetworkMulticast, NetworkReceive, NetworkSend, NoNetwork,
 };
 use rs_matter_transport::MatterBuffers;
-use rs_matter_utils::cell::RefCell;
 use rs_matter_utils::error::Error;
 use rs_matter_utils::futures::{select, select_slice, Coalesce};
 use rs_matter_utils::init::{init, Init};
@@ -317,9 +315,9 @@ where
     /// re-loading the networks store on the phase switch would drop the
     /// credentials that non-concurrent commissioning has in memory but - with the
     /// failsafe still armed - not yet persisted.
-    im_hydrated: Mutex<Cell<bool>>,
+    im_hydrated: Mutex<bool>,
     /// The outcome of the last scan / connect of the operational network.
-    net_state: blocking::Mutex<RefCell<NetCtlState>>,
+    net_state: blocking::Mutex<NetCtlState>,
     /// The networks store of the operational network interface.
     ///
     /// The run methods hold it locked throughout and lend it, as `&mut`, to the Network
@@ -386,7 +384,7 @@ where
             state: MatterStackInteractionModelState::new(),
             bump: Bump::new(),
             run_lock: IfMutex::new(()),
-            im_hydrated: Mutex::new(Cell::new(false)),
+            im_hydrated: Mutex::new(false),
             net_state: NetCtlState::new_with_mutex(),
             networks: IfMutex::new(NW::Store::INIT),
             context: NW::Context::INIT,
@@ -425,7 +423,7 @@ where
             state <- MatterStackInteractionModelState::init(),
             bump <- Bump::init(),
             run_lock <- IfMutex::init(()),
-            im_hydrated: Mutex::new(Cell::new(false)),
+            im_hydrated: Mutex::new(false),
             net_state <- NetCtlState::init_with_mutex(),
             networks <- IfMutex::init(NW::Store::init()),
             context <- NW::Context::init(),
@@ -1003,7 +1001,10 @@ where
         H: DataModel,
         K: KvBlobStoreAccess,
     {
-        if self.im_hydrated.lock(|hydrated| hydrated.replace(true)) {
+        if self
+            .im_hydrated
+            .lock(|hydrated| core::mem::replace(hydrated, true))
+        {
             return Ok(());
         }
 

@@ -17,7 +17,6 @@
 
 //! Static TCP buffer pool and async slot/peer I/O loops.
 
-use core::cell::Cell;
 use core::future::{pending, Future};
 use core::net::SocketAddr;
 use core::pin::pin;
@@ -32,7 +31,6 @@ use crate::network::Address;
 use crate::plain_hdr::PlainHdr;
 use crate::proto_hdr::ProtoHdr;
 use crate::sc::{GeneralCode, OpCode, StatusReport, PROTO_ID_SECURE_CHANNEL};
-use crate::utils::cell::RefCell;
 use crate::utils::futures::{join, join_array, select, select3, yield_now, Either, Either3};
 use crate::utils::init::{init, init_array_from_fn, Init};
 use crate::utils::storage::WriteBuf;
@@ -49,8 +47,8 @@ pub struct TcpNetworkBuffers<
     const SLOTS: usize = 4,
     const TX_BUF: usize = { crate::MAX_RX_BUF_SIZE + FRAME_HDR_LEN },
 > {
-    bound: Mutex<Cell<bool>>,
-    state: Mutex<RefCell<SharedState<SLOTS>>>,
+    bound: Mutex<bool>,
+    state: Mutex<SharedState<SLOTS>>,
     slots: [PeerSlot<N, TX_BUF>; SLOTS],
     rx_available: MultiNotification,
     slot_freed: MultiNotification,
@@ -89,8 +87,8 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
             validate_config::<N, SLOTS, TX_BUF>();
         }
         Self {
-            bound: Mutex::new(Cell::new(false)),
-            state: Mutex::new(RefCell::new(SharedState::new())),
+            bound: Mutex::new(false),
+            state: Mutex::new(SharedState::new()),
             slots: [const { PeerSlot::new() }; SLOTS],
             rx_available: MultiNotification::new(),
             slot_freed: MultiNotification::new(),
@@ -106,8 +104,8 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
             validate_config::<N, SLOTS, TX_BUF>();
         }
         init!(Self {
-            bound: Mutex::new(Cell::new(false)),
-            state: Mutex::new(RefCell::new(SharedState::new())),
+            bound: Mutex::new(false),
+            state: Mutex::new(SharedState::new()),
             slots <- init_array_from_fn(|_| PeerSlot::init()),
             rx_available <- MultiNotification::init(),
             slot_freed <- MultiNotification::init(),
@@ -116,22 +114,21 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
 
     pub(super) fn acquire(&self) -> bool {
         self.bound.lock(|bound| {
-            if bound.get() {
+            if *bound {
                 false
             } else {
-                bound.set(true);
+                *bound = true;
                 true
             }
         })
     }
 
     pub(super) fn release(&self) {
-        self.bound.lock(|bound| bound.set(false));
+        self.bound.lock(|bound| *bound = false);
     }
 
     pub(super) fn reset_all(&self) {
-        self.state
-            .lock(|cell| *cell.borrow_mut() = SharedState::new());
+        self.state.lock(|state| *state = SharedState::new());
         for slot in &self.slots {
             if let Ok(mut rx) = slot.rx.try_lock() {
                 rx.reset();
@@ -146,7 +143,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
     pub(super) async fn run_with_listener<L>(
         &self,
         sockets: &L,
-        slot_sockets: &[Mutex<RefCell<Option<L::Socket>>>; SLOTS],
+        slot_sockets: &[Mutex<Option<L::Socket>>; SLOTS],
         config: &TcpConfig,
     ) -> Result<(), Error>
     where
@@ -163,7 +160,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
     async fn connect_pending_slot<L>(
         &self,
         sockets: &L,
-        socket_cell: &Mutex<RefCell<Option<L::Socket>>>,
+        socket_cell: &Mutex<Option<L::Socket>>,
         slot_idx: usize,
         addr: SocketAddr,
         config: &TcpConfig,
@@ -187,7 +184,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
                     Some(socket)
                 } else {
                     close_socket(&mut socket, config).await;
-                    socket_cell.lock(|cell| cell.borrow_mut().take())
+                    socket_cell.lock(|slot| slot.take())
                 }
             }
             Either::First(Ok(Err(e))) => {
@@ -200,7 +197,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
                 self.reset_if_connecting(slot_idx, addr).await;
                 None
             }
-            Either::Second(()) => socket_cell.lock(|cell| cell.borrow_mut().take()),
+            Either::Second(()) => socket_cell.lock(|slot| slot.take()),
         }
     }
 
@@ -213,7 +210,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
     async fn run_listener<L>(
         &self,
         sockets: &L,
-        slot_sockets: &[Mutex<RefCell<Option<L::Socket>>>; SLOTS],
+        slot_sockets: &[Mutex<Option<L::Socket>>; SLOTS],
         config: &TcpConfig,
     ) -> Result<(), Error>
     where
@@ -235,7 +232,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
 
     async fn assign_accepted_socket<S: TcpNetworkSocket>(
         &self,
-        sockets: &[Mutex<RefCell<Option<S>>>; SLOTS],
+        sockets: &[Mutex<Option<S>>; SLOTS],
         addr: SocketAddr,
         mut socket: S,
         config: &TcpConfig,
@@ -266,7 +263,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
 
             match outcome {
                 AssignOutcome::Assigned(idx) => {
-                    sockets[idx].lock(|cell| *cell.borrow_mut() = Some(socket));
+                    sockets[idx].lock(|slot| *slot = Some(socket));
                     self.slots[idx].wakeup.notify();
                     return;
                 }
@@ -289,14 +286,13 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
         &self,
         slot_idx: usize,
         sockets: &L,
-        socket_cell: &Mutex<RefCell<Option<L::Socket>>>,
+        socket_cell: &Mutex<Option<L::Socket>>,
         config: &TcpConfig,
     ) {
         let slot = &self.slots[slot_idx];
         loop {
             let wait = slot.wakeup.wait();
-            let mut socket = if let Some(socket) = socket_cell.lock(|cell| cell.borrow_mut().take())
-            {
+            let mut socket = if let Some(socket) = socket_cell.lock(|slot| slot.take()) {
                 socket
             } else if let Some(addr) = self.with_state(|s| match s.slots[slot_idx].peer {
                 PeerState::Connecting(addr) => Some(addr),
@@ -771,12 +767,12 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
 
     #[inline]
     pub(super) fn with_state<R>(&self, f: impl FnOnce(&SharedState<SLOTS>) -> R) -> R {
-        self.state.lock(|cell| f(&cell.borrow()))
+        self.state.lock(|state| f(&*state))
     }
 
     #[inline]
     fn with_state_mut<R>(&self, f: impl FnOnce(&mut SharedState<SLOTS>) -> R) -> R {
-        self.state.lock(|cell| f(&mut cell.borrow_mut()))
+        self.state.lock(f)
     }
 }
 

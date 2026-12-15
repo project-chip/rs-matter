@@ -28,7 +28,6 @@ use crate::tlv::{
     FromTLV, TLVArray, TLVElement, TLVSequence, TLVSequenceIter, TLVTag, TLVWrite, TagType,
     TlvError, TlvErrorCode, ToTLV,
 };
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::blocking::Mutex;
@@ -63,25 +62,25 @@ const EVENT_NUMBER_EPOCH_SIZE: EventNumber = 10000;
 ///
 /// If the app emits no events, this subsystem can be disabled by using the `NoEvents` type alias.
 pub struct Events<const N: usize = DEFAULT_MAX_EVENTS_BUF_SIZE> {
-    inner: Mutex<RefCell<EventsInner<N>>>,
+    inner: Mutex<EventsInner<N>>,
 }
 
 impl<const N: usize> Events<N> {
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
-            inner: Mutex::new(RefCell::new(EventsInner::new())),
+            inner: Mutex::new(EventsInner::new()),
         }
     }
 
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            inner <- Mutex::init(RefCell::init(EventsInner::init())),
+            inner <- Mutex::init(EventsInner::init()),
         })
     }
 
     pub fn reset(&mut self) {
-        self.inner.get_mut().borrow_mut().reset();
+        self.inner.get_mut().reset();
     }
 
     /// Load the persisted event-number epoch from the given key-value store,
@@ -98,8 +97,7 @@ impl<const N: usize> Events<N> {
         buf: &mut [u8],
         utc_us: u64,
     ) -> Result<(), Error> {
-        self.inner
-            .lock(|state| state.borrow_mut().load_persist(kv, buf, utc_us))
+        self.inner.lock(|state| state.load_persist(kv, buf, utc_us))
     }
 
     /// Remove the persisted event-number epoch from the given key-value store
@@ -111,24 +109,19 @@ impl<const N: usize> Events<N> {
         kv: &mut dyn KvBlobStore,
         buf: &mut [u8],
     ) -> Result<(), Error> {
-        self.inner
-            .lock(|state| state.borrow_mut().reset_persist(kv, buf))
+        self.inner.lock(|state| state.reset_persist(kv, buf))
     }
 
     pub fn fetch<F, R>(&self, f: F) -> R
     where
         F: FnOnce(EventsIter<'_, N>) -> R,
     {
-        self.inner.lock(|state| {
-            let state = state.borrow();
-
-            f(state.iter())
-        })
+        self.inner.lock(|state| f(state.iter()))
     }
 
     pub(crate) fn watermark(&self) -> EventNumber {
         self.inner
-            .lock(|state| state.borrow().next_event_number.wrapping_sub(1))
+            .lock(|state| state.next_event_number.wrapping_sub(1))
     }
 
     /// Push a new event into the event queue.
@@ -162,8 +155,6 @@ impl<const N: usize> Events<N> {
         let mut persist = Persist::new(kv);
 
         let event_number = self.inner.lock(|state| {
-            let mut state = state.borrow_mut();
-
             let event_number = state.next_event_number(&mut persist)?;
 
             // TODO: Support `EpochTimestamp` / `PosixTimestamp` variants too

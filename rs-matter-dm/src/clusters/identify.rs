@@ -36,7 +36,6 @@
 //! applications with no hardware can use the default `()` impl and ship
 //! `IdentifyHandler::new(dataver)` without further ceremony.
 
-use core::cell::Cell;
 use core::pin::pin;
 
 use crate::dm::EndptId;
@@ -188,10 +187,10 @@ struct Session {
 /// difference between a measurable wake-and-radio-on hit per second and a
 /// non-event.
 ///
-/// Concurrency: the session cell is wrapped in a blocking [`Mutex`] so the
+/// Concurrency: the session is kept in a blocking [`Mutex`] so the
 /// handler is sound under a future work-stealing executor configuration of
-/// rs-matter. Lock holds are bounded to a single `Cell::get` / `Cell::set`
-/// each — the lock is *never* held across `.await` points.
+/// rs-matter. Each lock hold only reads or writes the session — the lock is
+/// *never* held across `.await` points.
 ///
 /// Dataver is bumped automatically by the framework after each write/invoke
 /// (via the cluster handler chain's `bump_dataver(MatchContext)`), and
@@ -210,7 +209,7 @@ pub struct IdentifyHandler<H = ()> {
     /// `Some(session)` while identifying, `None` when idle. Reads of
     /// `IdentifyTime` compute `duration.saturating_sub(elapsed)` from the
     /// captured `(endpoint_id, duration, start_instant)` on-demand.
-    session: Mutex<Cell<Option<Session>>>,
+    session: Mutex<Option<Session>>,
     /// Wakes the run loop on writes/commands so it can re-arm its
     /// `Timer::at(deadline)` against the new session, instead of letting
     /// the previous deadline complete with stale parameters.
@@ -237,7 +236,7 @@ where
     pub const fn new_with(dataver: Dataver, hooks: H) -> Self {
         Self {
             dataver,
-            session: Mutex::new(Cell::new(None)),
+            session: Mutex::new(None),
             state_change: Notification::new(),
             hooks,
         }
@@ -249,7 +248,7 @@ where
     fn remaining(&self) -> u16 {
         let Some(Session {
             duration, start, ..
-        }) = self.session.lock(|cell| cell.get())
+        }) = self.session.lock(|session| *session)
         else {
             return 0;
         };
@@ -272,15 +271,15 @@ where
     /// WriteContext path uses `ctx.notify_changed()` and the InvokeContext
     /// path uses `ctx.notify_own_attr_changed(...)`.
     fn set_identify_time_internal(&self, endpoint_id: EndptId, value: u16) {
-        self.session.lock(|cell| {
+        self.session.lock(|session| {
             if value == 0 {
-                cell.set(None);
+                *session = None;
             } else {
-                cell.set(Some(Session {
+                *session = Some(Session {
                     endpoint_id,
                     duration: value,
                     start: Instant::now(),
-                }));
+                });
             }
         });
         self.state_change.notify();
@@ -372,7 +371,7 @@ where
                 endpoint_id,
                 duration,
                 start,
-            }) = self.session.lock(|cell| cell.get())
+            }) = self.session.lock(|session| *session)
             else {
                 // Idle: wait for a write/command to start a session.
                 self.state_change.wait().await;
@@ -393,7 +392,7 @@ where
                     // reportable per App Cluster spec). The
                     // framework auto-bumps the cluster dataver through
                     // the `bump_dataver` chain as a side effect.
-                    self.session.lock(|cell| cell.set(None));
+                    self.session.lock(|session| *session = None);
                     self.hooks.identify(IdentifyAction::Cancel);
                     ctx.notify_attr_changed(
                         endpoint_id,

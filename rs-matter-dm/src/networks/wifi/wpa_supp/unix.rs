@@ -17,8 +17,6 @@
 
 //! Unix-specific implementation of `IpStackCtl` using the `dhclient` command-line utility.
 
-use core::cell::RefCell;
-
 use std::process::Command;
 
 use crate::dm::clusters::net_comm::NetCtlError;
@@ -38,7 +36,7 @@ use crate::utils::timers::{Duration, Timer};
 pub struct DhClientCtl {
     ifname: String,
     self_assign_link_local_ipv6: bool,
-    netif: blocking::Mutex<RefCell<Option<UnixNetif>>>,
+    netif: blocking::Mutex<Option<UnixNetif>>,
 }
 
 impl DhClientCtl {
@@ -53,7 +51,7 @@ impl DhClientCtl {
         Self {
             ifname: ifname.to_string(),
             self_assign_link_local_ipv6,
-            netif: blocking::Mutex::new(RefCell::new(None)),
+            netif: blocking::Mutex::new(None),
         }
     }
 
@@ -77,7 +75,7 @@ impl DhClientCtl {
     /// Update the cached network interface information and return whether it has changed and whether it has connected.
     fn update_netif(&self, new_netif: Option<UnixNetif>) -> (bool, bool) {
         self.netif.lock(|netif_ref| {
-            let mut netif = netif_ref.borrow_mut();
+            let netif = netif_ref;
 
             let changed = if *netif != new_netif {
                 *netif = new_netif;
@@ -186,7 +184,6 @@ impl IpStackCtl for DhClientCtl {
     }
 
     fn is_connected(&self) -> Result<bool, NetCtlError> {
-        self.netif
-            .lock(|netif| Ok(Self::connected(netif.borrow().as_ref())))
+        self.netif.lock(|netif| Ok(Self::connected(netif.as_ref())))
     }
 }

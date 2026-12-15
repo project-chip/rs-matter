@@ -41,7 +41,6 @@
 //! ```
 #![allow(clippy::uninlined_format_args)]
 
-use core::cell::Cell;
 use core::pin::pin;
 
 use std::fs;
@@ -76,7 +75,6 @@ use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node};
 use rs_matter::error::Error;
-use rs_matter::utils::cell::RefCell;
 use rs_matter::utils::futures::{select, Coalesce};
 use rs_matter::utils::sync::blocking::Mutex;
 use rs_matter::utils::timers::{Duration, Instant, Timer};
@@ -376,7 +374,7 @@ pub struct Accumulated {
 /// It is the single source of truth for "is the element drawing power": the
 /// thermostat writes that flag from its control loop, the meters read it.
 pub struct HeatingElement {
-    state: Mutex<RefCell<ElementState>>,
+    state: Mutex<ElementState>,
 }
 
 /// The element's state, behind one lock the way `on_off` keeps its own: the
@@ -457,7 +455,7 @@ impl HeatingElement {
         let (energy_mws, reset_at_boot) = Self::load_state();
 
         Self {
-            state: Mutex::new(RefCell::new(ElementState {
+            state: Mutex::new(ElementState {
                 heating: false,
                 mark_ms: now,
                 period_mws: 0,
@@ -466,7 +464,7 @@ impl HeatingElement {
                 energy_mws,
                 reported_mwh: energy_mws / 3600,
                 reset_at_boot,
-            })),
+            }),
         }
     }
 
@@ -509,8 +507,6 @@ impl HeatingElement {
     /// Open or close the relay.
     fn set_heating(&self, heating: bool) {
         let changed = self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             // Bring the counters up to date at the old power before the relay
             // changes it, so no energy is credited at a power that was never
             // drawn.
@@ -529,12 +525,12 @@ impl HeatingElement {
 
     /// Whether the element is currently drawing power.
     fn heating(&self) -> bool {
-        self.state.lock(|state| state.borrow().heating)
+        self.state.lock(|state| state.heating)
     }
 
     /// The power drawn right now, in milliwatts.
     fn active_power_mw(&self) -> i64 {
-        self.state.lock(|state| state.borrow().active_power_mw())
+        self.state.lock(|state| state.active_power_mw())
     }
 
     /// The current drawn right now, in milliamps, derived from the power and
@@ -546,7 +542,7 @@ impl HeatingElement {
 
     /// The energy drawn over the device's lifetime, in milliwatt-hours.
     fn energy_mwh(&self) -> i64 {
-        self.state.lock(|state| state.borrow().energy_mwh())
+        self.state.lock(|state| state.energy_mwh())
     }
 
     /// When the lifetime counter was last zeroed, as far as this device can
@@ -557,21 +553,19 @@ impl HeatingElement {
     /// there to restore. Anything earlier is unknown, and reads as null.
     fn reset_at(&self) -> Option<Timestamp> {
         self.state
-            .lock(|state| state.borrow().reset_at_boot)
+            .lock(|state| state.reset_at_boot)
             .then(|| Timestamp::systime(0))
     }
 
     /// The last measurement period that drew anything: its energy in
     /// milliwatt-hours, and the window it covers in milliseconds since boot.
     fn last_period(&self) -> Option<(i64, u64, u64)> {
-        self.state.lock(|state| state.borrow().period)
+        self.state.lock(|state| state.period)
     }
 
     /// Close the open measurement period and report which readings moved.
     fn close_period(&self) -> Accumulated {
         let (accumulated, energy_mws) = self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             state.integrate();
 
             let end = Instant::now().as_millis();
@@ -629,7 +623,7 @@ impl Default for HeatingElement {
 /// The cluster handler owns and persists every attribute; this logic keeps the
 /// room simulation and the control state the handler pushes onto it.
 pub struct ThermostatDeviceLogic<'a> {
-    state: Mutex<RefCell<ThermostatState>>,
+    state: Mutex<ThermostatState>,
     /// The load this thermostat switches. Its relay flag is the thermostat's
     /// output and the meters' input.
     element: &'a HeatingElement,
@@ -649,12 +643,12 @@ struct ThermostatState {
 impl<'a> ThermostatDeviceLogic<'a> {
     pub fn new(element: &'a HeatingElement) -> Self {
         Self {
-            state: Mutex::new(RefCell::new(ThermostatState {
+            state: Mutex::new(ThermostatState {
                 local_temperature: AMBIENT,
                 occupied_heating_setpoint: Self::OCCUPIED_HEATING_SETPOINT,
                 system_mode: Self::SYSTEM_MODE,
                 ticks: 0,
-            })),
+            }),
             element,
         }
     }
@@ -671,9 +665,7 @@ impl<'a> ThermostatDeviceLogic<'a> {
     fn nudge_setpoint(&self) -> i16 {
         const STEP: i16 = 50;
 
-        let previous = self
-            .state
-            .lock(|state| state.borrow().occupied_heating_setpoint);
+        let previous = self.state.lock(|state| state.occupied_heating_setpoint);
 
         let next = if previous.saturating_add(STEP) > Self::ABS_MAX_HEAT_SETPOINT {
             Self::ABS_MIN_HEAT_SETPOINT
@@ -696,8 +688,6 @@ impl<'a> ThermostatDeviceLogic<'a> {
         let heating = self.element.heating();
 
         let (previous, temperature) = self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             let previous = state.local_temperature;
 
             let temperature = if heating {
@@ -721,8 +711,6 @@ impl<'a> ThermostatDeviceLogic<'a> {
     /// setpoint so the simulated relay does not chatter every tick.
     fn update_relay(&self) {
         let (system_mode, setpoint, temperature) = self.state.lock(|state| {
-            let state = state.borrow();
-
             (
                 state.system_mode,
                 state.occupied_heating_setpoint,
@@ -779,7 +767,7 @@ impl ThermostatHooks for ThermostatDeviceLogic<'_> {
     // Last-Known-Good UTC time, which the handler reads for itself.
 
     fn local_temperature(&self) -> Option<i16> {
-        Some(self.state.lock(|state| state.borrow().local_temperature))
+        Some(self.state.lock(|state| state.local_temperature))
     }
 
     /// The simulated equipment is a single-stage heater with no fan, so the
@@ -797,8 +785,6 @@ impl ThermostatHooks for ThermostatDeviceLogic<'_> {
     /// default returns, and means nothing here.
     fn apply(&self, system_mode: SystemModeEnum, heating_setpoint: i16, _cooling_setpoint: i16) {
         let temperature = self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             state.system_mode = system_mode;
             state.occupied_heating_setpoint = heating_setpoint;
 
@@ -830,8 +816,6 @@ impl ThermostatHooks for ThermostatDeviceLogic<'_> {
             // minute, so the `Manual` attribution is visible in a running
             // example. A real device would do this from its input handling.
             let ticks = self.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
                 state.ticks = state.ticks.wrapping_add(1);
 
                 state.ticks
@@ -864,14 +848,14 @@ pub struct ElecPwrDeviceLogic<'a> {
     element: &'a HeatingElement,
     /// The last `ActivePower` handed to a subscriber, so that
     /// [`ElecPwrMeasHooks::run`] only notifies when the reading actually moved.
-    reported_power_mw: Mutex<Cell<i64>>,
+    reported_power_mw: Mutex<i64>,
 }
 
 impl<'a> ElecPwrDeviceLogic<'a> {
     pub fn new(element: &'a HeatingElement) -> Self {
         Self {
             element,
-            reported_power_mw: Mutex::new(Cell::new(element.active_power_mw())),
+            reported_power_mw: Mutex::new(element.active_power_mw()),
         }
     }
 }
@@ -980,8 +964,8 @@ impl ElecPwrMeasHooks for ElecPwrDeviceLogic<'_> {
 
             let power = self.element.active_power_mw();
 
-            if power != self.reported_power_mw.lock(|reported| reported.get()) {
-                self.reported_power_mw.lock(|reported| reported.set(power));
+            if power != self.reported_power_mw.lock(|reported| *reported) {
+                self.reported_power_mw.lock(|reported| *reported = power);
 
                 // `ActiveCurrent` is derived from the same relay state, so both
                 // readings move together.

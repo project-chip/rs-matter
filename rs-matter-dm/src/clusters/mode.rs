@@ -124,7 +124,6 @@ use crate::dm::{
     ArrayAttributeRead, AttrChangeNotifier, AttrId, Cluster, Dataver, HandlerContext,
     InvokeContext, LifecycleOp,
 };
-use core::cell::Cell;
 
 use crate::dm::clusters::app::deferred_persist::DeferredPersist;
 use crate::error::{Error, ErrorCode};
@@ -541,7 +540,7 @@ pub struct ModeHandler<H> {
     /// The KV store key `CurrentMode` is persisted under.
     kv_key: u16,
     /// `CurrentMode`, owned and persisted by the handler.
-    current_mode: Mutex<Cell<ModeId>>,
+    current_mode: Mutex<ModeId>,
     persist: DeferredPersist,
 }
 
@@ -564,7 +563,7 @@ where
             dataver,
             hooks,
             kv_key,
-            current_mode: Mutex::new(Cell::new(H::CURRENT_MODE)),
+            current_mode: Mutex::new(H::CURRENT_MODE),
             persist: DeferredPersist::new(),
         }
     }
@@ -576,12 +575,16 @@ where
 
     /// The currently selected mode.
     pub fn current_mode(&self) -> ModeId {
-        self.current_mode.lock(|mode| mode.get())
+        self.current_mode.lock(|mode| *mode)
     }
 
     /// Take over a new `CurrentMode`, to be persisted once it settles.
     fn set_current_mode(&self, mode: ModeId) {
-        if self.current_mode.lock(|current| current.replace(mode)) != mode {
+        if self
+            .current_mode
+            .lock(|current| core::mem::replace(current, mode))
+            != mode
+        {
             self.persist.mark_dirty();
         }
     }
@@ -589,7 +592,7 @@ where
     /// Restore the persisted `CurrentMode`, if any.
     fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         if let Some(mode) = Persist::new(kv).load_tlv::<ModeId>(self.kv_key)? {
-            self.current_mode.lock(|current| current.set(mode));
+            self.current_mode.lock(|current| *current = mode);
         }
 
         Ok(())
@@ -775,7 +778,7 @@ where
             }
             LifecycleOp::FactoryReset => {
                 self.persist.clear();
-                self.current_mode.lock(|mode| mode.set(H::CURRENT_MODE));
+                self.current_mode.lock(|mode| *mode = H::CURRENT_MODE);
 
                 Ok(Persist::new(ctx.kv()).remove(self.kv_key)?)
             }
@@ -1217,8 +1220,6 @@ mod tests {
     //! `InvokeContext` setup: mode-table lookup, the startup validation
     //! rules, and the tag-range classification the validation leans on.
 
-    use core::cell::Cell;
-
     use crate::dm::clusters::decl::rvc_run_mode;
     use crate::dm::Dataver;
     use crate::utils::sync::blocking::Mutex;
@@ -1230,14 +1231,14 @@ mod tests {
 
     struct TestHooks<'a> {
         modes: &'a [Mode<'a, RunTag>],
-        current: Mutex<Cell<ModeId>>,
+        current: Mutex<ModeId>,
     }
 
     impl<'a> TestHooks<'a> {
         fn new(modes: &'a [Mode<'a, RunTag>], current: ModeId) -> Self {
             Self {
                 modes,
-                current: Mutex::new(Cell::new(current)),
+                current: Mutex::new(current),
             }
         }
     }
@@ -1252,7 +1253,7 @@ mod tests {
         }
 
         fn change_to_mode(&self, mode: ModeId) -> Result<(), ModeChangeError> {
-            self.current.lock(|c| c.set(mode));
+            self.current.lock(|c| *c = mode);
 
             Ok(())
         }
@@ -1405,12 +1406,12 @@ mod tests {
         // powered up in mode 0: the device has to be told, even though the
         // attribute already holds the right value.
         let handler = handler(GOOD, 1);
-        handler.hooks().current.lock(|c| c.set(0));
+        handler.hooks().current.lock(|c| *c = 0);
 
         handler.apply_startup_mode();
 
         assert_eq!(handler.current_mode(), 1);
-        assert_eq!(handler.hooks().current.lock(|c| c.get()), 1);
+        assert_eq!(handler.hooks().current.lock(|c| *c), 1);
     }
 
     #[test]
@@ -1423,6 +1424,6 @@ mod tests {
         handler.apply_startup_mode();
 
         assert_eq!(handler.current_mode(), 0);
-        assert_eq!(handler.hooks().current.lock(|c| c.get()), 0);
+        assert_eq!(handler.hooks().current.lock(|c| *c), 0);
     }
 }

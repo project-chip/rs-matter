@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: embassy-sync 0.9. The sync primitives take a raw mutex that implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, rather than embassy-sync's `RawMutex` (#718)
+  * Breaking: locking a blocking `Mutex` again from within its `lock` panics with embassy-sync's raw mutexes and with rs-matter's `NoopRawMutex`
+  * Breaking: the blocking `Mutex::lock` hands out `&mut T`, so the `Cell`s and `RefCell`s inside rs-matter's mutexes are gone: `AttrDetails::cluster_status` and `CmdDetails::cluster_status` are `Mutex<Option<NonZeroU8>>`, `NetCtlStateMutex` is `Mutex<NetCtlState>`, and `SharedKvBlobStore::new` and `UnitTestingHandler::new` take a mutex of the data itself
+  * Breaking: without `send-sync`, `MatterRawMutex` is rs-matter's own `sync::blocking::raw::NoopRawMutex` rather than embassy-sync's. It works the same, with less code at each lock site
 * Breaking: `rs-matter-node-core` reports an error for each of its modules, rather than the legacy `Error`. `fabric.rs` and `acl.rs` report `FabricError`, `failsafe.rs` reports `FailSafeError`, and `CommissioningHandover::validate` reports `HandoverError`. Each converts to `Error`, so `?` into a `Result<_, Error>` still compiles (#716)
   * Breaking: the functions that only load or store report `PersistError`
   * Breaking: `Fabric::acl_add_init`, `Fabric::acl_update_init`, `FailSafe::disarm_with` and `CommissioningHandover::with_pending` return the error of the closure they are given.

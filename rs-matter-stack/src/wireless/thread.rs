@@ -929,10 +929,10 @@ where
         // wrapper. `is_prov_ready()` is true only in this pending non-concurrent
         // case (on a normal reboot of an already-commissioned device the state is
         // empty, so we skip the one-shot connect and let the handler's manager run).
-        let deferred_connect_id = self.stack.net_state.lock(|state| {
-            let state = state.borrow();
-            state.is_prov_ready().then(|| state.network_id.clone())
-        });
+        let deferred_connect_id = self
+            .stack
+            .net_state
+            .lock(|state| state.is_prov_ready().then(|| state.network_id.clone()));
 
         if let Some(network_id) = deferred_connect_id {
             info!("Non-concurrent commissioning: performing the deferred connect");

@@ -68,7 +68,6 @@
 //! [`CLUSTER_MPTZ_ALL`]) advertise the matching attribute and command
 //! lists.
 
-use core::cell::RefCell;
 use core::future::Future;
 
 use crate::dm::{ArrayAttributeRead, Cluster, Dataver, EndptId, InvokeContext, ReadContext};
@@ -373,7 +372,7 @@ where
     cluster: Cluster<'static>,
     config: CamAvSettingsConfig,
     hooks: H,
-    state: Mutex<RefCell<State<NP, NS>>>,
+    state: Mutex<State<NP, NS>>,
 }
 
 impl<H, const NP: usize, const NS: usize> CamAvSettingsHandler<H, NP, NS>
@@ -398,7 +397,7 @@ where
             cluster,
             config,
             hooks,
-            state: Mutex::new(RefCell::new(State::new())),
+            state: Mutex::new(State::new()),
         }
     }
 
@@ -427,8 +426,7 @@ where
     /// should see immediately on subscription.
     pub fn add_preallocated_dptz(&self, view: DptzView) -> Result<(), Error> {
         view.validate()?;
-        self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| {
             if s.dptz
                 .iter()
                 .any(|v| v.video_stream_id == view.video_stream_id)
@@ -446,8 +444,7 @@ where
     /// Remove a DPTZ stream entry by video stream ID.
     /// Returns `NotFound` if no entry with that ID exists.
     pub fn remove_dptz_stream(&self, video_stream_id: u16) -> Result<(), Error> {
-        self.state.lock(|cell| -> Result<(), Error> {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| -> Result<(), Error> {
             let pos = s
                 .dptz
                 .iter()
@@ -468,8 +465,7 @@ where
         if preset.name.is_empty() {
             return Err(ErrorCode::ConstraintError.into());
         }
-        self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| {
             if s.presets.iter().any(|p| p.preset_id == preset.preset_id) {
                 return Err(Error::from(ErrorCode::ConstraintError));
             }
@@ -485,22 +481,21 @@ where
     /// example wiring.
     pub fn current_mptz(&self) -> Mptz {
         self.ensure_seeded();
-        self.state.lock(|cell| cell.borrow().mptz)
+        self.state.lock(|state| state.mptz)
     }
 
     /// Snapshot of the DPTZ viewport list.
     pub fn dptz_streams(&self) -> Vec<DptzView, NS> {
-        self.state.lock(|cell| cell.borrow().dptz.clone())
+        self.state.lock(|state| state.dptz.clone())
     }
 
     /// Snapshot of the preset list.
     pub fn presets(&self) -> Vec<MptzPreset, NP> {
-        self.state.lock(|cell| cell.borrow().presets.clone())
+        self.state.lock(|state| state.presets.clone())
     }
 
     fn ensure_seeded(&self) {
-        self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| {
             if !s.seeded {
                 s.mptz = self.masked_default_position();
                 s.seeded = true;
@@ -616,7 +611,7 @@ where
             return Err(ErrorCode::AttributeNotFound.into());
         }
         self.ensure_seeded();
-        let m = self.state.lock(|cell| cell.borrow().mptz);
+        let m = self.state.lock(|state| state.mptz);
         Ok(builder.pan(m.pan)?.tilt(m.tilt)?.zoom(m.zoom)?.end()?)
     }
 
@@ -635,7 +630,7 @@ where
         if !self.has_feature(decl::Feature::MECHANICAL_PRESETS.bits()) {
             return Err(ErrorCode::AttributeNotFound.into());
         }
-        let snapshot = self.state.lock(|cell| cell.borrow().presets.clone());
+        let snapshot = self.state.lock(|state| state.presets.clone());
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
                 for p in snapshot.iter() {
@@ -661,7 +656,7 @@ where
         if !self.has_feature(decl::Feature::DIGITAL_PTZ.bits()) {
             return Err(ErrorCode::AttributeNotFound.into());
         }
-        let snapshot = self.state.lock(|cell| cell.borrow().dptz.clone());
+        let snapshot = self.state.lock(|state| state.dptz.clone());
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
                 for v in snapshot.iter() {
@@ -740,7 +735,7 @@ where
         let req_tilt = request.tilt()?;
         let req_zoom = request.zoom()?;
 
-        let prior = self.state.lock(|cell| cell.borrow().mptz);
+        let prior = self.state.lock(|state| state.mptz);
         let target = Mptz {
             pan: if self.has_feature(decl::Feature::MECHANICAL_PAN.bits()) {
                 req_pan.or(prior.pan)
@@ -767,9 +762,9 @@ where
         }
         self.validate_mptz(&target)?;
 
-        self.state.lock(|cell| cell.borrow_mut().mptz = target);
+        self.state.lock(|state| state.mptz = target);
         if let Err(e) = self.hooks.mptz_apply(&target).await {
-            self.state.lock(|cell| cell.borrow_mut().mptz = prior);
+            self.state.lock(|state| state.mptz = prior);
             return Err(e.into());
         }
         ctx.notify_own_attr_changed(AttributeId::MPTZPosition as _);
@@ -797,7 +792,7 @@ where
             return Err(ErrorCode::ConstraintError.into());
         }
 
-        let prior = self.state.lock(|cell| cell.borrow().mptz);
+        let prior = self.state.lock(|state| state.mptz);
         let mut target = prior;
         if let (true, Some(d)) = (
             self.has_feature(decl::Feature::MECHANICAL_PAN.bits()),
@@ -823,9 +818,9 @@ where
             target.zoom = Some(self.clamp_zoom(cur));
         }
 
-        self.state.lock(|cell| cell.borrow_mut().mptz = target);
+        self.state.lock(|state| state.mptz = target);
         if let Err(e) = self.hooks.mptz_apply(&target).await {
-            self.state.lock(|cell| cell.borrow_mut().mptz = prior);
+            self.state.lock(|state| state.mptz = prior);
             return Err(e.into());
         }
         ctx.notify_own_attr_changed(AttributeId::MPTZPosition as _);
@@ -842,23 +837,18 @@ where
         }
         let id = request.preset_id()?;
         self.validate_preset_id(id)?;
-        let preset = self.state.lock(|cell| {
-            cell.borrow()
-                .presets
-                .iter()
-                .find(|p| p.preset_id == id)
-                .cloned()
-        });
+        let preset = self
+            .state
+            .lock(|state| state.presets.iter().find(|p| p.preset_id == id).cloned());
         let Some(preset) = preset else {
             return Err(ErrorCode::NotFound.into());
         };
         // Apply via the same path as set_position, with rollback.
         self.ensure_seeded();
-        let prior = self.state.lock(|cell| cell.borrow().mptz);
-        self.state
-            .lock(|cell| cell.borrow_mut().mptz = preset.settings);
+        let prior = self.state.lock(|state| state.mptz);
+        self.state.lock(|state| state.mptz = preset.settings);
         if let Err(e) = self.hooks.mptz_apply(&preset.settings).await {
-            self.state.lock(|cell| cell.borrow_mut().mptz = prior);
+            self.state.lock(|state| state.mptz = prior);
             return Err(e.into());
         }
         ctx.notify_own_attr_changed(AttributeId::MPTZPosition as _);
@@ -894,9 +884,9 @@ where
                 // Allocate the lowest free id within
                 // 1..=max_presets.
                 let max_id = self.config.max_presets.min(NP as u8);
-                let used: Vec<u8, NP> = self.state.lock(|cell| {
+                let used: Vec<u8, NP> = self.state.lock(|state| {
                     let mut v: Vec<u8, NP> = Vec::new();
-                    for p in cell.borrow().presets.iter() {
+                    for p in state.presets.iter() {
                         let _ = v.push(p.preset_id);
                     }
                     v
@@ -912,7 +902,7 @@ where
             }
         };
 
-        let settings = self.state.lock(|cell| cell.borrow().mptz);
+        let settings = self.state.lock(|state| state.mptz);
         self.validate_mptz(&settings)?;
         let preset = MptzPreset {
             preset_id: id,
@@ -921,15 +911,10 @@ where
         };
 
         // Replace or insert; remember prior for rollback.
-        let prior = self.state.lock(|cell| {
-            cell.borrow()
-                .presets
-                .iter()
-                .find(|p| p.preset_id == id)
-                .cloned()
-        });
-        let pushed = self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        let prior = self
+            .state
+            .lock(|state| state.presets.iter().find(|p| p.preset_id == id).cloned());
+        let pushed = self.state.lock(|s| {
             if let Some(p) = s.presets.iter_mut().find(|p| p.preset_id == id) {
                 *p = preset.clone();
                 true
@@ -942,16 +927,13 @@ where
         }
 
         if let Err(e) = self.hooks.preset_saved(&preset).await {
-            self.state.lock(|cell| {
-                let mut s = cell.borrow_mut();
-                match prior {
-                    Some(p) => {
-                        if let Some(slot) = s.presets.iter_mut().find(|x| x.preset_id == id) {
-                            *slot = p;
-                        }
+            self.state.lock(|s| match prior {
+                Some(p) => {
+                    if let Some(slot) = s.presets.iter_mut().find(|x| x.preset_id == id) {
+                        *slot = p;
                     }
-                    None => s.presets.retain(|x| x.preset_id != id),
                 }
+                None => s.presets.retain(|x| x.preset_id != id),
             });
             return Err(e.into());
         }
@@ -971,13 +953,12 @@ where
         self.validate_preset_id(id)?;
         let existed = self
             .state
-            .lock(|cell| cell.borrow().presets.iter().any(|p| p.preset_id == id));
+            .lock(|state| state.presets.iter().any(|p| p.preset_id == id));
         if !existed {
             return Err(ErrorCode::NotFound.into());
         }
         self.hooks.preset_removed(id).await?;
-        self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| {
             s.presets.retain(|p| p.preset_id != id);
         });
         ctx.notify_own_attr_changed(AttributeId::MPTZPresets as _);
@@ -1003,15 +984,14 @@ where
         };
         view.validate()?;
 
-        let prior = self.state.lock(|cell| {
-            cell.borrow()
+        let prior = self.state.lock(|state| {
+            state
                 .dptz
                 .iter()
                 .find(|v| v.video_stream_id == stream_id)
                 .copied()
         });
-        let pushed = self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        let pushed = self.state.lock(|s| {
             if let Some(slot) = s.dptz.iter_mut().find(|v| v.video_stream_id == stream_id) {
                 *slot = view;
                 true
@@ -1024,18 +1004,13 @@ where
         }
 
         if let Err(e) = self.hooks.dptz_apply(&view).await {
-            self.state.lock(|cell| {
-                let mut s = cell.borrow_mut();
-                match prior {
-                    Some(p) => {
-                        if let Some(slot) =
-                            s.dptz.iter_mut().find(|v| v.video_stream_id == stream_id)
-                        {
-                            *slot = p;
-                        }
+            self.state.lock(|s| match prior {
+                Some(p) => {
+                    if let Some(slot) = s.dptz.iter_mut().find(|v| v.video_stream_id == stream_id) {
+                        *slot = p;
                     }
-                    None => s.dptz.retain(|v| v.video_stream_id != stream_id),
                 }
+                None => s.dptz.retain(|v| v.video_stream_id != stream_id),
             });
             return Err(e.into());
         }
@@ -1056,8 +1031,8 @@ where
         let dy = request.delta_y()?.unwrap_or(0) as i32;
         let dz = request.zoom_delta()?.unwrap_or(0) as i32;
 
-        let prior = self.state.lock(|cell| {
-            cell.borrow()
+        let prior = self.state.lock(|state| {
+            state
                 .dptz
                 .iter()
                 .find(|v| v.video_stream_id == stream_id)
@@ -1095,15 +1070,13 @@ where
         };
         view.validate()?;
 
-        self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| {
             if let Some(slot) = s.dptz.iter_mut().find(|v| v.video_stream_id == stream_id) {
                 *slot = view;
             }
         });
         if let Err(e) = self.hooks.dptz_apply(&view).await {
-            self.state.lock(|cell| {
-                let mut s = cell.borrow_mut();
+            self.state.lock(|s| {
                 if let Some(slot) = s.dptz.iter_mut().find(|v| v.video_stream_id == stream_id) {
                     *slot = prior;
                 }

@@ -23,7 +23,7 @@ use core::cell::UnsafeCell;
 use core::marker::PhantomData;
 use core::ops::{Deref, DerefMut};
 
-use embassy_sync::blocking_mutex::raw::RawMutex;
+use mutex_traits::{ConstInit, ScopedRawMutex};
 
 use crate::init::{init, Init, UnsafeCellInit};
 use crate::sync::blocking::raw::MatterRawMutex;
@@ -45,19 +45,19 @@ pub struct TryLockError;
 pub struct IfMutex<T, M = MatterRawMutex>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     state: Signal<bool, M>,
     inner: UnsafeCell<T>,
 }
 
-unsafe impl<T: ?Sized + Send, M: RawMutex + Send> Send for IfMutex<T, M> {}
-unsafe impl<T: ?Sized + Send, M: RawMutex + Sync> Sync for IfMutex<T, M> {}
+unsafe impl<T: ?Sized + Send, M: ScopedRawMutex + Send> Send for IfMutex<T, M> {}
+unsafe impl<T: ?Sized + Send, M: ScopedRawMutex + Sync> Sync for IfMutex<T, M> {}
 
 /// Async mutex.
 impl<T, M> IfMutex<T, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex + ConstInit,
 {
     /// Create a new mutex with the given value.
     #[inline(always)]
@@ -80,7 +80,7 @@ where
 impl<T, M> IfMutex<T, M>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     /// Lock the mutex.
     ///
@@ -229,7 +229,7 @@ where
 pub struct IfMutexGuard<'a, T, M = MatterRawMutex>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     mutex: &'a IfMutex<T, M>,
     _data: PhantomData<&'a mut T>,
@@ -238,7 +238,7 @@ where
 impl<T, M> Drop for IfMutexGuard<'_, T, M>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     fn drop(&mut self) {
         self.mutex.state.modify(|locked| {
@@ -254,7 +254,7 @@ where
 impl<T, M> Deref for IfMutexGuard<'_, T, M>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     type Target = T;
 
@@ -268,7 +268,7 @@ where
 impl<T, M> DerefMut for IfMutexGuard<'_, T, M>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     fn deref_mut(&mut self) -> &mut Self::Target {
         // Safety: the MutexGuard represents exclusive access to the contents
@@ -284,19 +284,19 @@ where
 pub struct IfMultiMutex<T, M = MatterRawMutex>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     state: MultiSignal<bool, M>,
     inner: UnsafeCell<T>,
 }
 
-unsafe impl<T: ?Sized + Send, M: RawMutex + Send> Send for IfMultiMutex<T, M> {}
-unsafe impl<T: ?Sized + Send, M: RawMutex + Sync> Sync for IfMultiMutex<T, M> {}
+unsafe impl<T: ?Sized + Send, M: ScopedRawMutex + Send> Send for IfMultiMutex<T, M> {}
+unsafe impl<T: ?Sized + Send, M: ScopedRawMutex + Sync> Sync for IfMultiMutex<T, M> {}
 
 /// Async mutex.
 impl<T, M> IfMultiMutex<T, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex + ConstInit,
 {
     /// Create a new mutex with the given value.
     #[inline(always)]
@@ -319,7 +319,7 @@ where
 impl<T, M> IfMultiMutex<T, M>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     /// Lock the mutex.
     ///
@@ -468,7 +468,7 @@ where
 pub struct IfMultiMutexGuard<'a, T, M = MatterRawMutex>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     mutex: &'a IfMultiMutex<T, M>,
     _data: PhantomData<&'a mut T>,
@@ -477,7 +477,7 @@ where
 impl<T, M> Drop for IfMultiMutexGuard<'_, T, M>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     fn drop(&mut self) {
         self.mutex.state.modify(|locked| {
@@ -493,7 +493,7 @@ where
 impl<T, M> Deref for IfMultiMutexGuard<'_, T, M>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     type Target = T;
 
@@ -507,7 +507,7 @@ where
 impl<T, M> DerefMut for IfMultiMutexGuard<'_, T, M>
 where
     T: ?Sized,
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     fn deref_mut(&mut self) -> &mut Self::Target {
         // Safety: the MutexGuard represents exclusive access to the contents
@@ -528,7 +528,7 @@ mod tests {
     use std::sync::Arc;
     use std::task::Wake;
 
-    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+    use crate::sync::blocking::raw::NoopRawMutex;
 
     use futures_lite::future::{block_on, poll_once, zip};
 

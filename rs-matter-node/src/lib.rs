@@ -73,7 +73,6 @@ use crate::transport::{
     PacketBufferExternalAccess, Transport, TransportHost, TransportRunner, MAX_RX_BUF_SIZE,
     MAX_TX_BUF_SIZE,
 };
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init, UnsafeCellInit};
 use crate::utils::storage::pooled::Buffers;
 use crate::utils::sync::blocking::Mutex;
@@ -155,7 +154,7 @@ pub struct Matter<'a> {
     /// into a full [`KvBlobStoreAccess`](crate::persist::KvBlobStoreAccess). Its
     /// size is set by the `kv-blob-store-*` Cargo features (see
     /// [`KV_BUF_SIZE`](crate::persist::KV_BUF_SIZE)).
-    kv_buf: Mutex<RefCell<[u8; crate::persist::KV_BUF_SIZE]>>,
+    kv_buf: Mutex<[u8; crate::persist::KV_BUF_SIZE]>,
     /// The basic commissioning data for this Matter device
     dev_comm: DevCommData<'a>,
     /// The port number on which the Matter stack will listen for incoming connections
@@ -196,7 +195,7 @@ impl<'a> Matter<'a> {
             port,
             #[cfg(feature = "groups")]
             groupcast_testing: crate::groupcast::TestingBridge::new(),
-            kv_buf: Mutex::new(RefCell::new([0; crate::persist::KV_BUF_SIZE])),
+            kv_buf: Mutex::new([0; crate::persist::KV_BUF_SIZE]),
             time_source_changed: Notification::new(),
         }
     }
@@ -230,7 +229,7 @@ impl<'a> Matter<'a> {
                     dev_att,
                     port,
                     groupcast_testing <- crate::groupcast::TestingBridge::init(),
-                    kv_buf <- Mutex::init(RefCell::init(crate::utils::init::zeroed())),
+                    kv_buf <- Mutex::init(crate::utils::init::zeroed()),
                     time_source_changed <- Notification::init(),
                 }
             )
@@ -246,7 +245,7 @@ impl<'a> Matter<'a> {
                     dev_comm,
                     dev_att,
                     port,
-                    kv_buf <- Mutex::init(RefCell::init(crate::utils::init::zeroed())),
+                    kv_buf <- Mutex::init(crate::utils::init::zeroed()),
                     time_source_changed <- Notification::init(),
                 }
             )
@@ -1461,8 +1460,8 @@ pub struct MatterState<'a> {
 }
 
 /// A value protected by the lock of the sessions of a transport, rather than by a lock of
-/// its own. A second lock and a second borrow flag at each `Matter::with_state` would cost
-/// about 2 KB of code.
+/// its own. A second lock at each `Matter::with_state` would add a check and its panic path
+/// at each call site.
 struct LockedBySessions<T> {
     value: UnsafeCell<T>,
 }
@@ -1677,9 +1676,9 @@ pub mod test {
     }
 
     /// The sessions and the state of the node are under one lock, so a nested access
-    /// is caught by the borrow flag of the sessions.
+    /// panics.
     #[test]
-    #[should_panic(expected = "already borrowed")]
+    #[should_panic(expected = "locked reentrantly")]
     fn nested_state_access_panics() {
         let matter = test_matter();
 

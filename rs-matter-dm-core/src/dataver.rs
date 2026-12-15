@@ -15,7 +15,6 @@
  *    limitations under the License.
  */
 
-use core::cell::Cell;
 use core::fmt::Debug;
 use core::num::Wrapping;
 
@@ -23,7 +22,7 @@ use rand_core::Rng;
 
 use crate::utils::sync::blocking::Mutex;
 
-pub struct Dataver(Mutex<Cell<Wrapping<u32>>>);
+pub struct Dataver(Mutex<Wrapping<u32>>);
 
 impl Dataver {
     pub fn new_rand<R: Rng>(rand: &mut R) -> Self {
@@ -31,31 +30,31 @@ impl Dataver {
     }
 
     pub const fn new(initial: u32) -> Self {
-        Self(Mutex::new(Cell::new(Wrapping(initial))))
+        Self(Mutex::new(Wrapping(initial)))
     }
 
     pub fn get(&self) -> u32 {
-        self.0.lock(|state| state.get().0)
+        self.0.lock(|state| state.0)
     }
 
     pub fn changed(&self) -> u32 {
         self.0.lock(|state| {
-            state.set(state.get() + Wrapping(1));
+            *state += Wrapping(1);
 
-            state.get().0
+            state.0
         })
     }
 }
 
 impl Clone for Dataver {
     fn clone(&self) -> Self {
-        Self(Mutex::new(Cell::new(Wrapping(self.get()))))
+        Self(Mutex::new(Wrapping(self.get())))
     }
 }
 
 impl Debug for Dataver {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        self.0.lock(|state| write!(f, "Dataver({})", state.get()))
+        self.0.lock(|state| write!(f, "Dataver({})", state))
     }
 }
 
@@ -63,6 +62,6 @@ impl Debug for Dataver {
 impl defmt::Format for Dataver {
     fn format(&self, fmt: defmt::Formatter) {
         self.0
-            .lock(|state| defmt::write!(fmt, "Dataver({})", state.get().0))
+            .lock(|state| defmt::write!(fmt, "Dataver({})", state.0))
     }
 }

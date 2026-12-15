@@ -28,7 +28,6 @@
 //! - Provides hooks for device-specific logic via the `LevelControlHooks` trait.
 //! - Designed for extensibility and integration with other clusters (e.g., OnOff).
 
-use core::cell::Cell;
 use core::future::{pending, Future};
 use core::ops::Mul;
 use core::pin::pin;
@@ -50,7 +49,6 @@ use crate::dm::{
 use crate::error::{Error, ErrorCode};
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{FromTLV, Nullable, TLVArray, TLVBuilderParent, ToTLV};
-use crate::utils::cell::RefCell;
 use crate::utils::futures::{select3, select4, Either3, Either4};
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Signal};
@@ -239,16 +237,16 @@ pub struct LevelControlHandler<'a, H: LevelControlHooks, OH: OnOffHooks> {
     dataver: Dataver,
     endpoint_id: EndptId,
     hooks: H,
-    on_off_handler: Mutex<Cell<Option<&'a OnOffHandler<'a, OH, H>>>>,
+    on_off_handler: Mutex<Option<&'a OnOffHandler<'a, OH, H>>>,
     /// See [`OnOffHandler::with_scene_invalidator`] — same role, fired
     /// when `CurrentLevel` mutates.
-    scene_invalidator: Mutex<Cell<Option<&'a dyn SceneInvalidator>>>,
+    scene_invalidator: Mutex<Option<&'a dyn SceneInvalidator>>,
     kv_key: u16,
     /// The `CurrentLevel` attribute. Kept apart from `state`, as it is read
-    /// while `state` might be borrowed.
-    current_level: Mutex<Cell<Option<u8>>>,
+    /// while `state` might be locked.
+    current_level: Mutex<Option<u8>>,
     persist: DeferredPersist,
-    state: Mutex<RefCell<LevelControlState>>,
+    state: Mutex<LevelControlState>,
     task_signal: Signal<Option<Task>>,
 }
 
@@ -288,12 +286,12 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
             dataver,
             endpoint_id,
             hooks,
-            on_off_handler: Mutex::new(Cell::new(None)),
-            scene_invalidator: Mutex::new(Cell::new(None)),
+            on_off_handler: Mutex::new(None),
+            scene_invalidator: Mutex::new(None),
             kv_key,
-            current_level: Mutex::new(Cell::new(H::CURRENT_LEVEL)),
+            current_level: Mutex::new(H::CURRENT_LEVEL),
             persist: DeferredPersist::new(),
-            state: Mutex::new(RefCell::new(LevelControlState::new::<H>())),
+            state: Mutex::new(LevelControlState::new::<H>()),
             task_signal: Signal::new(None),
         }
     }
@@ -304,13 +302,12 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
     /// `CurrentLevel` mutations flip `SceneValid → false` for any
     /// recalled scene. No-op when unset.
     pub fn with_scene_invalidator(self, invalidator: &'a dyn SceneInvalidator) -> Self {
-        self.scene_invalidator
-            .lock(|cell| cell.set(Some(invalidator)));
+        self.scene_invalidator.lock(|s| *s = Some(invalidator));
         self
     }
 
     fn notify_scenable_changed(&self) {
-        if let Some(inv) = self.scene_invalidator.lock(|cell| cell.get()) {
+        if let Some(inv) = self.scene_invalidator.lock(|invalidator| *invalidator) {
             inv.scenable_attribute_changed(self.endpoint_id);
         }
     }
@@ -356,7 +353,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         // If the ON_OFF feature in enabled, check that an OnOff cluster is coupled.
         if H::CLUSTER.feature_map & level_control::Feature::ON_OFF.bits() != 0 {
             // Ideally we should confirm that they are on the same endpoint.
-            if self.on_off_handler.lock(|h| h.get()).is_none() {
+            if self.on_off_handler.lock(|h| *h).is_none() {
                 panic!("LevelControl validation: a reference to the OnOff cluster must be set when the ON_OFF feature is enabled");
             }
         }
@@ -403,7 +400,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
     /// panics if the `state`'s `CLUSTER` is misconfigured.
     pub fn init(&self, on_off_handler: Option<&'a OnOffHandler<'a, OH, H>>) {
         // Wire any coupled clusters
-        self.on_off_handler.lock(|h| h.set(on_off_handler));
+        self.on_off_handler.lock(|h| *h = on_off_handler);
 
         self.validate();
     }
@@ -412,7 +409,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
     fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         if let Some(persisted) = Persist::new(kv).load_tlv::<PersistedAttrs>(self.kv_key)? {
             self.current_level
-                .lock(|level| level.set(persisted.current_level.clone().into_option()));
+                .lock(|level| *level = persisted.current_level.clone().into_option());
             self.with_state(|state| state.set_persisted(persisted));
         }
 
@@ -421,12 +418,16 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
 
     /// The `CurrentLevel` attribute.
     fn current_level(&self) -> Option<u8> {
-        self.current_level.lock(|level| level.get())
+        self.current_level.lock(|level| *level)
     }
 
     /// Record a new `CurrentLevel` value, to be persisted once it settles.
     fn set_current_level(&self, level: Option<u8>) {
-        if self.current_level.lock(|cell| cell.replace(level)) != level {
+        if self
+            .current_level
+            .lock(|current| core::mem::replace(current, level))
+            != level
+        {
             self.persist.mark_dirty();
         }
     }
@@ -510,16 +511,12 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         Ok(())
     }
 
-    /// Runs `f` with the state borrowed, so `f` must not call methods that borrow it too.
+    /// Runs `f` with the state locked, so `f` must not call methods that lock it too.
     fn with_state<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&mut LevelControlState) -> R,
     {
-        self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
-            f(&mut state)
-        })
+        self.state.lock(f)
     }
 
     fn with_state_notify<F, R>(&self, ctx: impl WriteContext, f: F) -> R
@@ -605,7 +602,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
             return Ok(true);
         }
 
-        let Some(on_off_handler) = self.on_off_handler.lock(|h| h.get()) else {
+        let Some(on_off_handler) = self.on_off_handler.lock(|h| *h) else {
             // This should be sufficient to satisfy "The On/Off cluster exists on the same endpoint as this cluster"
             // if we can check the NODE configuration in validate.
             return Ok(true);
@@ -806,7 +803,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         let new_on_off_value = current_level > H::MIN_LEVEL;
 
         // The `validate` method ensures that the on_off_handler is set if this function is called.
-        if let Some(on_off) = self.on_off_handler.lock(|h| h.get()) {
+        if let Some(on_off) = self.on_off_handler.lock(|h| *h) {
             let current_on_off = on_off.on_off();
             if current_on_off != new_on_off_value {
                 info!(
@@ -1951,7 +1948,6 @@ mod tests {
     use crate::persist::MemKvBlobStore;
     use crate::persist::{Persist, SharedKvBlobStore};
     use crate::tlv::Nullable;
-    use crate::utils::cell::RefCell;
     use crate::utils::sync::blocking::Mutex;
 
     const KV_KEY: u16 = crate::persist::VENDOR_KEYS_START;
@@ -1969,7 +1965,7 @@ mod tests {
     }
 
     /// A Move while the light is off, without `EXECUTE_IF_OFF` in the mask, reads the
-    /// Options attribute, and must not borrow the state twice to do it.
+    /// Options attribute, and must not lock the state twice to do it.
     #[test]
     fn move_while_off() {
         let level_logic = TestLevelControlDeviceLogic::new();
@@ -1993,7 +1989,7 @@ mod tests {
 
     #[test]
     fn startup_restores_persisted_attributes() {
-        let buf = Mutex::new(RefCell::new([0u8; 256]));
+        let buf = Mutex::new([0u8; 256]);
         let kv = SharedKvBlobStore::new(MemKvBlobStore::default(), &buf);
 
         let level_logic = TestLevelControlDeviceLogic::new();

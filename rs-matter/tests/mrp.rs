@@ -257,12 +257,12 @@ struct LossySend<'a, const N: usize> {
 
 impl<const N: usize> LossySend<'_, N> {
     async fn deliver(&mut self, data: &[u8]) {
-        let vec = self.pipe.send().await;
+        let mut slot = self.pipe.send().await;
 
-        vec.clear();
-        vec.extend_from_slice(data).unwrap();
+        slot.clear();
+        slot.extend_from_slice(data).unwrap();
 
-        self.pipe.send_done();
+        slot.send_done();
 
         self.stats.delivered.set(self.stats.delivered.get() + 1);
     }
@@ -307,12 +307,12 @@ impl<const N: usize> NetworkReceive for PipeRecv<'_, N> {
     }
 
     async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
-        let vec = self.0.receive().await;
+        let slot = self.0.receive().await;
 
-        buffer[..vec.len()].copy_from_slice(vec);
-        let len = vec.len();
+        let len = slot.len();
+        buffer[..len].copy_from_slice(&slot);
 
-        self.0.receive_done();
+        slot.receive_done();
 
         Ok((len, SESSION_ADDR))
     }
@@ -714,10 +714,10 @@ impl<const N: usize> NetworkSend for CountingSend<'_, N> {
     async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
         self.count.set(self.count.get() + 1);
 
-        let vec = self.pipe.send().await;
-        vec.clear();
-        vec.extend_from_slice(data).unwrap();
-        self.pipe.send_done();
+        let mut slot = self.pipe.send().await;
+        slot.clear();
+        slot.extend_from_slice(data).unwrap();
+        slot.send_done();
 
         Ok(())
     }

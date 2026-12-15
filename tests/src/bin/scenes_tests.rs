@@ -58,7 +58,6 @@ use rs_matter::pairing::DiscoveryCapabilities;
 use rs_matter::respond::DefaultResponder;
 use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use rs_matter::transport::MatterBuffers;
-use rs_matter::utils::cell::RefCell;
 use rs_matter::utils::futures::{select3, Coalesce};
 use rs_matter::utils::init::InitMaybeUninit;
 use rs_matter::utils::sync::blocking::Mutex;
@@ -87,7 +86,7 @@ static SCENES_STATE: StaticCell<ScenesState<SCENES_CAPACITY>> = StaticCell::new(
 
 // UnitTesting on EP1 is needed by the `TestScenes*` YAML suites,
 // which use `TestAddArguments` for in-test arithmetic.
-static UNIT_TESTING_DATA: StaticCell<Mutex<RefCell<UnitTestingHandlerData>>> = StaticCell::new();
+static UNIT_TESTING_DATA: StaticCell<Mutex<UnitTestingHandlerData>> = StaticCell::new();
 
 fn main() -> Result<(), Error> {
     logging::init();
@@ -128,7 +127,7 @@ fn main() -> Result<(), Error> {
     // reference to it via `with_scene_invalidator`.
     let unit_testing_data = UNIT_TESTING_DATA
         .uninit()
-        .init_with(Mutex::init(RefCell::init(UnitTestingHandlerData::init())));
+        .init_with(Mutex::init(UnitTestingHandlerData::init()));
 
     let scenes_state = SCENES_STATE.uninit().init_with(ScenesState::init());
 
@@ -295,7 +294,7 @@ fn data_model<'a, LH: LevelControlHooks, OH: OnOffHooks, CH: ColorControlHooks, 
     level_control: &'a level_control::LevelControlHandler<'a, LH, OH>,
     color_control: &'a color_control::ColorControlHandler<'a, CH, OH, LH>,
     scenes: ScenesHandler<'a, SCENES_CAPACITY, R>,
-    unit_testing_data: &'a Mutex<RefCell<UnitTestingHandlerData>>,
+    unit_testing_data: &'a Mutex<UnitTestingHandlerData>,
 ) -> impl DataModel + 'a
 where
     R: rs_matter::dm::clusters::scenes::SceneClusters + 'a,

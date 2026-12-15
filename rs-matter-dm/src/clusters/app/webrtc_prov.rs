@@ -73,7 +73,6 @@
 //!   [`OutboundWork::End`] (camera-initiated teardown) are driven from
 //!   [`WebRtcProvHandler::run`] via [`WebRtcHooks::next_outbound`].
 
-use core::cell::{Cell, RefCell};
 use core::future::Future;
 use core::pin::pin;
 
@@ -535,12 +534,12 @@ pub struct WebRtcProvHandler<
     matter: &'a Matter<'a>,
     endpoint_id: EndptId,
     hooks: H,
-    sessions: Mutex<RefCell<Vec<SessionEntry, N_SESSIONS>>>,
+    sessions: Mutex<Vec<SessionEntry, N_SESSIONS>>,
     /// IDs of sessions dropped because their fabric was removed, for which
     /// [`WebRtcHooks::on_end_session`] is still to be called.
-    removed: Mutex<RefCell<Vec<u16, N_SESSIONS>>>,
+    removed: Mutex<Vec<u16, N_SESSIONS>>,
     removed_signal: Notification,
-    next_id: Mutex<Cell<u16>>,
+    next_id: Mutex<u16>,
 }
 
 impl<
@@ -578,10 +577,10 @@ impl<
             matter,
             endpoint_id,
             hooks,
-            sessions: Mutex::new(RefCell::new(Vec::new())),
-            removed: Mutex::new(RefCell::new(Vec::new())),
+            sessions: Mutex::new(Vec::new()),
+            removed: Mutex::new(Vec::new()),
             removed_signal: Notification::new(),
-            next_id: Mutex::new(Cell::new(1)),
+            next_id: Mutex::new(1),
         }
     }
 
@@ -602,13 +601,10 @@ impl<
     /// for [`WebRtcHooks::on_end_session`], which is called from the
     /// handler's `run` task. Returns `true` if any session was removed.
     fn remove_fabric_sessions(&self, fab_idx: u8) -> bool {
-        let removed = self.sessions.lock(|cell| {
-            let mut sessions = cell.borrow_mut();
+        let removed = self.sessions.lock(|sessions| {
             let before = sessions.len();
 
             self.removed.lock(|removed| {
-                let mut removed = removed.borrow_mut();
-
                 for s in sessions.iter().filter(|s| s.fab_idx == fab_idx) {
                     if removed.push(s.id).is_err() {
                         warn!("webrtc_prov: no room to queue the end of session {}", s.id);
@@ -631,7 +627,7 @@ impl<
     /// Call [`WebRtcHooks::on_end_session`] for the sessions dropped on
     /// fabric removal.
     async fn end_removed_sessions(&self) {
-        while let Some(session_id) = self.removed.lock(|cell| cell.borrow_mut().pop()) {
+        while let Some(session_id) = self.removed.lock(|removed| removed.pop()) {
             if let Err(err) = self
                 .hooks
                 .on_end_session(session_id, WebRTCEndReasonEnum::UnknownReason)
@@ -651,17 +647,16 @@ impl<
     }
 
     fn allocate_id(&self) -> u16 {
-        self.sessions.lock(|cell| {
-            let sessions = cell.borrow();
+        self.sessions.lock(|sessions| {
             self.next_id.lock(|n| loop {
-                let candidate = n.get();
+                let candidate = *n;
                 // Wrap and skip zero (spec: session ID MUST be non-zero).
                 let next = if candidate == u16::MAX {
                     1
                 } else {
                     candidate + 1
                 };
-                n.set(next);
+                *n = next;
                 if candidate != 0 && !sessions.iter().any(|s| s.id == candidate) {
                     return candidate;
                 }
@@ -671,12 +666,11 @@ impl<
 
     fn session_copy(&self, id: u16) -> Option<SessionEntry> {
         self.sessions
-            .lock(|cell| cell.borrow().iter().find(|s| s.id == id).copied())
+            .lock(|sessions| sessions.iter().find(|s| s.id == id).copied())
     }
 
     fn upsert_session(&self, entry: SessionEntry) -> Result<(), Error> {
-        self.sessions.lock(|cell| {
-            let mut sessions = cell.borrow_mut();
+        self.sessions.lock(|sessions| {
             if let Some(existing) = sessions.iter_mut().find(|s| s.id == entry.id) {
                 *existing = entry;
                 Ok(())
@@ -689,15 +683,14 @@ impl<
     }
 
     fn remove_session(&self, id: u16) {
-        self.sessions.lock(|cell| {
-            let mut sessions = cell.borrow_mut();
+        self.sessions.lock(|sessions| {
             sessions.retain(|s| s.id != id);
         });
     }
 
     fn set_state(&self, id: u16, state: SessionState) {
-        self.sessions.lock(|cell| {
-            if let Some(s) = cell.borrow_mut().iter_mut().find(|s| s.id == id) {
+        self.sessions.lock(|sessions| {
+            if let Some(s) = sessions.iter_mut().find(|s| s.id == id) {
                 s.state = state;
             }
         });
@@ -955,8 +948,8 @@ impl<
         // Snapshot the filtered list so we don't hold the Mutex across
         // any `?` bail-outs inside the builder chain.
         let mut snapshot: Vec<SessionEntry, N_SESSIONS> = Vec::new();
-        self.sessions.lock(|cell| {
-            for s in cell.borrow().iter() {
+        self.sessions.lock(|sessions| {
+            for s in sessions.iter() {
                 if !attr.fab_filter || s.fab_idx == attr.fab_idx {
                     // `push` cannot fail: the snapshot is the same size
                     // as the source.

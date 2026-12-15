@@ -785,13 +785,13 @@ const LIGHT_PATTERNS: &[Mode] = &[
 /// power-cycle step on `PICS_USER_PROMPT` and are not enabled, so persisting
 /// here would buy nothing testable.
 struct ModeSelectDeviceLogic {
-    current: Mutex<Cell<ModeId>>,
+    current: Mutex<ModeId>,
 }
 
 impl ModeSelectDeviceLogic {
     pub const fn new() -> Self {
         Self {
-            current: Mutex::new(Cell::new(0)),
+            current: Mutex::new(0),
         }
     }
 }
@@ -830,7 +830,7 @@ impl ModeSelectHooks for ModeSelectDeviceLogic {
 
     fn change_to_mode(&self, mode: ModeId) -> Result<(), Error> {
         trace!("ModeSelectDeviceLogic: light pattern -> {mode}");
-        self.current.lock(|current| current.set(mode));
+        self.current.lock(|current| *current = mode);
 
         Ok(())
     }

@@ -66,7 +66,6 @@ use crate::dm::{
 use crate::error::{Error, ErrorCode};
 use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist};
 use crate::tlv::{FromTLV, TLVArray, TLVBuilderParent, ToTLV};
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
 use crate::utils::sync::blocking::Mutex;
@@ -127,7 +126,7 @@ pub struct Binding {
 /// minimum-per-fabric; the spec also says the total must be
 /// `min_per_fabric × supported_fabrics` — pick `N` accordingly.
 pub struct Bindings<const N: usize> {
-    state: Mutex<RefCell<Vec<Binding, N>>>,
+    state: Mutex<Vec<Binding, N>>,
 }
 
 impl<const N: usize> Bindings<N> {
@@ -135,14 +134,14 @@ impl<const N: usize> Bindings<N> {
     /// `N` so the storage is initialised in BSS.
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(RefCell::new(Vec::new())),
+            state: Mutex::new(Vec::new()),
         }
     }
 
     /// Return an in-place initialiser for an empty registry.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            state <- Mutex::init(RefCell::init(Vec::init())),
+            state <- Mutex::init(Vec::init()),
         })
     }
 
@@ -152,11 +151,11 @@ impl<const N: usize> Bindings<N> {
     /// delivered to the [`BindingHandler`] instance(s) borrowing this registry.
     fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), Error> {
         let Some(loaded) = Persist::new(kv).load_tlv::<Vec<Binding, N>>(BINDINGS_KEY)? else {
-            self.state.lock(|cell| cell.borrow_mut().clear());
+            self.state.lock(|state| state.clear());
             return Ok(());
         };
 
-        self.state.lock(|cell| *cell.borrow_mut() = loaded);
+        self.state.lock(|state| *state = loaded);
 
         info!("Loaded Binding entries for all endpoints from storage");
         Ok(())
@@ -169,7 +168,7 @@ impl<const N: usize> Bindings<N> {
     /// operation delivered to the [`BindingHandler`] instance(s) borrowing this
     /// registry.
     fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
-        self.state.lock(|cell| cell.borrow_mut().clear());
+        self.state.lock(|state| state.clear());
 
         Ok(store.remove(BINDINGS_KEY, buf)?)
     }
@@ -182,8 +181,7 @@ impl<const N: usize> Bindings<N> {
     /// borrowing this registry. Idempotent, since each borrowing handler
     /// instance receives the (broadcast) lifecycle operation.
     fn remove_for_fabric(&self, fab_idx: NonZeroU8) -> bool {
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             let before = state.len();
             state.retain(|binding| binding.fab_idx != fab_idx);
             state.len() < before
@@ -194,10 +192,8 @@ impl<const N: usize> Bindings<N> {
     fn store_persist<C: HandlerContext>(&self, ctx: &C) -> Result<(), Error> {
         let mut persist = Persist::new(ctx.kv());
 
-        self.state.lock(|cell| {
-            let state = cell.borrow();
-            persist.store_tlv(BINDINGS_KEY, &*state)
-        })?;
+        self.state
+            .lock(|state| persist.store_tlv(BINDINGS_KEY, &*state))?;
 
         persist.run()
     }
@@ -264,8 +260,7 @@ impl<const N: usize> Bindings<N> {
 
         let count = parsed.len();
 
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             // Drop every existing entry on this (endpoint, fabric)
             // in O(N) — one pass, in-place shift.
             state.retain(|e| !(e.local_endpoint == endpoint_id && e.fab_idx == fab_idx));
@@ -307,8 +302,8 @@ impl<const N: usize> Bindings<N> {
             endpoint_id, fab_idx, sb.node, sb.group, sb.endpoint, sb.cluster
         );
 
-        self.state.lock(|cell| {
-            cell.borrow_mut()
+        self.state.lock(|state| {
+            state
                 .push(sb)
                 .map_err(|_| -> Error { ErrorCode::ResourceExhausted.into() })?;
             Ok::<_, Error>(())
@@ -320,7 +315,7 @@ impl<const N: usize> Bindings<N> {
     /// The total number of [`Binding`] entries in the registry, across **all**
     /// local endpoints and fabrics. See [`Bindings::get`].
     pub fn len(&self) -> usize {
-        self.state.lock(|cell| cell.borrow().len())
+        self.state.lock(|state| state.len())
     }
 
     /// Whether the registry holds no bindings.
@@ -349,7 +344,7 @@ impl<const N: usize> Bindings<N> {
     /// }
     /// ```
     pub fn get(&self, index: usize) -> Option<Binding> {
-        self.state.lock(|cell| cell.borrow().get(index).cloned())
+        self.state.lock(|state| state.get(index).cloned())
     }
 
     /// Render every entry on `endpoint_id` matching the read filter
@@ -363,8 +358,7 @@ impl<const N: usize> Bindings<N> {
         fab_filter: Option<NonZeroU8>,
         builder: ArrayAttributeRead<TargetStructArrayBuilder<P>, TargetStructBuilder<P>>,
     ) -> Result<P, Error> {
-        self.state.lock(|cell| {
-            let state = cell.borrow();
+        self.state.lock(|state| {
             let mut iter = state
                 .iter()
                 .filter(|e| e.local_endpoint == endpoint_id)

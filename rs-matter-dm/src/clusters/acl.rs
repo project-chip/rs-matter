@@ -735,7 +735,6 @@ fn auxiliary_type_to_acl(auxiliary_type: AuxiliaryType) -> AccessControlAuxiliar
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use core::cell::Cell;
     use core::num::NonZeroU8;
 
     use crate::acl::{AclEntry, AuthMode};
@@ -944,7 +943,7 @@ mod tests {
                 dataver: None,
                 wildcard: false,
                 array: false,
-                cluster_status: Mutex::new(Cell::new(None)),
+                cluster_status: Mutex::new(None),
             };
 
             acl_read(&acl, &fabrics, &attr, &mut writebuf);
@@ -972,7 +971,7 @@ mod tests {
                 dataver: None,
                 wildcard: false,
                 array: false,
-                cluster_status: Mutex::new(Cell::new(None)),
+                cluster_status: Mutex::new(None),
             };
 
             acl_read(&acl, &fabrics, &attr, &mut writebuf);
@@ -999,7 +998,7 @@ mod tests {
                 dataver: None,
                 wildcard: false,
                 array: false,
-                cluster_status: Mutex::new(Cell::new(None)),
+                cluster_status: Mutex::new(None),
             };
 
             acl_read(&acl, &fabrics, &attr, &mut writebuf);

@@ -17,7 +17,7 @@
 
 use core::future::Future;
 
-use embassy_sync::blocking_mutex::raw::RawMutex;
+use mutex_traits::{ConstInit, ScopedRawMutex};
 
 use crate::init::{init, Init};
 
@@ -31,7 +31,7 @@ pub struct Notification<M = MatterRawMutex> {
 
 impl<M> Default for Notification<M>
 where
-    M: RawMutex,
+    M: ConstInit,
 {
     fn default() -> Self {
         Self::new()
@@ -40,7 +40,7 @@ where
 
 impl<M> Notification<M>
 where
-    M: RawMutex,
+    M: ConstInit,
 {
     /// Create a new `Notification`.
     pub const fn new() -> Self {
@@ -54,7 +54,12 @@ where
             signal <- Signal::init(None),
         })
     }
+}
 
+impl<M> Notification<M>
+where
+    M: ScopedRawMutex,
+{
     /// Notify the waiter.
     pub fn notify(&self) {
         self.signal.signal(());
@@ -73,7 +78,7 @@ pub struct MultiNotification<M = MatterRawMutex> {
 
 impl<M> Default for MultiNotification<M>
 where
-    M: RawMutex,
+    M: ConstInit,
 {
     fn default() -> Self {
         Self::new()
@@ -82,7 +87,7 @@ where
 
 impl<M> MultiNotification<M>
 where
-    M: RawMutex,
+    M: ConstInit,
 {
     /// Create a new `MultiNotification`.
     pub const fn new() -> Self {
@@ -96,7 +101,12 @@ where
             signal <- MultiSignal::init(0),
         })
     }
+}
 
+impl<M> MultiNotification<M>
+where
+    M: ScopedRawMutex,
+{
     /// Notify all waiters.
     pub fn notify(&self) {
         self.signal.modify(|v| {

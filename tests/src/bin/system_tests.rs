@@ -119,7 +119,6 @@ use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::sc::SecureChannel;
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::transport::MatterBuffers;
-use rs_matter::utils::cell::RefCell;
 use rs_matter::utils::init::InitMaybeUninit;
 use rs_matter::utils::sync::blocking::Mutex;
 use rs_matter::utils::sync::Notification;
@@ -149,7 +148,7 @@ static BUFFERS: StaticCell<MatterBuffers<20>> = StaticCell::new();
 #[cfg(feature = "test-tcp")]
 static TCP_BUFFERS: StaticCell<rs_matter::transport::network::tcp::TcpNetworkBuffers> =
     StaticCell::new();
-static UNIT_TESTING_DATA: StaticCell<Mutex<RefCell<UnitTestingHandlerData>>> = StaticCell::new();
+static UNIT_TESTING_DATA: StaticCell<Mutex<UnitTestingHandlerData>> = StaticCell::new();
 static GEN_DIAG: StaticCell<TestEventTriggerDiag> = StaticCell::new();
 static ICD: StaticCell<LitIcd> = StaticCell::new();
 const SCENES_CAPACITY: usize = 16;
@@ -307,7 +306,7 @@ fn main() -> Result<(), Error> {
     // Our unit testing cluster data
     let unit_testing_data = UNIT_TESTING_DATA
         .uninit()
-        .init_with(Mutex::init(RefCell::init(UnitTestingHandlerData::init())));
+        .init_with(Mutex::init(UnitTestingHandlerData::init()));
 
     // `--app-pipe <path>` is only ever supplied by `TC_BINFO_3_2`. We use it
     // as the trigger to switch the device's BasicInformation cluster metadata
@@ -1052,7 +1051,7 @@ fn data_model<'a, OH: OnOffHooks, LH: LevelControlHooks>(
     node: &'static Node<'static>,
     gen_diag: &'a dyn GenDiag,
     mut rand: impl Rng + Copy,
-    unit_testing_data: &'a Mutex<RefCell<UnitTestingHandlerData>>,
+    unit_testing_data: &'a Mutex<UnitTestingHandlerData>,
     on_off_1: &'a OnOffHandler<'a, OH, LH>,
     on_off_2: &'a OnOffHandler<'a, OH, LH>,
     scenes_1: ScenesHandler<'a, SCENES_CAPACITY, (&'a OnOffHandler<'a, OH, LH>, ())>,

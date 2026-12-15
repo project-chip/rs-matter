@@ -94,7 +94,6 @@ use crate::dm::{
     ArrayAttributeRead, AttrChangeNotifier, AttrId, Cluster, ClusterId, Dataver, HandlerContext,
     InvokeContext, LifecycleOp, ReadContext, WriteContext,
 };
-use core::cell::Cell;
 
 use crate::dm::clusters::app::deferred_persist::DeferredPersist;
 use crate::error::{Error, ErrorCode};
@@ -339,7 +338,7 @@ pub struct ModeSelectHandler<H> {
     /// The KV store key the non-volatile attributes are persisted under.
     kv_key: u16,
     /// The attributes the handler owns and persists.
-    attrs: Mutex<Cell<PersistedAttrs>>,
+    attrs: Mutex<PersistedAttrs>,
     persist: DeferredPersist,
 }
 
@@ -382,7 +381,7 @@ where
             dataver,
             hooks,
             kv_key,
-            attrs: Mutex::new(Cell::new(PersistedAttrs::new::<H>())),
+            attrs: Mutex::new(PersistedAttrs::new::<H>()),
             persist: DeferredPersist::new(),
         }
     }
@@ -404,7 +403,7 @@ where
 
     /// The non-volatile attributes the handler owns, as they are now.
     fn attrs(&self) -> PersistedAttrs {
-        self.attrs.lock(|attrs| attrs.get())
+        self.attrs.lock(|attrs| *attrs)
     }
 
     /// Update the non-volatile attributes, to be persisted once they settle.
@@ -413,11 +412,11 @@ where
         F: FnOnce(&mut PersistedAttrs),
     {
         let changed = self.attrs.lock(|attrs| {
-            let mut updated = attrs.get();
+            let mut updated = *attrs;
             f(&mut updated);
 
-            let changed = updated != attrs.get();
-            attrs.set(updated);
+            let changed = updated != *attrs;
+            *attrs = updated;
 
             changed
         });
@@ -430,7 +429,7 @@ where
     /// Restore the persisted attributes, if any.
     fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         if let Some(persisted) = Persist::new(kv).load_tlv::<PersistedAttrs>(self.kv_key)? {
-            self.attrs.lock(|attrs| attrs.set(persisted));
+            self.attrs.lock(|attrs| *attrs = persisted);
         }
 
         Ok(())
@@ -707,8 +706,7 @@ where
             }
             LifecycleOp::FactoryReset => {
                 self.persist.clear();
-                self.attrs
-                    .lock(|attrs| attrs.set(PersistedAttrs::new::<H>()));
+                self.attrs.lock(|attrs| *attrs = PersistedAttrs::new::<H>());
 
                 Ok(Persist::new(ctx.kv()).remove(self.kv_key)?)
             }

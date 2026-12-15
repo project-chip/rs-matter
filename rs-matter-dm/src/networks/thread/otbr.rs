@@ -20,7 +20,6 @@
 
 use alloc::string::String;
 use alloc::vec::Vec;
-use core::cell::RefCell;
 
 use zbus::Connection;
 
@@ -60,7 +59,7 @@ pub struct OtbrCtl<'a> {
     /// The last observed network state, so that the non-async
     /// `WirelessDiag` / `ThreadDiag` getters can answer without D-Bus
     /// round-trips. See [`OtbrCtl::refresh`].
-    state: blocking::Mutex<RefCell<OtbrState>>,
+    state: blocking::Mutex<OtbrState>,
 }
 
 impl<'a> OtbrCtl<'a> {
@@ -75,7 +74,7 @@ impl<'a> OtbrCtl<'a> {
     pub const fn new(connection: &'a Connection) -> Self {
         Self {
             connection,
-            state: blocking::Mutex::new(RefCell::new(OtbrState::new())),
+            state: blocking::Mutex::new(OtbrState::new()),
         }
     }
 
@@ -162,8 +161,6 @@ impl<'a> OtbrCtl<'a> {
         };
 
         Ok(self.state.lock(|cached| {
-            let mut cached = cached.borrow_mut();
-
             let changed = cached.role != state.role;
             *cached = state;
 
@@ -268,71 +265,64 @@ impl NetCtl for OtbrCtl<'_> {
 
 impl WirelessDiag for OtbrCtl<'_> {
     fn connected(&self) -> Result<bool, Error> {
-        Ok(self
-            .state
-            .lock(|state| Self::role_attached(state.borrow().role)))
+        Ok(self.state.lock(|state| Self::role_attached(state.role)))
     }
 }
 
 // All getters answer from the cache - see `OtbrCtl::refresh`.
 impl ThreadDiag for OtbrCtl<'_> {
     fn channel(&self) -> Result<Option<u16>, Error> {
-        Ok(self.state.lock(|state| state.borrow().channel))
+        Ok(self.state.lock(|state| state.channel))
     }
 
     fn routing_role(&self) -> Result<Option<RoutingRoleEnum>, Error> {
-        Ok(Some(self.state.lock(|state| state.borrow().role)))
+        Ok(Some(self.state.lock(|state| state.role)))
     }
 
     fn network_name(
         &self,
         f: &mut dyn FnMut(Option<&str>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.state
-            .lock(|state| f(state.borrow().network_name.as_deref()))
+        self.state.lock(|state| f(state.network_name.as_deref()))
     }
 
     fn pan_id(&self) -> Result<Option<u16>, Error> {
-        Ok(self.state.lock(|state| state.borrow().pan_id))
+        Ok(self.state.lock(|state| state.pan_id))
     }
 
     fn extended_pan_id(&self) -> Result<Option<u64>, Error> {
-        Ok(self.state.lock(|state| state.borrow().ext_pan_id))
+        Ok(self.state.lock(|state| state.ext_pan_id))
     }
 
     fn ext_address(&self) -> Result<Option<u64>, Error> {
-        Ok(self.state.lock(|state| state.borrow().ext_address))
+        Ok(self.state.lock(|state| state.ext_address))
     }
 
     fn rloc_16(&self) -> Result<Option<u16>, Error> {
-        Ok(self.state.lock(|state| state.borrow().rloc16))
+        Ok(self.state.lock(|state| state.rloc16))
     }
 
     fn partition_id(&self) -> Result<Option<u32>, Error> {
         Ok(self
             .state
-            .lock(|state| state.borrow().leader_data.map(|data| data.partition_id)))
+            .lock(|state| state.leader_data.map(|data| data.partition_id)))
     }
 
     fn weighting(&self) -> Result<Option<u16>, Error> {
         Ok(self
             .state
-            .lock(|state| state.borrow().leader_data.map(|data| data.weighting as u16)))
+            .lock(|state| state.leader_data.map(|data| data.weighting as u16)))
     }
 
     fn data_version(&self) -> Result<Option<u16>, Error> {
-        Ok(self.state.lock(|state| {
-            state
-                .borrow()
-                .leader_data
-                .map(|data| data.data_version as u16)
-        }))
+        Ok(self
+            .state
+            .lock(|state| state.leader_data.map(|data| data.data_version as u16)))
     }
 
     fn stable_data_version(&self) -> Result<Option<u16>, Error> {
         Ok(self.state.lock(|state| {
             state
-                .borrow()
                 .leader_data
                 .map(|data| data.stable_data_version as u16)
         }))
@@ -341,18 +331,17 @@ impl ThreadDiag for OtbrCtl<'_> {
     fn leader_router_id(&self) -> Result<Option<u8>, Error> {
         Ok(self
             .state
-            .lock(|state| state.borrow().leader_data.map(|data| data.leader_router_id)))
+            .lock(|state| state.leader_data.map(|data| data.leader_router_id)))
     }
 
     fn mac_counters(
         &self,
         f: &mut dyn FnMut(Option<&DiagMacCounters>) -> Result<(), Error>,
     ) -> Result<(), Error> {
-        self.state
-            .lock(|state| match state.borrow().mac_counters.as_ref() {
-                Some(counters) => f(Some(&diag_mac_counters(counters))),
-                None => f(None),
-            })
+        self.state.lock(|state| match state.mac_counters.as_ref() {
+            Some(counters) => f(Some(&diag_mac_counters(counters))),
+            None => f(None),
+        })
     }
 
     fn neighbor_table(
@@ -360,7 +349,7 @@ impl ThreadDiag for OtbrCtl<'_> {
         f: &mut dyn FnMut(&NeighborTable) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.state.lock(|state| {
-            for entry in &state.borrow().neighbors {
+            for entry in &state.neighbors {
                 f(entry)?;
             }
 
