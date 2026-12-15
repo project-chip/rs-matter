@@ -22,7 +22,8 @@ use core::ops::ControlFlow;
 
 use crate::dm::clusters::net_comm::{
     self, NetCtlError, NetworkCommissioningStatusEnum, NetworkCommissioningStatusMap as _,
-    NetworkType, Networks, NetworksError, ThreadCapabilitiesBitmap, WirelessCreds,
+    NetworkType, Networks, NetworksError, NetworksErrorCode, ThreadCapabilitiesBitmap,
+    WirelessCreds,
 };
 use crate::dm::clusters::{thread_diag, wifi_diag};
 use crate::error::{Error, ErrorCode};
@@ -379,7 +380,7 @@ where
 
             Ok(index as _)
         } else {
-            Err(NetworksError::NetworkIdNotFound)
+            Err(NetworksErrorCode::NetworkIdNotFound.into())
         }
     }
 
@@ -475,7 +476,7 @@ where
                 T::display_id(network_id)
             );
 
-            Err(NetworksError::BoundsExceeded)
+            Err(NetworksErrorCode::BoundsExceeded.into())
         } else {
             // Add
             self.networks
@@ -526,11 +527,11 @@ where
                     index
                 );
 
-                Err(NetworksError::OutOfRange)?;
+                Err(NetworksErrorCode::OutOfRange)?;
             }
         } else {
             warn!("Network with ID {} not found", T::display_id(network_id));
-            Err(NetworksError::NetworkIdNotFound)?;
+            Err(NetworksErrorCode::NetworkIdNotFound)?;
         }
 
         Ok(index)
@@ -561,7 +562,7 @@ where
         } else {
             warn!("Network with ID {} not found", T::display_id(network_id));
 
-            Err(NetworksError::NetworkIdNotFound)
+            Err(NetworksErrorCode::NetworkIdNotFound.into())
         }
     }
 
@@ -1238,7 +1239,7 @@ where
 mod tests {
     use core::ops::ControlFlow;
 
-    use crate::dm::clusters::net_comm::{NetworksCell, NetworksError, WirelessCreds};
+    use crate::dm::clusters::net_comm::{NetworksCell, NetworksErrorCode, WirelessCreds};
     use crate::dm::networks::NetChangeNotif;
     use crate::utils::futures::block_on;
 
@@ -1318,7 +1319,7 @@ mod tests {
             .unwrap();
 
         let err = nets.add_or_update(b"C", Wifi::init_from(&wifi_creds(b"C", b"p")), |_| Ok(()));
-        assert!(matches!(err, Err(NetworksError::BoundsExceeded)));
+        assert_eq!(err.unwrap_err().code(), NetworksErrorCode::BoundsExceeded);
     }
 
     #[test]
@@ -1337,10 +1338,10 @@ mod tests {
     #[test]
     fn remove_nonexistent() {
         let mut nets = WifiNetworks::<4>::new();
-        assert!(matches!(
-            nets.remove(b"X"),
-            Err(NetworksError::NetworkIdNotFound)
-        ));
+        assert_eq!(
+            nets.remove(b"X").unwrap_err().code(),
+            NetworksErrorCode::NetworkIdNotFound
+        );
     }
 
     // ── WirelessNetworks: reorder ──
@@ -1371,19 +1372,19 @@ mod tests {
         nets.add_or_update(b"A", Wifi::init_from(&wifi_creds(b"A", b"p")), |_| Ok(()))
             .unwrap();
 
-        assert!(matches!(
-            nets.reorder(5, b"A"),
-            Err(NetworksError::OutOfRange)
-        ));
+        assert_eq!(
+            nets.reorder(5, b"A").unwrap_err().code(),
+            NetworksErrorCode::OutOfRange
+        );
     }
 
     #[test]
     fn reorder_nonexistent() {
         let mut nets = WifiNetworks::<4>::new();
-        assert!(matches!(
-            nets.reorder(0, b"X"),
-            Err(NetworksError::NetworkIdNotFound)
-        ));
+        assert_eq!(
+            nets.reorder(0, b"X").unwrap_err().code(),
+            NetworksErrorCode::NetworkIdNotFound
+        );
     }
 
     // ── WirelessNetworks: next_network round-robin ──

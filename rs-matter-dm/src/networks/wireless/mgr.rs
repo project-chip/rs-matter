@@ -21,7 +21,7 @@ use core::ops::ControlFlow;
 use core::pin::pin;
 
 use crate::dm::clusters::net_comm::{
-    self, NetCtlError, Networks, NetworksCell, NetworksError, WirelessCreds,
+    self, NetCtlError, Networks, NetworksCell, NetworksErrorCode, WirelessCreds,
 };
 use crate::dm::clusters::wifi_diag;
 use crate::error::{Error, ErrorCode};
@@ -447,17 +447,12 @@ fn creds_offsets(
         copied = Some(copy_creds(buf, creds));
     });
 
-    // A missing network is not an error here - the caller decides what to do.
-    if matches!(found, Err(NetworksError::NetworkIdNotFound)) {
-        return Ok(None);
+    match found {
+        Ok(_) => copied.transpose(),
+        // A missing network is not an error here - the caller decides what to do.
+        Err(err) if err.code() == NetworksErrorCode::NetworkIdNotFound => Ok(None),
+        Err(err) => Err(err.into()),
     }
-
-    found.map_err(|e| match e {
-        NetworksError::Other(e) => e,
-        _ => ErrorCode::InvalidData.into(),
-    })?;
-
-    copied.transpose()
 }
 
 /// Copy the credentials yielded by a `Networks` accessor into `buf`,

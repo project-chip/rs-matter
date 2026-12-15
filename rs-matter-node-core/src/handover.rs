@@ -27,7 +27,7 @@ use crate::basic_info::RegulatoryLocationType;
 use crate::crypto::{CanonAeadKey, CanonPkcSecretKey};
 use crate::error::{Error, ErrorCode};
 use crate::fabric::Fabric;
-use crate::networks::{Networks, NetworksError, WirelessCreds};
+use crate::networks::{Networks, WirelessCreds};
 use crate::tlv::{
     EitherIter, FromTLV, OctetStr, Octets, TLVArray, TLVArrayOrSlice, TLVElement, TLVTag, TLVWrite,
     TlvError, TlvErrorCode, ToTLV, Utf8Str, TLV,
@@ -222,7 +222,7 @@ where
                             }
                         })
                         .map(|_| ())
-                        .map_err(networks_error);
+                        .map_err(|err| -> Error { err.into() });
 
                     if result.is_ok() {
                         flow
@@ -484,22 +484,12 @@ where
             ControlFlow::Continue(())
         }
         Err(err) => {
-            result = Err(networks_error(err));
+            result = Err(err.into());
             ControlFlow::Break(())
         }
     })?;
 
     result
-}
-
-fn networks_error(err: NetworksError) -> Error {
-    match err {
-        NetworksError::Other(err) => err,
-        NetworksError::NetworkIdNotFound => ErrorCode::NotFound.into(),
-        NetworksError::DuplicateNetworkId
-        | NetworksError::OutOfRange
-        | NetworksError::BoundsExceeded => ErrorCode::InvalidData.into(),
-    }
 }
 
 #[cfg(test)]

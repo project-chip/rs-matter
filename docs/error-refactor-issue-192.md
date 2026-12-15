@@ -2181,8 +2181,8 @@ is measured before commit 1 and after commits 2, 5 and 7.
    for any network in `net_comm.rs` stop at the first network, and the
    networks list read of one entry stops at that entry.
 
-   `bloat-check`, against 13f4ab06: thumbv7em `.text` -76 bytes (286,372 to
-   286,296), `.rodata` +4; x86_64 `.text` +128, `.rodata` +8.
+   `bloat-check`, against 13f4ab06: thumbv7em `.text` -56 bytes (286,372 to
+   286,316), `.rodata` +4; x86_64 `.text` -48, `.rodata` the same.
 2. `NetworksError` becomes an `error_type!` with `NetworksErrorCode`: the
    codes, the bridge, the conversions from `TlvError` and `PersistError`, and
    tests. `Other(Error)` goes. A temporary conversion from the legacy `Error`
@@ -2190,6 +2190,28 @@ is measured before commit 1 and after commits 2, 5 and 7.
    only meets errors of the implementations, because after commit 1 no
    closure error goes through a method. `net_comm.rs`, `mgr.rs` and
    `handover.rs` match on the code.
+
+   Done. The temporary conversion from the legacy `Error` gives
+   `InvalidAction` as `WrongNetworkType`, `BufferTooSmall` and `NoSpace` as
+   `BufferTooSmall`, and any other code as `InvalidValue`. The methods that
+   return `NetworksError` (`creds`, `add_or_update`, `reorder`, `remove`) only
+   raise `InvalidAction` and `InvalidData` themselves, so the bridge gives
+   back the same legacy code.
+
+   `networks_error` in `handover.rs` is removed: it gave the same legacy codes
+   as the bridge. `EthNetwork` and `DummyNetworks` raise `WrongNetworkType`.
+
+   In `net_comm.rs`, `NetworkCommissioningStatusEnum::map` is generic, so it
+   is copied for each command that calls it. The match on the code and the
+   bridge call are in a new function, `networks_failure`, marked
+   `#[inline(never)]`. This saves 40 bytes of thumbv7em `.text`.
+
+   `bloat-check`, against commit 1 (d05dbdf9): thumbv7em `.text` +136 bytes
+   (286,316 to 286,452), `.rodata` the same; x86_64 `.text` the same,
+   `.rodata` +24. Most of it is in the IM `handle` closure (+92), into which
+   the commands of the Network Commissioning cluster are inlined, and
+   `networks_failure` (76 bytes). Part of it is the temporary conversion from
+   the legacy `Error`, which goes in commit 6.
 3. `ThreadTLV::ext_pan_id`, `WirelessCreds::id` and `NetworkType::check_creds`
    return `NetworksError`.
 4. The methods of the trait return `NetworksError`, and so do the functions

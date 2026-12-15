@@ -21,10 +21,10 @@
 use core::fmt;
 use core::ops::ControlFlow;
 
-use rs_matter_tlv::TlvError;
+use rs_matter_tlv::{TlvError, TlvErrorCode};
 
 use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStoreAccess, Persist};
+use crate::persist::{KvBlobStoreAccess, Persist, PersistError, PersistErrorCode};
 use crate::utils::sync::MaybeSendSync;
 
 /// Network type supported by the `NetCtl` implementations
@@ -103,29 +103,90 @@ impl defmt::Format for WirelessCreds<'_> {
     }
 }
 
-/// Network error type for the `Networks` trait
-#[derive(Debug)]
+rs_matter_utils::error_type!(
+    /// The error of the stored networks: the [`Networks`] trait and its helpers.
+    pub NetworksError, NetworksErrorCode
+);
+
+/// The errors of the stored networks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum NetworksError {
+pub enum NetworksErrorCode {
+    /// No network has that ID.
     NetworkIdNotFound,
+    /// A network with that ID exists already.
     DuplicateNetworkId,
+    /// The index is past the end of the list of networks.
     OutOfRange,
+    /// The list of networks is full.
     BoundsExceeded,
-    Other(Error),
+    /// The credentials are not of the network type of the store, or the store
+    /// cannot change, e.g. the one of an Ethernet node.
+    WrongNetworkType,
+    /// A Thread dataset has no extended PAN ID, or the stored networks cannot
+    /// be decoded.
+    InvalidValue,
+    /// The networks do not fit in the buffer they are saved into.
+    BufferTooSmall,
+    /// Loading, storing or removing the networks failed.
+    Persist(PersistErrorCode),
 }
 
-impl From<Error> for NetworksError {
-    fn from(err: Error) -> Self {
-        NetworksError::Other(err)
+// TODO: Remove this bridge once all dependent crates have been refactored to
+// explicitly handle `NetworksError`.
+//
+// Each code maps to the legacy code that was raised for the same failure, so
+// that the status a peer gets stays as it was.
+impl From<NetworksErrorCode> for ErrorCode {
+    fn from(value: NetworksErrorCode) -> Self {
+        match value {
+            NetworksErrorCode::NetworkIdNotFound => ErrorCode::NotFound,
+            NetworksErrorCode::DuplicateNetworkId
+            | NetworksErrorCode::OutOfRange
+            | NetworksErrorCode::BoundsExceeded
+            | NetworksErrorCode::InvalidValue => ErrorCode::InvalidData,
+            NetworksErrorCode::WrongNetworkType => ErrorCode::InvalidAction,
+            NetworksErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
+            NetworksErrorCode::Persist(code) => code.into(),
+        }
     }
 }
 
-// TODO: Remove once network errors are refactored.
-impl From<TlvError> for NetworksError {
-    fn from(err: TlvError) -> Self {
-        NetworksError::Other(err.into())
+impl From<PersistErrorCode> for NetworksErrorCode {
+    fn from(value: PersistErrorCode) -> Self {
+        Self::Persist(value)
     }
 }
+
+// A storage error keeps its code.
+rs_matter_utils::error_from!(PersistError => NetworksError);
+
+// The networks are encoded as TLV when they are saved, and decoded when they
+// are loaded. With `alloc` and `backtrace`, the `TlvError` is kept as the
+// source.
+rs_matter_utils::error_from!(TlvError => NetworksError, |err| {
+    let code = match err.code() {
+        TlvErrorCode::NoSpace => NetworksErrorCode::BufferTooSmall,
+        _ => NetworksErrorCode::InvalidValue,
+    };
+
+    err.convert(code).into()
+});
+
+// TODO: Remove in commit 6 of step 8b, once the implementations of `Networks`
+// no longer raise the legacy `Error`.
+//
+// The closures given to the methods no longer return an error, so this only
+// meets the errors of the implementations themselves.
+rs_matter_utils::error_from!(Error => NetworksError, |err| {
+    let code = match err.code() {
+        ErrorCode::InvalidAction => NetworksErrorCode::WrongNetworkType,
+        ErrorCode::BufferTooSmall | ErrorCode::NoSpace => NetworksErrorCode::BufferTooSmall,
+        _ => NetworksErrorCode::InvalidValue,
+    };
+
+    err.convert(code).into()
+});
 
 /// Trait for managing networks' credentials storage
 pub trait Networks: MaybeSendSync {
@@ -413,7 +474,7 @@ impl Networks for DummyNetworks {
         _network_id: &[u8],
         _f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
-        Err(NetworksError::NetworkIdNotFound)
+        Err(NetworksErrorCode::NetworkIdNotFound.into())
     }
 
     fn next_creds(
@@ -433,15 +494,15 @@ impl Networks for DummyNetworks {
     }
 
     fn add_or_update(&mut self, _creds: &WirelessCreds<'_>) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn reorder(&mut self, _index: u8, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn remove(&mut self, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn managed(&self) -> Result<bool, Error> {
@@ -586,5 +647,50 @@ impl<'a> Iterator for ThreadTLV<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.next_tlv()
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    mod error {
+        use crate::error::{Error, ErrorCode};
+        use crate::persist::{PersistError, PersistErrorCode};
+        use crate::tlv::{TlvError, TlvErrorCode};
+
+        use super::super::{NetworksError, NetworksErrorCode};
+
+        #[test]
+        fn code_is_one_byte() {
+            // `Persist` is the only variant with data, so the compiler can give
+            // the other codes values that the storage codes do not use
+            assert_eq!(core::mem::size_of::<NetworksErrorCode>(), 1);
+        }
+
+        #[test]
+        fn persist_tlv_and_legacy_errors_convert() {
+            let code = |err: NetworksError| err.code();
+
+            assert_eq!(
+                code(PersistError::new(PersistErrorCode::Io).into()),
+                NetworksErrorCode::Persist(PersistErrorCode::Io)
+            );
+            assert_eq!(
+                code(TlvError::new(TlvErrorCode::NoSpace).into()),
+                NetworksErrorCode::BufferTooSmall
+            );
+            assert_eq!(
+                code(TlvError::new(TlvErrorCode::TypeMismatch).into()),
+                NetworksErrorCode::InvalidValue
+            );
+            assert_eq!(
+                code(Error::new(ErrorCode::InvalidAction).into()),
+                NetworksErrorCode::WrongNetworkType
+            );
+            assert_eq!(
+                code(Error::new(ErrorCode::InvalidData).into()),
+                NetworksErrorCode::InvalidValue
+            );
+        }
     }
 }

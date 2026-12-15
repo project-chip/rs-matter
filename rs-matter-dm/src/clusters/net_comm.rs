@@ -49,7 +49,7 @@ use rs_matter_node::Transaction as _;
 pub use crate::dm::clusters::decl::network_commissioning::*;
 pub use rs_matter_node_core::networks::{
     load_networks, remove_networks, store_networks, DummyNetworks, NetworkType, Networks,
-    NetworksError, WirelessCreds,
+    NetworksError, NetworksErrorCode, WirelessCreds,
 };
 
 /// The space left free after the last scan result, for the closing TLVs of
@@ -240,19 +240,43 @@ pub trait NetworkCommissioningStatusMap: Sized {
     ) -> Result<P, Error>;
 }
 
+/// The status code that the cluster answers a failure of the stored networks
+/// with, or `None` for a failure that is answered with an IM status.
+fn networks_status(code: NetworksErrorCode) -> Option<NetworkCommissioningStatusEnum> {
+    match code {
+        NetworksErrorCode::NetworkIdNotFound => {
+            Some(NetworkCommissioningStatusEnum::NetworkIDNotFound)
+        }
+        NetworksErrorCode::DuplicateNetworkId => {
+            Some(NetworkCommissioningStatusEnum::DuplicateNetworkID)
+        }
+        NetworksErrorCode::OutOfRange => Some(NetworkCommissioningStatusEnum::OutOfRange),
+        NetworksErrorCode::BoundsExceeded => Some(NetworkCommissioningStatusEnum::BoundsExceeded),
+        _ => None,
+    }
+}
+
+/// The status code that the cluster answers `err` with, or `err` as the legacy
+/// `Error`, for a failure that is answered with an IM status.
+// Not inlined: `NetworkCommissioningStatusEnum::map` is generic, so it is
+// copied for each command that calls it, and this would be copied too.
+#[inline(never)]
+fn networks_failure(err: NetworksError) -> Result<NetworkCommissioningStatusEnum, Error> {
+    match networks_status(err.code()) {
+        Some(status) => Ok(status),
+        None => Err(err.into()),
+    }
+}
+
 impl NetworkCommissioningStatusMap for NetworkCommissioningStatusEnum {
     /// Map the result of a network storage operation to a `NetworkCommissioningStatusEnum` if the operation
     /// failed, or return the index of the network if it succeeded.
     fn map<T>(
         result: Result<T, NetworksError>,
     ) -> Result<(NetworkCommissioningStatusEnum, Option<i32>, Option<T>), Error> {
-        if let Some((status, err_code)) = NetworkCommissioningStatusEnum::map_status(&result) {
-            Ok((status, err_code, result.ok()))
-        } else {
-            match result {
-                Err(NetworksError::Other(e)) => Err(e),
-                _ => unreachable!(),
-            }
+        match result {
+            Ok(value) => Ok((NetworkCommissioningStatusEnum::Success, None, Some(value))),
+            Err(err) => networks_failure(err).map(|status| (status, None, None)),
         }
     }
 
@@ -263,19 +287,7 @@ impl NetworkCommissioningStatusMap for NetworkCommissioningStatusEnum {
     ) -> Option<(NetworkCommissioningStatusEnum, Option<i32>)> {
         match result {
             Ok(_) => Some((NetworkCommissioningStatusEnum::Success, None)),
-            Err(NetworksError::NetworkIdNotFound) => {
-                Some((NetworkCommissioningStatusEnum::NetworkIDNotFound, None))
-            }
-            Err(NetworksError::DuplicateNetworkId) => {
-                Some((NetworkCommissioningStatusEnum::DuplicateNetworkID, None))
-            }
-            Err(NetworksError::OutOfRange) => {
-                Some((NetworkCommissioningStatusEnum::OutOfRange, None))
-            }
-            Err(NetworksError::BoundsExceeded) => {
-                Some((NetworkCommissioningStatusEnum::BoundsExceeded, None))
-            }
-            Err(NetworksError::Other(_)) => None,
+            Err(err) => networks_status(err.code()).map(|status| (status, None)),
         }
     }
 

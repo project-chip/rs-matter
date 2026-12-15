@@ -22,7 +22,7 @@ use core::ops::ControlFlow;
 
 use crate::dm::clusters::net_comm::{
     self, NetCtl, NetCtlError, NetCtlStatus, NetworkCommissioningStatusEnum, NetworkScanInfo,
-    NetworkType, NetworksError, WirelessCreds,
+    NetworkType, NetworksError, NetworksErrorCode, WirelessCreds,
 };
 use crate::dm::clusters::wifi_diag::WirelessDiag;
 use crate::dm::networks::NetChangeNotif;
@@ -71,7 +71,7 @@ impl net_comm::Networks for EthNetwork<'_> {
         _network_id: &[u8],
         _f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn next_creds(
@@ -95,15 +95,15 @@ impl net_comm::Networks for EthNetwork<'_> {
     }
 
     fn add_or_update(&mut self, _creds: &WirelessCreds<'_>) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn reorder(&mut self, _index: u8, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn remove(&mut self, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn managed(&self) -> Result<bool, Error> {
