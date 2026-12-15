@@ -258,12 +258,20 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                         return Err(ErrorCode::ConstraintError.into());
                     }
 
-                    fabric.groups_mut().key_map_add(GroupKeyMapping {
-                        group_id: entry.group_id().map_err(|_| ErrorCode::InvalidCommand)?,
-                        group_key_set_id: entry
-                            .group_key_set_id()
-                            .map_err(|_| ErrorCode::InvalidCommand)?,
-                    })?;
+                    // `key_map_add` fails only when the map is full. That is
+                    // answered with `FAILURE` rather than `RESOURCE_EXHAUSTED`:
+                    // it is the status the CHIP SDK gives, and what its
+                    // `TestGroupKeyManagementCluster` expects, for the
+                    // per-entry appends chip-tool turns a list write into.
+                    fabric
+                        .groups_mut()
+                        .key_map_add(GroupKeyMapping {
+                            group_id: entry.group_id().map_err(|_| ErrorCode::InvalidCommand)?,
+                            group_key_set_id: entry
+                                .group_key_set_id()
+                                .map_err(|_| ErrorCode::InvalidCommand)?,
+                        })
+                        .map_err(|_| ErrorCode::Failure)?;
                 }
                 _ => {
                     return Err(ErrorCode::InvalidAction.into());

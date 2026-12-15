@@ -27,7 +27,7 @@ use crate::dm::{
 use crate::error::Error;
 use crate::im::EventPriority;
 use crate::persist::{
-    KvBlobStore, KvBlobStoreAccess, Persist, LKG_UTC_KEY, TRUSTED_TIME_SOURCE_KEY,
+    KvBlobStore, KvBlobStoreAccess, Persist, PersistError, LKG_UTC_KEY, TRUSTED_TIME_SOURCE_KEY,
 };
 use crate::tlv::{FromTLV, TLVWrite, ToTLV};
 use crate::utils::epoch::{UtcTime, FIRMWARE_BUILD_MATTER_US};
@@ -165,16 +165,16 @@ impl Rtc {
         &mut self,
         mut store: S,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.reset();
 
         let result = store.remove(LKG_UTC_KEY, buf);
 
-        Ok(result.and(store.remove(TRUSTED_TIME_SOURCE_KEY, buf))?)
+        result.and(store.remove(TRUSTED_TIME_SOURCE_KEY, buf))
     }
 
     /// Load the Last-Known-Good UTC Time and the Trusted Time Source from `kv`
-    pub fn load_persist<S: KvBlobStoreAccess>(&mut self, kv: S) -> Result<(), Error> {
+    pub fn load_persist<S: KvBlobStoreAccess>(&mut self, kv: S) -> Result<(), PersistError> {
         self.reset();
 
         let mut persist = Persist::new(kv);
@@ -379,7 +379,7 @@ impl Rtc {
         source: TimeSource,
         persist: &mut Persist<S>,
         change_notifier: &dyn AttrChangeNotifier,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         const DELTA: u64 = 24 * 60 * 60 * 1_000_000; // 1 day in microseconds
 
         let delta = self.utc_us_persisted.abs_diff(utc_us);

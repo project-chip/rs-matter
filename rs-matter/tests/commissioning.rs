@@ -678,7 +678,7 @@ fn install_controller_fabric<C: Crypto>(
     crypto.rand()?.fill_bytes(ipk.access_mut());
 
     // ---- Install the controller's fabric in matter.state.fabrics ----
-    matter.with_state(|state| {
+    let fab_idx = matter.with_state(|state| {
         state
             .fabrics
             .add(
@@ -692,7 +692,9 @@ fn install_controller_fabric<C: Crypto>(
                 CONTROLLER_NODE_ID,
             )
             .map(|f| f.fab_idx())
-    })
+    })?;
+
+    Ok(fab_idx)
 }
 
 /// Phase 2 discovers the device and defaults to UDP, as the CHIP SDK's

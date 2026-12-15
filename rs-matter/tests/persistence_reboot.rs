@@ -363,7 +363,7 @@ async fn run_fabric_survives_reboot() {
         let kv = device_matter.kv(store.clone());
         let mut persist = FabricPersist::new(&kv);
         device_matter
-            .with_state(|state| persist.store(state.fabrics.fabric(fab_idx)?))
+            .with_state(|state| persist.store(state.fabrics.fabric(fab_idx).unwrap()))
             .unwrap();
         persist.run().unwrap();
 
@@ -581,7 +581,7 @@ async fn run_removed_fabric_gone_after_reboot() {
         let kv = device_matter.kv(store.clone());
         let mut persist = FabricPersist::new(&kv);
         device_matter
-            .with_state(|state| persist.store(state.fabrics.fabric(fab_idx)?))
+            .with_state(|state| persist.store(state.fabrics.fabric(fab_idx).unwrap()))
             .unwrap();
         persist.run().unwrap();
         assert!(store.contains_key(FABRIC_KEYS_START + fab_idx.get() as u16));
