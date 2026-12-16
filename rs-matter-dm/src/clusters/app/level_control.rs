@@ -50,7 +50,7 @@ use crate::error::{Error, ErrorCode};
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{FromTLV, Nullable, TLVArray, TLVBuilderParent, ToTLV};
 use crate::utils::futures::{select3, select4, Either3, Either4};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Signal};
 use crate::utils::timers::{Duration, Instant, Timer};
 
@@ -237,14 +237,14 @@ pub struct LevelControlHandler<'a, H: LevelControlHooks, OH: OnOffHooks> {
     dataver: Dataver,
     endpoint_id: EndptId,
     hooks: H,
-    on_off_handler: Mutex<Option<&'a OnOffHandler<'a, OH, H>>>,
+    on_off_handler: CellMutex<Option<&'a OnOffHandler<'a, OH, H>>>,
     /// See [`OnOffHandler::with_scene_invalidator`] — same role, fired
     /// when `CurrentLevel` mutates.
-    scene_invalidator: Mutex<Option<&'a dyn SceneInvalidator>>,
+    scene_invalidator: CellMutex<Option<&'a dyn SceneInvalidator>>,
     kv_key: u16,
     /// The `CurrentLevel` attribute. Kept apart from `state`, as it is read
     /// while `state` might be locked.
-    current_level: Mutex<Option<u8>>,
+    current_level: CellMutex<Option<u8>>,
     persist: DeferredPersist,
     state: Mutex<LevelControlState>,
     task_signal: Signal<Option<Task>>,
@@ -286,10 +286,10 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
             dataver,
             endpoint_id,
             hooks,
-            on_off_handler: Mutex::new(None),
-            scene_invalidator: Mutex::new(None),
+            on_off_handler: CellMutex::new(None),
+            scene_invalidator: CellMutex::new(None),
             kv_key,
-            current_level: Mutex::new(H::CURRENT_LEVEL),
+            current_level: CellMutex::new(H::CURRENT_LEVEL),
             persist: DeferredPersist::new(),
             state: Mutex::new(LevelControlState::new::<H>()),
             task_signal: Signal::new(None),

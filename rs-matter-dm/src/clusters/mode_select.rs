@@ -99,7 +99,7 @@ use crate::dm::clusters::app::deferred_persist::DeferredPersist;
 use crate::error::{Error, ErrorCode};
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{FromTLV, Nullable, TLVBuilderParent, ToTLV, Utf8StrBuilder};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::MaybeSendSync;
 use crate::with;
 
@@ -338,7 +338,7 @@ pub struct ModeSelectHandler<H> {
     /// The KV store key the non-volatile attributes are persisted under.
     kv_key: u16,
     /// The attributes the handler owns and persists.
-    attrs: Mutex<PersistedAttrs>,
+    attrs: CellMutex<PersistedAttrs>,
     persist: DeferredPersist,
 }
 
@@ -381,7 +381,7 @@ where
             dataver,
             hooks,
             kv_key,
-            attrs: Mutex::new(PersistedAttrs::new::<H>()),
+            attrs: CellMutex::new(PersistedAttrs::new::<H>()),
             persist: DeferredPersist::new(),
         }
     }

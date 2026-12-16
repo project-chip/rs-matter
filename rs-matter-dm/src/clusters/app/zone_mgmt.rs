@@ -58,7 +58,7 @@ use crate::error::{Error, ErrorCode};
 use crate::tlv::{TLVBuilderParent, Utf8Str};
 use crate::utils::futures::select;
 use crate::utils::storage::{String as HString, Vec};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Notification};
 use crate::utils::timers::{Duration, Instant, Timer};
 use crate::with;
@@ -368,7 +368,7 @@ where
     features: u32,
     hooks: H,
     state: Mutex<State<NZ, NV, NT>>,
-    next_id: Mutex<u16>,
+    next_id: CellMutex<u16>,
     /// Fires when activity is detected, or triggers change.
     activity_changed: Notification,
 }
@@ -417,7 +417,7 @@ where
             features,
             hooks,
             state: Mutex::new(State::new()),
-            next_id: Mutex::new(1),
+            next_id: CellMutex::new(1),
             activity_changed: Notification::new(),
         }
     }

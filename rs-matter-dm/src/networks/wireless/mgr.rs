@@ -528,7 +528,7 @@ mod tests {
     use crate::error::{Error, ErrorCode};
     use crate::utils::futures::{block_on, yield_now};
     use crate::utils::storage::Vec;
-    use crate::utils::sync::blocking::Mutex;
+    use crate::utils::sync::blocking::{CellMutex, Mutex};
     use crate::utils::sync::MaybeSend;
 
     // ── Helper: create NetworksCell<WifiNetworks> with entries ──
@@ -556,12 +556,12 @@ mod tests {
     // ── Fake NetCtl (no production equivalent with controllable state) ──
 
     struct FakeNetCtl {
-        connected: Mutex<bool>,
+        connected: CellMutex<bool>,
         /// How many `connect` calls fail (with `AuthFailure`) before the next one
         /// succeeds, or hangs if `connect_hangs`.
-        connect_fails_remaining: Mutex<u32>,
+        connect_fails_remaining: CellMutex<u32>,
         connect_hangs: bool,
-        connect_calls: Mutex<u32>,
+        connect_calls: CellMutex<u32>,
         /// The SSID of the last `connect` call (successful or not) - what a
         /// `NetCtlWithStatusImpl` would report as `LastNetworkID`. Seedable
         /// by tests to model a device attached to a network the manager did
@@ -572,10 +572,10 @@ mod tests {
     impl FakeNetCtl {
         fn new() -> Self {
             Self {
-                connected: Mutex::new(false),
-                connect_fails_remaining: Mutex::new(0),
+                connected: CellMutex::new(false),
+                connect_fails_remaining: CellMutex::new(0),
                 connect_hangs: false,
-                connect_calls: Mutex::new(0),
+                connect_calls: CellMutex::new(0),
                 last_network_id: Mutex::new(Vec::new()),
             }
         }

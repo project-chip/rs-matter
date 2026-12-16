@@ -77,7 +77,7 @@ use crate::dm::{ArrayAttributeRead, Cluster, Dataver, EndptId, InvokeContext, Re
 use crate::error::{Error, ErrorCode};
 use crate::tlv::{TLVBuilderParent, ToTLVArrayBuilder, ToTLVBuilder};
 use crate::utils::storage::Vec;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 use crate::with;
 
@@ -292,8 +292,8 @@ where
     features: u32,
     hooks: H,
     state: Mutex<State<NV, NA>>,
-    next_id: Mutex<u16>,
-    next_audio_id: Mutex<u16>,
+    next_id: CellMutex<u16>,
+    next_audio_id: CellMutex<u16>,
 }
 
 impl<'a, H, const NV: usize, const NA: usize> CameraAvStreamHandler<'a, H, NV, NA>
@@ -381,8 +381,8 @@ where
             features,
             hooks,
             state: Mutex::new(State::new()),
-            next_id: Mutex::new(1),
-            next_audio_id: Mutex::new(1),
+            next_id: CellMutex::new(1),
+            next_audio_id: CellMutex::new(1),
         }
     }
 

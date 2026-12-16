@@ -19,7 +19,7 @@
 
 use crate::error::Error;
 use crate::utils::futures::{select, Either};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::Notification;
 use crate::utils::timers::{Duration, Timer};
 
@@ -29,14 +29,14 @@ use crate::utils::timers::{Duration, Timer};
 /// changes (a transition, a slider being dragged) results in a single save
 /// once things settle.
 pub(crate) struct DeferredPersist {
-    dirty: Mutex<bool>,
+    dirty: CellMutex<bool>,
     changed: Notification,
 }
 
 impl DeferredPersist {
     pub const fn new() -> Self {
         Self {
-            dirty: Mutex::new(false),
+            dirty: CellMutex::new(false),
             changed: Notification::new(),
         }
     }

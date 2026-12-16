@@ -76,7 +76,7 @@ use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::utils::futures::{select, Coalesce};
-use rs_matter::utils::sync::blocking::Mutex;
+use rs_matter::utils::sync::blocking::{CellMutex, Mutex};
 use rs_matter::utils::timers::{Duration, Instant, Timer};
 use rs_matter::{clusters, devices, root_endpoint, with, Matter};
 
@@ -848,14 +848,14 @@ pub struct ElecPwrDeviceLogic<'a> {
     element: &'a HeatingElement,
     /// The last `ActivePower` handed to a subscriber, so that
     /// [`ElecPwrMeasHooks::run`] only notifies when the reading actually moved.
-    reported_power_mw: Mutex<i64>,
+    reported_power_mw: CellMutex<i64>,
 }
 
 impl<'a> ElecPwrDeviceLogic<'a> {
     pub fn new(element: &'a HeatingElement) -> Self {
         Self {
             element,
-            reported_power_mw: Mutex::new(element.active_power_mw()),
+            reported_power_mw: CellMutex::new(element.active_power_mw()),
         }
     }
 }

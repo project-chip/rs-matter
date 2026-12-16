@@ -64,7 +64,7 @@ use crate::utils::futures::{select, select3, Coalesce, Either};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::pooled::ByteBuffers;
 use crate::utils::storage::WriteBuf;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 use crate::utils::timers::{Instant, Timer};
 use rs_matter_node::Transaction as _;
@@ -132,7 +132,7 @@ pub struct InteractionModelState<
 > {
     subscriptions: Subscriptions<NS>,
     events: Events<NE>,
-    boot_emitted: Mutex<bool>,
+    boot_emitted: CellMutex<bool>,
 }
 
 impl<const NS: usize, const NE: usize> Default for InteractionModelState<NS, NE> {
@@ -147,7 +147,7 @@ impl<const NS: usize, const NE: usize> InteractionModelState<NS, NE> {
         Self {
             subscriptions: Subscriptions::new(),
             events: Events::new(),
-            boot_emitted: Mutex::new(false),
+            boot_emitted: CellMutex::new(false),
         }
     }
 
@@ -157,7 +157,7 @@ impl<const NS: usize, const NE: usize> InteractionModelState<NS, NE> {
         init!(Self {
             subscriptions <- Subscriptions::init(),
             events <- Events::init(),
-            boot_emitted: Mutex::new(false),
+            boot_emitted: CellMutex::new(false),
         })
     }
 

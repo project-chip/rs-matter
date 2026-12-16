@@ -64,7 +64,7 @@ use rs_matter_utils::error::Error;
 use rs_matter_utils::futures::{select, select_slice, Coalesce};
 use rs_matter_utils::init::{init, Init};
 use rs_matter_utils::storage::Vec;
-use rs_matter_utils::sync::blocking::{self, Mutex};
+use rs_matter_utils::sync::blocking::{self, CellMutex};
 use rs_matter_utils::sync::{IfMutex, MaybeSend};
 use rs_matter_utils::timers::{Duration, Timer};
 
@@ -315,7 +315,7 @@ where
     /// re-loading the networks store on the phase switch would drop the
     /// credentials that non-concurrent commissioning has in memory but - with the
     /// failsafe still armed - not yet persisted.
-    im_hydrated: Mutex<bool>,
+    im_hydrated: CellMutex<bool>,
     /// The outcome of the last scan / connect of the operational network.
     net_state: blocking::Mutex<NetCtlState>,
     /// The networks store of the operational network interface.
@@ -384,7 +384,7 @@ where
             state: MatterStackInteractionModelState::new(),
             bump: Bump::new(),
             run_lock: IfMutex::new(()),
-            im_hydrated: Mutex::new(false),
+            im_hydrated: CellMutex::new(false),
             net_state: NetCtlState::new_with_mutex(),
             networks: IfMutex::new(NW::Store::INIT),
             context: NW::Context::INIT,
@@ -423,7 +423,7 @@ where
             state <- MatterStackInteractionModelState::init(),
             bump <- Bump::init(),
             run_lock <- IfMutex::init(()),
-            im_hydrated: Mutex::new(false),
+            im_hydrated: CellMutex::new(false),
             net_state <- NetCtlState::init_with_mutex(),
             networks <- IfMutex::init(NW::Store::init()),
             context <- NW::Context::init(),

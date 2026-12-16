@@ -19,7 +19,7 @@ use core::fmt;
 use core::num::NonZeroU8;
 
 use crate::im::{CmdPath, CmdStatus, ImStatusCode, ImStatusErrorCode};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 
 use super::{Access, ClusterId, CmdId, EndptId};
 
@@ -112,7 +112,7 @@ pub struct CmdDetails {
     /// before returning an error. Stored here rather than on `Error` so that
     /// `Result<T, Error>` keeps its compact 1-byte error payload across the
     /// codebase.
-    pub cluster_status: Mutex<Option<NonZeroU8>>,
+    pub cluster_status: CellMutex<Option<NonZeroU8>>,
 }
 
 impl CmdDetails {
@@ -133,7 +133,7 @@ impl CmdDetails {
             fab_idx,
             wildcard,
             command_ref,
-            cluster_status: Mutex::new(None),
+            cluster_status: CellMutex::new(None),
         }
     }
 

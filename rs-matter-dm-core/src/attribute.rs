@@ -27,7 +27,7 @@ use crate::tlv::{
     AsNullable, FromTLV, Nullable, TLVBuilder, TLVBuilderParent, TLVElement, TLVTag, TlvError,
 };
 use crate::utils::maybe::Maybe;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::{DmError, DmErrorCode, Metadata};
 
 use super::{Access, AttrId, Cluster, ClusterId, EndptId, Quality};
@@ -291,7 +291,7 @@ pub struct AttrDetails {
     /// handlers set this via `ReadContext::attr().set_cluster_status(...)` /
     /// `WriteContext::attr().set_cluster_status(...)` before returning an
     /// error.
-    pub cluster_status: Mutex<Option<NonZeroU8>>,
+    pub cluster_status: CellMutex<Option<NonZeroU8>>,
 }
 
 impl AttrDetails {

@@ -97,7 +97,7 @@ use rs_matter_sc::ExchangeInitiator as _;
 use rs_matter_tlv as tlv;
 use rs_matter_utils::error;
 use rs_matter_utils::futures::{select, Either};
-use rs_matter_utils::sync::blocking::Mutex;
+use rs_matter_utils::sync::blocking::CellMutex;
 use rs_matter_utils::sync::MaybeSend;
 
 #[cfg(feature = "alloc")]
@@ -879,7 +879,7 @@ fn log_failure(step: CommissionStep, err: &Error) {
 /// name it.
 struct StepTracker<H> {
     hooks: H,
-    step: Mutex<CommissionStep>,
+    step: CellMutex<CommissionStep>,
 }
 
 impl<H> StepTracker<H> {
@@ -887,7 +887,7 @@ impl<H> StepTracker<H> {
     const fn new(hooks: H, step: CommissionStep) -> Self {
         Self {
             hooks,
-            step: Mutex::new(step),
+            step: CellMutex::new(step),
         }
     }
 

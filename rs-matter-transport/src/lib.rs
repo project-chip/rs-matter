@@ -68,7 +68,7 @@ use crate::utils::ipv6::compute_group_multicast_addr;
 use crate::utils::storage::{pooled::Buffers, ParseBuf, Vec, WriteBuf};
 use crate::utils::timers::{with_timeout, Duration, Timer};
 
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{
     IfMultiMutex, IfMultiMutexGuard, IfMutex, MultiNotification, MultiSignal, Notification,
 };
@@ -208,7 +208,7 @@ pub struct Transport {
     #[cfg_attr(not(feature = "case-resumption"), allow(dead_code))]
     resumption_dirty: Notification,
     /// Counters for the messages crossing this node.
-    counters: Mutex<MessageCounters>,
+    counters: CellMutex<MessageCounters>,
     /// A notification that the fail-safe was armed or a commissioning window
     /// opened: a new deadline to expire them by.
     /// Single waiter: the timeout checks of the Interaction Model.
@@ -216,7 +216,7 @@ pub struct Transport {
     /// The Session Active Interval this node advertises, if configured.
     sai: Option<u32>,
     /// Operational TCP capability currently bound for mDNS and session parameters.
-    tcp_capability: Mutex<crate::network::tcp::TcpCapability>,
+    tcp_capability: CellMutex<crate::network::tcp::TcpCapability>,
     /// All sessions.
     ///
     /// `Matter` keeps the state of the node under this lock too, so that the sessions
@@ -243,11 +243,11 @@ impl Transport {
             comm_window_changed: MultiNotification::new(),
             timeouts_changed: Notification::new(),
             sai,
-            tcp_capability: Mutex::new(crate::network::tcp::TcpCapability::None),
+            tcp_capability: CellMutex::new(crate::network::tcp::TcpCapability::None),
             sessions: Mutex::new(Sessions::new()),
             groups_modified: Notification::new(),
             resumption_dirty: Notification::new(),
-            counters: Mutex::new(MessageCounters::new()),
+            counters: CellMutex::new(MessageCounters::new()),
         }
     }
 
@@ -268,13 +268,13 @@ impl Transport {
             comm_window_changed <- MultiNotification::init(),
             timeouts_changed <- Notification::init(),
             sai,
-            tcp_capability: Mutex::new(
+            tcp_capability: CellMutex::new(
                 crate::network::tcp::TcpCapability::None,
             ),
             sessions <- Mutex::init(Sessions::init()),
             groups_modified <- Notification::init(),
             resumption_dirty <- Notification::init(),
-            counters <- Mutex::init(MessageCounters::new()),
+            counters: CellMutex::new(MessageCounters::new()),
         })
     }
 
@@ -368,7 +368,7 @@ impl Transport {
 
     /// The message counters of this node.
     pub fn counters(&self) -> MessageCounters {
-        self.counters.lock(|counters| counters.clone())
+        self.counters.lock(|counters| *counters)
     }
 
     /// Notify that a Matter message was received or sent over a session.
@@ -2901,7 +2901,7 @@ impl<const N: usize> Drop for ExternalPacketBuffer<'_, N> {
 }
 
 /// The number of messages sent and received by the transport layer.
-#[derive(Default, Clone, Eq, PartialEq, Debug, Hash)]
+#[derive(Default, Copy, Clone, Eq, PartialEq, Debug, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct MessageCounters {
     /// The number of IM messages sent by the transport layer.

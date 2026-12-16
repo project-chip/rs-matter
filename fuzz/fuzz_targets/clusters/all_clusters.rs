@@ -111,7 +111,7 @@ use rs_matter::persist::VENDOR_KEYS_START;
 use rs_matter::tlv::TLVArray;
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::init::InitMaybeUninit;
-use rs_matter::utils::sync::blocking::Mutex;
+use rs_matter::utils::sync::blocking::{CellMutex, Mutex};
 use rs_matter::{clusters, devices, with};
 
 use crate::harness;
@@ -257,7 +257,7 @@ pub fn run(data: &[u8], observe: impl FnMut(u16, u8, &[u8])) {
     let patterns = ModeSelectHandler::new(
         Dataver::new_rand(&mut rand),
         VENDOR_KEYS_START + 0x13,
-        Patterns(Mutex::new(0)),
+        Patterns(CellMutex::new(0)),
     );
     let on_off_1 = OnOffHandler::new(
         Dataver::new_rand(&mut rand),
@@ -527,7 +527,7 @@ pub fn run(data: &[u8], observe: impl FnMut(u16, u8, &[u8])) {
             Async(laundry_washer_mode::HandlerAdaptor(ModeHandler::new(
                 Dataver::new_rand(&mut rand),
                 VENDOR_KEYS_START + 0x14,
-                WashCycles(Mutex::new(0)),
+                WashCycles(CellMutex::new(0)),
             ))),
         )
         .chain(
@@ -629,7 +629,7 @@ const fn full_view(video_stream_id: u16) -> DptzView {
 }
 
 /// The modes of Mode Select
-struct Patterns(Mutex<mode_select::ModeId>);
+struct Patterns(CellMutex<mode_select::ModeId>);
 
 const PATTERNS: &[mode_select::Mode] = &[
     mode_select::Mode::new(
@@ -669,7 +669,7 @@ impl ModeSelectHooks for Patterns {
 }
 
 /// The modes of Laundry Washer Mode, a cluster derived from Mode Base
-struct WashCycles(Mutex<mode::ModeId>);
+struct WashCycles(CellMutex<mode::ModeId>);
 
 const WASH_CYCLES: &[mode::Mode<laundry_washer_mode::ModeTag>] = &[
     mode::Mode::new(

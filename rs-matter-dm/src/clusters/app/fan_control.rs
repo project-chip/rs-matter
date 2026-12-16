@@ -120,7 +120,7 @@ use crate::im::Percent;
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{FromTLV, Nullable, ToTLV};
 use crate::utils::futures::{select, Either};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 
 /// Messages passed to the `notify` closure of [`FanControlHooks::run`].
@@ -536,7 +536,7 @@ pub struct FanControlHandler<H> {
     hooks: H,
     /// The KV store key the settings are persisted under.
     kv_key: u16,
-    state: Mutex<State>,
+    state: CellMutex<State>,
     persist: DeferredPersist,
 }
 
@@ -557,7 +557,7 @@ where
             endpoint_id,
             hooks,
             kv_key,
-            state: Mutex::new(State {
+            state: CellMutex::new(State {
                 attrs: PersistedAttrs::new::<H>(),
                 percent_current: 0,
                 speed_current: 0,
@@ -1538,7 +1538,7 @@ pub mod test {
     //! moment it is asked for.
 
     use crate::dm::Cluster;
-    use crate::utils::sync::blocking::Mutex;
+    use crate::utils::sync::blocking::CellMutex;
     use crate::with;
 
     use super::{
@@ -1556,7 +1556,7 @@ pub mod test {
     /// natural wind, so both "unsupported" paths of the settings are
     /// exercised somewhere.
     pub struct TestFanDeviceLogic {
-        state: Mutex<TestFanState>,
+        state: CellMutex<TestFanState>,
     }
 
     /// The simulated fan's state, behind one lock.
@@ -1578,7 +1578,7 @@ pub mod test {
         /// Stopped, not rocking, blowing forward.
         pub const fn new() -> Self {
             Self {
-                state: Mutex::new(TestFanState {
+                state: CellMutex::new(TestFanState {
                     setting: FanSetting::Off,
                     speed: 0,
                     refuse: false,
@@ -1731,7 +1731,7 @@ mod tests {
     use crate::persist::MemKvBlobStore;
     use crate::persist::SharedKvBlobStore;
     use crate::tlv::Nullable;
-    use crate::utils::sync::blocking::Mutex;
+    use crate::utils::sync::blocking::{CellMutex, Mutex};
     use crate::with;
 
     use super::*;
@@ -1771,7 +1771,7 @@ mod tests {
     /// Records what the device was told, and reports what a test says the
     /// blades are doing.
     struct MockHooks<const F: u32, const LOW: bool, const MEDIUM: bool, const M: u8> {
-        state: Mutex<MockState>,
+        state: CellMutex<MockState>,
     }
 
     #[derive(Clone, Copy)]
@@ -1789,7 +1789,7 @@ mod tests {
     impl<const F: u32, const LOW: bool, const MEDIUM: bool, const M: u8> MockHooks<F, LOW, MEDIUM, M> {
         const fn new() -> Self {
             Self {
-                state: Mutex::new(MockState {
+                state: CellMutex::new(MockState {
                     setting: None,
                     set_fan_calls: 0,
                     refuse: false,

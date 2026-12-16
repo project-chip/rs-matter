@@ -54,7 +54,7 @@ use crate::utils::futures::{select3, select4, Either3, Either4};
 pub use crate::dm::clusters::decl::on_off::*;
 
 use crate::tlv::Nullable;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Signal};
 use crate::utils::timers::Timer;
 
@@ -161,16 +161,16 @@ pub struct OnOffHandler<'a, H: OnOffHooks, LH: LevelControlHooks> {
     endpoint_id: EndptId,
     kv_key: u16,
     hooks: H,
-    level_control_handler: Mutex<Option<&'a LevelControlHandler<'a, LH, H>>>,
+    level_control_handler: CellMutex<Option<&'a LevelControlHandler<'a, LH, H>>>,
     /// Set via [`OnOffHandler::with_scene_invalidator`] when this
     /// device hosts Scenes Management on the same endpoint.
-    scene_invalidator: Mutex<Option<&'a dyn SceneInvalidator>>,
+    scene_invalidator: CellMutex<Option<&'a dyn SceneInvalidator>>,
     /// Set via [`OnOffHandler::with_on_mode_applier`] when this endpoint also
     /// hosts a ModeSelect cluster with the `ON_OFF` feature.
-    on_mode_applier: Mutex<Option<&'a dyn OnModeApplier>>,
+    on_mode_applier: CellMutex<Option<&'a dyn OnModeApplier>>,
     /// The `OnOff` attribute. Kept apart from `state`, as the coupled clusters
     /// read it while `state` might be locked.
-    on_off: Mutex<bool>,
+    on_off: CellMutex<bool>,
     state: Mutex<OnOffState>,
     state_change_signal: Signal<Option<OnOffCommand>>,
     persist: DeferredPersist,
@@ -210,10 +210,10 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
             endpoint_id,
             kv_key,
             hooks,
-            level_control_handler: Mutex::new(None),
-            scene_invalidator: Mutex::new(None),
-            on_mode_applier: Mutex::new(None),
-            on_off: Mutex::new(H::ON_OFF),
+            level_control_handler: CellMutex::new(None),
+            scene_invalidator: CellMutex::new(None),
+            on_mode_applier: CellMutex::new(None),
+            on_off: CellMutex::new(H::ON_OFF),
             state: Mutex::new(OnOffState::new(H::ON_OFF, H::START_UP_ON_OFF)),
             state_change_signal: Signal::new(None),
             persist: DeferredPersist::new(),

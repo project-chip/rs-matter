@@ -34,7 +34,7 @@ use crate::sc::{GeneralCode, OpCode, StatusReport, PROTO_ID_SECURE_CHANNEL};
 use crate::utils::futures::{join, join_array, select, select3, yield_now, Either, Either3};
 use crate::utils::init::{init, init_array_from_fn, Init};
 use crate::utils::storage::WriteBuf;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{IfMultiMutexGuard, MultiNotification};
 use crate::utils::timers::{with_timeout, Duration, Instant, Timer};
 
@@ -47,7 +47,7 @@ pub struct TcpNetworkBuffers<
     const SLOTS: usize = 4,
     const TX_BUF: usize = { crate::MAX_RX_BUF_SIZE + FRAME_HDR_LEN },
 > {
-    bound: Mutex<bool>,
+    bound: CellMutex<bool>,
     state: Mutex<SharedState<SLOTS>>,
     slots: [PeerSlot<N, TX_BUF>; SLOTS],
     rx_available: MultiNotification,
@@ -87,7 +87,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
             validate_config::<N, SLOTS, TX_BUF>();
         }
         Self {
-            bound: Mutex::new(false),
+            bound: CellMutex::new(false),
             state: Mutex::new(SharedState::new()),
             slots: [const { PeerSlot::new() }; SLOTS],
             rx_available: MultiNotification::new(),
@@ -104,7 +104,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
             validate_config::<N, SLOTS, TX_BUF>();
         }
         init!(Self {
-            bound: Mutex::new(false),
+            bound: CellMutex::new(false),
             state: Mutex::new(SharedState::new()),
             slots <- init_array_from_fn(|_| PeerSlot::init()),
             rx_available <- MultiNotification::init(),

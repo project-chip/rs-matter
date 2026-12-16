@@ -129,7 +129,7 @@ use crate::dm::clusters::app::deferred_persist::DeferredPersist;
 use crate::error::{Error, ErrorCode};
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::TLVBuilderParent;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::MaybeSendSync;
 
 pub use crate::dm::clusters::decl::globals::{
@@ -540,7 +540,7 @@ pub struct ModeHandler<H> {
     /// The KV store key `CurrentMode` is persisted under.
     kv_key: u16,
     /// `CurrentMode`, owned and persisted by the handler.
-    current_mode: Mutex<ModeId>,
+    current_mode: CellMutex<ModeId>,
     persist: DeferredPersist,
 }
 
@@ -563,7 +563,7 @@ where
             dataver,
             hooks,
             kv_key,
-            current_mode: Mutex::new(H::CURRENT_MODE),
+            current_mode: CellMutex::new(H::CURRENT_MODE),
             persist: DeferredPersist::new(),
         }
     }
@@ -1222,7 +1222,7 @@ mod tests {
 
     use crate::dm::clusters::decl::rvc_run_mode;
     use crate::dm::Dataver;
-    use crate::utils::sync::blocking::Mutex;
+    use crate::utils::sync::blocking::CellMutex;
     use crate::with;
 
     use super::*;
@@ -1231,14 +1231,14 @@ mod tests {
 
     struct TestHooks<'a> {
         modes: &'a [Mode<'a, RunTag>],
-        current: Mutex<ModeId>,
+        current: CellMutex<ModeId>,
     }
 
     impl<'a> TestHooks<'a> {
         fn new(modes: &'a [Mode<'a, RunTag>], current: ModeId) -> Self {
             Self {
                 modes,
-                current: Mutex::new(current),
+                current: CellMutex::new(current),
             }
         }
     }

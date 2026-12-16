@@ -37,7 +37,7 @@ use crate::error::{Error, ErrorCode};
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{FromTLV, Nullable, TLVArray, TLVBuilderParent, ToTLV};
 use crate::utils::futures::{select3, select4, Either3, Either4};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Signal};
 use crate::utils::timers::{Duration, Instant, Timer};
 
@@ -741,8 +741,8 @@ pub struct ColorControlHandler<'a, H: ColorControlHooks, OH: OnOffHooks, LH: Lev
     endpoint_id: EndptId,
     kv_key: u16,
     hooks: H,
-    on_off_handler: Mutex<Option<&'a OnOffHandler<'a, OH, LH>>>,
-    scene_invalidator: Mutex<Option<&'a dyn SceneInvalidator>>,
+    on_off_handler: CellMutex<Option<&'a OnOffHandler<'a, OH, LH>>>,
+    scene_invalidator: CellMutex<Option<&'a dyn SceneInvalidator>>,
     state: Mutex<ColorControlState>,
     #[allow(dead_code)]
     task_signal: Signal<Option<Task>>,
@@ -768,8 +768,8 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
             endpoint_id,
             kv_key,
             hooks,
-            on_off_handler: Mutex::new(None),
-            scene_invalidator: Mutex::new(None),
+            on_off_handler: CellMutex::new(None),
+            scene_invalidator: CellMutex::new(None),
             state: Mutex::new(Self::initial_state()),
             task_signal: Signal::new(None),
             persist: DeferredPersist::new(),
@@ -3780,20 +3780,20 @@ pub mod test {
     };
     use crate::dm::clusters::decl::color_control::{AttributeId, CommandId, Feature, FULL_CLUSTER};
     use crate::dm::Cluster;
-    use crate::utils::sync::blocking::Mutex;
+    use crate::utils::sync::blocking::CellMutex;
     use crate::with;
 
     /// All-features-enabled [`ColorControlHooks`] for tests, demos
     /// and the bundled `light_tests` example. This stub drives no
     /// hardware; it only records the colour it was last set to.
     pub struct TestColorControlDeviceLogic {
-        color: Mutex<Option<SetDeviceColor>>,
+        color: CellMutex<Option<SetDeviceColor>>,
     }
 
     impl TestColorControlDeviceLogic {
         pub const fn new() -> Self {
             Self {
-                color: Mutex::new(None),
+                color: CellMutex::new(None),
             }
         }
 
@@ -3910,13 +3910,13 @@ mod tests {
     /// instantiation. Use `MockHooks::<{Feature::XY.bits()}>::new()`.
     /// It also records the last colour sent to the device.
     struct MockHooks<const F: u32> {
-        color: Mutex<Option<SetDeviceColor>>,
+        color: CellMutex<Option<SetDeviceColor>>,
     }
 
     impl<const F: u32> MockHooks<F> {
         fn new() -> Self {
             Self {
-                color: Mutex::new(None),
+                color: CellMutex::new(None),
             }
         }
     }
@@ -3968,13 +3968,13 @@ mod tests {
 
     /// [`SceneInvalidator`] mock that counts calls.
     struct CountingInvalidator {
-        count: Mutex<u32>,
+        count: CellMutex<u32>,
     }
 
     impl CountingInvalidator {
         const fn new() -> Self {
             Self {
-                count: Mutex::new(0),
+                count: CellMutex::new(0),
             }
         }
 

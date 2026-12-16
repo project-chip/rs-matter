@@ -79,7 +79,7 @@ use crate::dm::{
 use crate::error::{Error, ErrorCode};
 use crate::tlv::{TLVBuilderParent, TLVElement, TLVSequence, TLVTag, ToTLV};
 use crate::utils::storage::{Vec, WriteBuf};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Notification};
 use crate::with;
 
@@ -322,7 +322,7 @@ where
     config: PushAvStreamConfig<'a>,
     hooks: H,
     state: Mutex<State<NC>>,
-    next_id: Mutex<u16>,
+    next_id: CellMutex<u16>,
     removed_signal: Notification,
 }
 
@@ -362,7 +362,7 @@ where
             config,
             hooks,
             state: Mutex::new(State::new()),
-            next_id: Mutex::new(1),
+            next_id: CellMutex::new(1),
             removed_signal: Notification::new(),
         }
     }

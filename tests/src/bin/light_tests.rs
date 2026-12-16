@@ -81,7 +81,7 @@ use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::init::InitMaybeUninit;
-use rs_matter::utils::sync::blocking::Mutex;
+use rs_matter::utils::sync::blocking::CellMutex;
 use rs_matter::utils::sync::Notification;
 use rs_matter::{clusters, devices, root_endpoint, with, Matter};
 
@@ -785,13 +785,13 @@ const LIGHT_PATTERNS: &[Mode] = &[
 /// power-cycle step on `PICS_USER_PROMPT` and are not enabled, so persisting
 /// here would buy nothing testable.
 struct ModeSelectDeviceLogic {
-    current: Mutex<ModeId>,
+    current: CellMutex<ModeId>,
 }
 
 impl ModeSelectDeviceLogic {
     pub const fn new() -> Self {
         Self {
-            current: Mutex::new(0),
+            current: CellMutex::new(0),
         }
     }
 }

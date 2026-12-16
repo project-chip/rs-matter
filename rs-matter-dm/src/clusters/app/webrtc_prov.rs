@@ -90,7 +90,7 @@ use crate::tlv::{Nullable, TLVArray, TLVBuilderParent};
 use crate::transport::exchange::Exchange;
 use crate::utils::futures::{select, Either};
 use crate::utils::storage::{String, Vec};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Notification};
 use crate::{with, Matter};
 use rs_matter_node::Transaction as _;
@@ -539,7 +539,7 @@ pub struct WebRtcProvHandler<
     /// [`WebRtcHooks::on_end_session`] is still to be called.
     removed: Mutex<Vec<u16, N_SESSIONS>>,
     removed_signal: Notification,
-    next_id: Mutex<u16>,
+    next_id: CellMutex<u16>,
 }
 
 impl<
@@ -580,7 +580,7 @@ impl<
             sessions: Mutex::new(Vec::new()),
             removed: Mutex::new(Vec::new()),
             removed_signal: Notification::new(),
-            next_id: Mutex::new(1),
+            next_id: CellMutex::new(1),
         }
     }
 

@@ -74,7 +74,7 @@ use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::futures::{select3, Coalesce};
 use rs_matter::utils::init::InitMaybeUninit;
-use rs_matter::utils::sync::blocking::Mutex;
+use rs_matter::utils::sync::blocking::{CellMutex, Mutex};
 use rs_matter::utils::timers::{Duration, Instant, Timer};
 use rs_matter::{clusters, devices, root_endpoint, with, Matter};
 
@@ -976,14 +976,14 @@ pub struct ElecPwrDeviceLogic<'a> {
     element: &'a HeatingElement,
     /// The last `ActivePower` handed to a subscriber, so `run` only notifies
     /// when the reading actually moved.
-    reported_power_mw: Mutex<i64>,
+    reported_power_mw: CellMutex<i64>,
 }
 
 impl<'a> ElecPwrDeviceLogic<'a> {
     pub fn new(element: &'a HeatingElement) -> Self {
         Self {
             element,
-            reported_power_mw: Mutex::new(element.active_power_mw()),
+            reported_power_mw: CellMutex::new(element.active_power_mw()),
         }
     }
 }

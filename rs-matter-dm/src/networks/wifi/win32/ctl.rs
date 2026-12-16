@@ -95,9 +95,9 @@ pub struct Win32WifiCtl {
     /// Serializes the scans and the connects
     op: IfMultiMutex<()>,
     /// What `connected` returned last, for `wait_changed` to compare with
-    connected: blocking::Mutex<bool>,
+    connected: blocking::CellMutex<bool>,
     /// The packet counts at the last `reset_counts`
-    counts_base: blocking::Mutex<Counts>,
+    counts_base: blocking::CellMutex<Counts>,
 }
 
 impl Win32WifiCtl {
@@ -124,8 +124,8 @@ impl Win32WifiCtl {
             client: blocking::Mutex::new(client),
             interface,
             op: IfMultiMutex::new(()),
-            connected: blocking::Mutex::new(false),
-            counts_base: blocking::Mutex::new(Counts::default()),
+            connected: blocking::CellMutex::new(false),
+            counts_base: blocking::CellMutex::new(Counts::default()),
         })
     }
 

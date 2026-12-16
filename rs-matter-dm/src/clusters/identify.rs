@@ -42,7 +42,7 @@ use crate::dm::EndptId;
 use crate::dm::{Cluster, Dataver, HandlerContext, InvokeContext, ReadContext, WriteContext};
 use crate::error::Error;
 use crate::utils::futures::{select, Either};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::{MaybeSendSync, Notification};
 use crate::utils::timers::{Duration, Instant, Timer};
 use crate::with;
@@ -187,7 +187,7 @@ struct Session {
 /// difference between a measurable wake-and-radio-on hit per second and a
 /// non-event.
 ///
-/// Concurrency: the session is kept in a blocking [`Mutex`] so the
+/// Concurrency: the session is kept in a [`CellMutex`] so the
 /// handler is sound under a future work-stealing executor configuration of
 /// rs-matter. Each lock hold only reads or writes the session — the lock is
 /// *never* held across `.await` points.
@@ -209,7 +209,7 @@ pub struct IdentifyHandler<H = ()> {
     /// `Some(session)` while identifying, `None` when idle. Reads of
     /// `IdentifyTime` compute `duration.saturating_sub(elapsed)` from the
     /// captured `(endpoint_id, duration, start_instant)` on-demand.
-    session: Mutex<Option<Session>>,
+    session: CellMutex<Option<Session>>,
     /// Wakes the run loop on writes/commands so it can re-arm its
     /// `Timer::at(deadline)` against the new session, instead of letting
     /// the previous deadline complete with stale parameters.
@@ -236,7 +236,7 @@ where
     pub const fn new_with(dataver: Dataver, hooks: H) -> Self {
         Self {
             dataver,
-            session: Mutex::new(None),
+            session: CellMutex::new(None),
             state_change: Notification::new(),
             hooks,
         }

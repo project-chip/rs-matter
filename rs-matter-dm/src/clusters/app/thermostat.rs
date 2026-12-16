@@ -54,7 +54,7 @@ use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{FromTLV, Nullable, TLVBuilderParent, ToTLV};
 use crate::utils::futures::{select4, Either4};
 use crate::utils::storage::Vec;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Signal};
 use crate::utils::timers::{Duration, Instant, Timer};
 
@@ -213,7 +213,7 @@ pub struct ThermostatHandler<H: ThermostatHooks> {
     /// The KV store key the non-volatile attributes are persisted under.
     kv_key: u16,
     /// The attributes the handler owns and persists.
-    attrs: Mutex<PersistedAttrs>,
+    attrs: CellMutex<PersistedAttrs>,
     persist: DeferredPersist,
     /// Bitmask of attributes awaiting a re-report, fed by
     /// [`Self::out_of_band_message`] and drained by [`Self::run`].
@@ -355,10 +355,9 @@ struct EventState {
 
 /// The three `SetpointChange*` attributes as a unit: they move together.
 ///
-/// One [`Mutex`], the way `on_off` keeps its cluster state: with
-/// `send-sync` the handler is `Sync`, and without it the mutex is a
-/// `NoopRawMutex`, which takes no critical section.
-struct SetpointChangeRecord(Mutex<SetpointChangeState>);
+/// One [`CellMutex`], as the state is `Copy`: with `send-sync` the handler
+/// is `Sync`, and without it each lock is a plain load or store.
+struct SetpointChangeRecord(CellMutex<SetpointChangeState>);
 
 /// The state behind a [`SetpointChangeRecord`].
 ///
@@ -392,7 +391,7 @@ struct SetpointChangeState {
 
 impl SetpointChangeRecord {
     const fn new() -> Self {
-        Self(Mutex::new(SetpointChangeState {
+        Self(CellMutex::new(SetpointChangeState {
             source: SetpointChangeSourceEnum::Manual,
             amount: None,
             timestamp: 0,
@@ -448,7 +447,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
             endpoint_id,
             hooks,
             kv_key,
-            attrs: Mutex::new(PersistedAttrs::new::<H>()),
+            attrs: CellMutex::new(PersistedAttrs::new::<H>()),
             persist: DeferredPersist::new(),
             pending: Signal::new(0),
             event_state: Mutex::new(EventState {

@@ -20,9 +20,9 @@ use core::num::Wrapping;
 
 use rand_core::Rng;
 
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 
-pub struct Dataver(Mutex<Wrapping<u32>>);
+pub struct Dataver(CellMutex<Wrapping<u32>>);
 
 impl Dataver {
     pub fn new_rand<R: Rng>(rand: &mut R) -> Self {
@@ -30,7 +30,7 @@ impl Dataver {
     }
 
     pub const fn new(initial: u32) -> Self {
-        Self(Mutex::new(Wrapping(initial)))
+        Self(CellMutex::new(Wrapping(initial)))
     }
 
     pub fn get(&self) -> u32 {
@@ -48,7 +48,7 @@ impl Dataver {
 
 impl Clone for Dataver {
     fn clone(&self) -> Self {
-        Self(Mutex::new(Wrapping(self.get())))
+        Self(self.0.clone())
     }
 }
 

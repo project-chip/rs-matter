@@ -67,7 +67,7 @@ use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::futures::{select3, Coalesce};
 use rs_matter::utils::init::InitMaybeUninit;
-use rs_matter::utils::sync::blocking::Mutex;
+use rs_matter::utils::sync::blocking::CellMutex;
 use rs_matter::utils::sync::Notification;
 use rs_matter::{clusters, devices, root_endpoint, with, Matter};
 
@@ -290,7 +290,7 @@ fn data_model<'a, OH: OnOffHooks, FH: FanControlHooks>(
 /// The blades follow the setting the moment they are given it, gated by the
 /// On/Off switch: while that is off they stand still, whatever the setting.
 pub struct FanDevice {
-    state: Mutex<FanDeviceState>,
+    state: CellMutex<FanDeviceState>,
     /// Raised whenever the speed the blades turn at may have changed, so the
     /// Fan Control handler re-reads and re-reports it.
     changed: Notification,
@@ -312,7 +312,7 @@ impl FanDevice {
     /// Switched on, and stopped: what the runner's factory reset leaves.
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(FanDeviceState {
+            state: CellMutex::new(FanDeviceState {
                 on: true,
                 setting: FanSetting::Off,
                 rock: RockBitmap::empty(),

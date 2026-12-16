@@ -15,7 +15,79 @@
  *    limitations under the License.
  */
 
+pub use cell_mutex::*;
 pub use mutex::*;
+
+mod cell_mutex {
+    /// A blocking mutex for `Copy` data, with the API of [`Mutex`](super::Mutex).
+    ///
+    /// Without the `send-sync` feature this is a plain `Cell`, with no lock and no reentrancy
+    /// check: [`CellMutex::lock`] copies the data out, runs the closure on the copy and copies
+    /// it back, so a lock that only reads or writes the data is a plain load or store. With
+    /// `send-sync` it is a [`Mutex`](super::Mutex).
+    pub struct CellMutex<T>(Inner<T>);
+
+    #[cfg(not(feature = "send-sync"))]
+    type Inner<T> = core::cell::Cell<T>;
+
+    #[cfg(feature = "send-sync")]
+    type Inner<T> = super::Mutex<T>;
+
+    impl<T> CellMutex<T> {
+        /// Creates a new mutex in an unlocked state ready for use.
+        #[inline]
+        pub const fn new(val: T) -> Self {
+            Self(Inner::new(val))
+        }
+    }
+
+    impl<T: Copy> CellMutex<T> {
+        /// Grants temporary, exclusive access to the protected data.
+        ///
+        /// Without `send-sync`, `f` works on a copy of the data, so a change made by locking the
+        /// mutex again from within `f` is lost when `f` returns. With `send-sync`, locking it again
+        /// panics or deadlocks, depending on the raw mutex.
+        #[cfg(not(feature = "send-sync"))]
+        #[inline(always)]
+        pub fn lock<U>(&self, f: impl FnOnce(&mut T) -> U) -> U {
+            let mut data = self.0.get();
+            let result = f(&mut data);
+            self.0.set(data);
+
+            result
+        }
+
+        /// Grants temporary, exclusive access to the protected data.
+        ///
+        /// Without `send-sync`, `f` works on a copy of the data, so a change made by locking the
+        /// mutex again from within `f` is lost when `f` returns. With `send-sync`, locking it again
+        /// panics or deadlocks, depending on the raw mutex.
+        #[cfg(feature = "send-sync")]
+        #[inline(always)]
+        pub fn lock<U>(&self, f: impl FnOnce(&mut T) -> U) -> U {
+            self.0.lock(f)
+        }
+    }
+
+    impl<T: Copy> Clone for CellMutex<T> {
+        fn clone(&self) -> Self {
+            Self::new(self.lock(|data| *data))
+        }
+    }
+
+    impl<T: Copy + core::fmt::Debug> core::fmt::Debug for CellMutex<T> {
+        fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+            core::fmt::Debug::fmt(&self.lock(|data| *data), f)
+        }
+    }
+
+    #[cfg(feature = "defmt")]
+    impl<T: Copy + defmt::Format> defmt::Format for CellMutex<T> {
+        fn format(&self, f: defmt::Formatter<'_>) {
+            self.lock(|data| *data).format(f)
+        }
+    }
+}
 
 mod mutex {
     //! A variation of the `embassy-sync` blocking mutex that allows in-place initialization
@@ -293,7 +365,7 @@ mod tests {
     use crate::storage::Vec;
     use crate::sync::blocking::raw::NoopRawMutex;
 
-    use super::Mutex;
+    use super::{CellMutex, Mutex};
 
     #[test]
     fn lock_get_mut_into_inner() {
@@ -353,5 +425,25 @@ mod tests {
     fn noop_raw_mutex_reentrant() {
         let raw = NoopRawMutex::new();
         raw.with_lock(|| raw.with_lock(|| ()));
+    }
+
+    #[test]
+    fn cell_mutex() {
+        let m = CellMutex::new(1u32);
+
+        assert_eq!(m.lock(|v| *v), 1);
+        assert_eq!(
+            m.lock(|v| {
+                *v += 1;
+                *v * 10
+            }),
+            20
+        );
+        assert_eq!(m.lock(|v| *v), 2);
+
+        let c = m.clone();
+        m.lock(|v| *v = 5);
+        assert_eq!(c.lock(|v| *v), 2);
+        assert_eq!(std::format!("{m:?}"), "5");
     }
 }
