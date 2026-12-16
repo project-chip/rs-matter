@@ -45,6 +45,9 @@ const KEY_0: &[u8] = &[
 const KEY_1: &[u8] = &[
     0xd1, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf,
 ];
+const KEY_2: &[u8] = &[
+    0xd2, 0xd1, 0xd2, 0xd3, 0xd4, 0xd5, 0xd6, 0xd7, 0xd8, 0xd9, 0xda, 0xdb, 0xdc, 0xdd, 0xde, 0xdf,
+];
 
 /// TLV mirror of the `GroupKeyMapStruct`, as written: context tags 1..=2 (the
 /// fabric-index tag 254 is filled in server-side).
@@ -341,9 +344,70 @@ fn test_key_sets() {
         },
         ImStatusErrorCode::ConstraintError.into(),
     );
-    write(TestKeySet::new(0), ImStatusErrorCode::InvalidCommand.into());
-
     // None of them changed the key set
+    read(0x01a, Some(key_set.redacted()));
+
+    // Key set 0 is the IPK. The one set by `AddNOC` has no start time, reported as 0
+    let ipk = |start_times: [Option<u64>; 3]| TestKeySet {
+        epoch_start_time_0: Nullable::new(start_times[0]),
+        epoch_start_time_1: Nullable::new(start_times[1]),
+        epoch_start_time_2: Nullable::new(start_times[2]),
+        ..TestKeySet::new(0).redacted()
+    };
+    read(0, Some(ipk([Some(0), None, None])));
+
+    // Writing it replaces the fabric's IPK epoch keys
+    write(TestKeySet::new(0), ImStatusCode::Success);
+    read(0, Some(ipk([Some(1), Some(2), None])));
+
+    let three_keys = TestKeySet {
+        epoch_key_2: Nullable::some(Octets(KEY_2)),
+        epoch_start_time_2: Nullable::some(3),
+        ..TestKeySet::new(0)
+    };
+    write(three_keys, ImStatusCode::Success);
+    read(0, Some(ipk([Some(1), Some(2), Some(3)])));
+
+    // Malformed IPK writes fail like any other key set, and leave the IPK as it was
+    write(
+        TestKeySet {
+            epoch_start_time_0: Nullable::some(0),
+            ..TestKeySet::new(0)
+        },
+        ImStatusErrorCode::InvalidCommand.into(),
+    );
+    write(
+        TestKeySet {
+            epoch_start_time_1: Nullable::some(1),
+            ..TestKeySet::new(0)
+        },
+        ImStatusErrorCode::InvalidCommand.into(),
+    );
+    write(
+        TestKeySet {
+            epoch_start_time_1: Nullable::none(),
+            ..TestKeySet::new(0)
+        },
+        ImStatusErrorCode::InvalidCommand.into(),
+    );
+    write(
+        TestKeySet {
+            epoch_key_0: Nullable::some(Octets(&KEY_0[..1])),
+            ..TestKeySet::new(0)
+        },
+        ImStatusErrorCode::ConstraintError.into(),
+    );
+    // The IPK has no stored security policy; only `TrustFirst` is accepted
+    write(
+        TestKeySet {
+            group_key_security_policy: 1,
+            ..TestKeySet::new(0)
+        },
+        ImStatusErrorCode::InvalidCommand.into(),
+    );
+    read(0, Some(ipk([Some(1), Some(2), Some(3)])));
+
+    // ... and the other key set is untouched
     read(0x01a, Some(key_set.redacted()));
 
     read(0x01b, None);
