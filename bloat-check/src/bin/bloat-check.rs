@@ -85,13 +85,12 @@ use rs_matter::persist::{DummyKvBlobStore, SharedKvBlobStore};
 use rs_matter::respond::DefaultResponder;
 use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use rs_matter::tlv::Nullable;
-use rs_matter::transport::MatterBuffers;
 use rs_matter::transport::network::btp::Btp;
 use rs_matter::transport::network::mdns::builtin::{BuiltinMdns, Host};
 use rs_matter::transport::network::{
     Address, ChainedNetwork, Ipv4Addr, Ipv6Addr, NetworkReceive, NetworkSend, NoNetwork,
 };
-use rs_matter::utils::cell::RefCell;
+use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::init::{init, Init, InitMaybeUninit};
 use rs_matter::utils::sync::blocking::Mutex;
 use rs_matter::utils::sync::MaybeSend;
@@ -201,7 +200,7 @@ type AppCrypto = RustCrypto<'static, WeakTestOnlyRand>;
 // `SharedKvBlobStore` over a `DummyKvBlobStore` with an empty (`KB = 0`) scratch buffer.
 // The real per-app buffer lives inside `Matter` (counted in the "Matter" line above), so
 // `KB = 0` here keeps this probe from double-counting it.
-type AppKvBuf = Mutex<RefCell<[u8; 0]>>;
+type AppKvBuf = Mutex<[u8; 0]>;
 type AppKv = SharedKvBlobStore<'static, DummyKvBlobStore, 0>;
 type AppInteractionModel<'a> = InteractionModel<
     'a,
@@ -318,7 +317,7 @@ fn main() -> ! {
     // unnameable `impl KvBlobStoreAccess`, which the static `#[task]` aliases above can't
     // name. This bloat probe fakes persistence anyway, so build a nameable `SharedKvBlobStore`
     // over a `DummyKvBlobStore` with an empty buffer; the data model holds it as `&'a K`.
-    let kv_buf = mk_static!(AppKvBuf, Mutex::new(RefCell::new([0u8; 0])));
+    let kv_buf = mk_static!(AppKvBuf, Mutex::new([0u8; 0]));
     let kv = &*mk_static!(AppKv, SharedKvBlobStore::new(DummyKvBlobStore, kv_buf));
 
     // A Wireless handler with a sample app cluster (on-off)

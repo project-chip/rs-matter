@@ -19,7 +19,6 @@
 //! target moves it. A run then does the same each time, and its input decides when the
 //! timers fire.
 
-use core::cell::Cell;
 use core::task::Waker;
 
 use embassy_time_driver::{Driver, TICK_HZ};
@@ -53,7 +52,7 @@ impl State {
     }
 }
 
-static STATE: Mutex<Cell<State>, StdRawMutex> = Mutex::new(Cell::new(State::new()));
+static STATE: Mutex<State, StdRawMutex> = Mutex::new(State::new());
 
 struct Clock;
 
@@ -61,7 +60,7 @@ embassy_time_driver::time_driver_impl!(static CLOCK: Clock = Clock);
 
 impl Driver for Clock {
     fn now(&self) -> u64 {
-        STATE.lock(|state| state.get().now)
+        STATE.lock(|state| state.now)
     }
 
     // Nothing to wake, as the targets poll until there is nothing left to do, and a timer
@@ -69,10 +68,8 @@ impl Driver for Clock {
     // is still to come.
     fn schedule_wake(&self, at: u64, _waker: &Waker) {
         STATE.lock(|state| {
-            let mut s = state.get();
-            if at > s.now {
-                s.wake_at = Some(s.wake_at.map_or(at, |wake_at| wake_at.min(at)));
-                state.set(s);
+            if at > state.now {
+                state.wake_at = Some(state.wake_at.map_or(at, |wake_at| wake_at.min(at)));
             }
         });
     }
@@ -80,25 +77,24 @@ impl Driver for Clock {
 
 /// Sets the clock back to 0, as for a device that has just started.
 pub fn reset() {
-    STATE.lock(|state| state.set(State::new()));
+    STATE.lock(|state| *state = State::new());
 }
 
 /// Moves the clock on by `ms` milliseconds. On the way, it stops at each time that a
 /// timer waits for, up to `MAX_STOPS` times, so that `run` runs what is due then, as
 /// time would pass for a device. Returns `false` as soon as `run` does.
 pub fn advance(ms: u64, mut run: impl FnMut() -> bool) -> bool {
-    let until = STATE.lock(|state| state.get().now) + ms * TICK_HZ / 1000;
+    let until = STATE.lock(|state| state.now) + ms * TICK_HZ / 1000;
 
     for _ in 0..MAX_STOPS {
         // The timers that `run` polls and that are still waiting ask again
         let stop = STATE.lock(|state| {
-            let mut s = state.get();
-            let stop = s.wake_at.take().filter(|at| *at <= until && s.stops > 0);
+            let stops = state.stops;
+            let stop = state.wake_at.take().filter(|at| *at <= until && stops > 0);
             if let Some(at) = stop {
-                s.now = s.now.max(at);
-                s.stops -= 1;
+                state.now = state.now.max(at);
+                state.stops -= 1;
             }
-            state.set(s);
             stop
         });
 
@@ -112,10 +108,8 @@ pub fn advance(ms: u64, mut run: impl FnMut() -> bool) -> bool {
     }
 
     STATE.lock(|state| {
-        let mut s = state.get();
-        s.now = until;
-        s.wake_at = None;
-        state.set(s);
+        state.now = until;
+        state.wake_at = None;
     });
 
     true

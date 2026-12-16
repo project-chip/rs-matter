@@ -21,7 +21,6 @@ use core::net::SocketAddr;
 
 use super::frame::{encode_frame_header, Frame, FRAME_HDR_LEN};
 use crate::error::{Error, ErrorCode};
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, zeroed, Init};
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{IfMultiMutex, MultiNotification, Notification};
@@ -59,7 +58,7 @@ pub(super) struct PeerSlot<const N: usize, const TX_BUF: usize> {
     pub(super) tx_changed: Notification,
     pub(super) tx_space_available: MultiNotification,
     pub(super) wakeup: Notification,
-    tx: Mutex<RefCell<TxQueue<TX_BUF>>>,
+    tx: Mutex<TxQueue<TX_BUF>>,
 }
 
 impl<const N: usize, const TX_BUF: usize> PeerSlot<N, TX_BUF> {
@@ -70,14 +69,14 @@ impl<const N: usize, const TX_BUF: usize> PeerSlot<N, TX_BUF> {
             tx_changed: Notification::new(),
             tx_space_available: MultiNotification::new(),
             wakeup: Notification::new(),
-            tx: Mutex::new(RefCell::new(TxQueue::new())),
+            tx: Mutex::new(TxQueue::new()),
         }
     }
 
     pub(super) fn init() -> impl Init<Self> {
         init!(Self {
             rx <- IfMultiMutex::init(Frame::init()),
-            tx <- Mutex::init(RefCell::init(TxQueue::init())),
+            tx <- Mutex::init(TxQueue::init()),
             rx_consumed <- Notification::init(),
             tx_changed <- Notification::init(),
             tx_space_available <- MultiNotification::init(),
@@ -87,12 +86,12 @@ impl<const N: usize, const TX_BUF: usize> PeerSlot<N, TX_BUF> {
 
     #[inline]
     pub(super) fn with_tx<R>(&self, f: impl FnOnce(&TxQueue<TX_BUF>) -> R) -> R {
-        self.tx.lock(|cell| f(&cell.borrow()))
+        self.tx.lock(|tx| f(&*tx))
     }
 
     #[inline]
     pub(super) fn with_tx_mut<R>(&self, f: impl FnOnce(&mut TxQueue<TX_BUF>) -> R) -> R {
-        self.tx.lock(|cell| f(&mut cell.borrow_mut()))
+        self.tx.lock(f)
     }
 }
 

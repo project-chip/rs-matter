@@ -179,7 +179,6 @@ use rs_matter::dm::{Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, 
 use rs_matter::error::Error;
 use rs_matter::persist::DirKvBlobStore;
 use rs_matter::tlv::Nullable;
-use rs_matter::utils::cell::RefCell;
 use rs_matter::utils::sync::blocking::Mutex;
 use rs_matter::{clusters, devices, root_endpoint, with, Matter};
 
@@ -224,7 +223,7 @@ const LIGHT_PATTERNS: &[Mode] = &[
 /// The handler owns and persists `CurrentMode`, `StartUpMode` and `OnMode`;
 /// this logic would drive the LED from `change_to_mode`, and just logs.
 struct LightPatternLogic {
-    state: Mutex<RefCell<LightPatternState>>,
+    state: Mutex<LightPatternState>,
 }
 
 struct LightPatternState {
@@ -234,7 +233,7 @@ struct LightPatternState {
 impl LightPatternLogic {
     const fn new() -> Self {
         Self {
-            state: Mutex::new(RefCell::new(LightPatternState { current: 0 })),
+            state: Mutex::new(LightPatternState { current: 0 }),
         }
     }
 }
@@ -274,7 +273,7 @@ impl ModeSelectHooks for LightPatternLogic {
 
         // A real device drives its LED here; the handler owns and persists
         // `CurrentMode`.
-        self.state.lock(|s| s.borrow_mut().current = mode);
+        self.state.lock(|s| s.current = mode);
 
         Ok(())
     }

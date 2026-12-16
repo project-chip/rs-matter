@@ -32,7 +32,6 @@
 //! exactly that.
 #![allow(clippy::uninlined_format_args)]
 
-use core::cell::Cell;
 use core::pin::pin;
 
 use std::net::UdpSocket;
@@ -68,7 +67,7 @@ use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::futures::{select3, Coalesce};
 use rs_matter::utils::init::InitMaybeUninit;
-use rs_matter::utils::sync::blocking::Mutex;
+use rs_matter::utils::sync::blocking::CellMutex;
 use rs_matter::utils::sync::Notification;
 use rs_matter::{clusters, devices, root_endpoint, with, Matter};
 
@@ -291,7 +290,7 @@ fn data_model<'a, OH: OnOffHooks, FH: FanControlHooks>(
 /// The blades follow the setting the moment they are given it, gated by the
 /// On/Off switch: while that is off they stand still, whatever the setting.
 pub struct FanDevice {
-    state: Mutex<Cell<FanDeviceState>>,
+    state: CellMutex<FanDeviceState>,
     /// Raised whenever the speed the blades turn at may have changed, so the
     /// Fan Control handler re-reads and re-reports it.
     changed: Notification,
@@ -313,23 +312,19 @@ impl FanDevice {
     /// Switched on, and stopped: what the runner's factory reset leaves.
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(Cell::new(FanDeviceState {
+            state: CellMutex::new(FanDeviceState {
                 on: true,
                 setting: FanSetting::Off,
                 rock: RockBitmap::empty(),
                 wind: WindBitmap::empty(),
                 direction: AirflowDirectionEnum::Forward,
-            })),
+            }),
             changed: Notification::new(),
         }
     }
 
     fn update(&self, f: impl FnOnce(&mut FanDeviceState)) {
-        self.state.lock(|cell| {
-            let mut state = cell.get();
-            f(&mut state);
-            cell.set(state);
-        });
+        self.state.lock(f);
 
         self.changed.notify();
     }
@@ -337,7 +332,7 @@ impl FanDevice {
     /// The speed the blades turn at: the setting's speed, or 0 while the
     /// switch is off.
     fn speed(&self) -> u8 {
-        let state = self.state.lock(|cell| cell.get());
+        let state = self.state.lock(|state| *state);
 
         if !state.on {
             return 0;

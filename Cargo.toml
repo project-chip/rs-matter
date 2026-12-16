@@ -108,7 +108,7 @@ ecdsa = { version = "0.17", default-features = false, features = ["der"] }
 either = { version = "1", default-features = false }
 elliptic-curve = { version = "0.14", default-features = false }
 embassy-futures = "0.1.2"
-embassy-sync = "0.8"
+embassy-sync = "0.9"
 embassy-time = "0.5"
 embedded-io-async = "0.7"
 foreign-types = "0.3"
@@ -120,6 +120,7 @@ if-addrs = "0.15"
 libc = "0.2"
 log = "0.4"
 mbedtls-rs-sys = { version = "0.4", default-features = false, features = ["matter"] }
+mutex-traits = "1.0.1"
 nix = { version = "0.31", features = ["net"] }
 num = { version = "0.4", default-features = false }
 num-derive = "0.5"

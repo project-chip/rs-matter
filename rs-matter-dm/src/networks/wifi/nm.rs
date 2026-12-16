@@ -21,8 +21,6 @@
 // the `NetifDiag` trait (with some caching, as it is non-async), thus getting rid of the `UnixNetifs` type
 // when NM is used.
 
-use core::cell::RefCell;
-
 use std::collections::HashMap;
 
 use futures_lite::StreamExt;
@@ -58,7 +56,7 @@ pub struct NetMgrCtl<'a> {
     connection: &'a Connection,
     ifname: &'a str,
     net_conn: IfMultiMutex<Option<OwnedObjectPath>>,
-    wifi_conn_info: blocking::Mutex<RefCell<Option<WifiConnInfo>>>,
+    wifi_conn_info: blocking::Mutex<Option<WifiConnInfo>>,
 }
 
 impl<'a> NetMgrCtl<'a> {
@@ -75,7 +73,7 @@ impl<'a> NetMgrCtl<'a> {
             connection,
             ifname,
             net_conn: IfMultiMutex::new(None),
-            wifi_conn_info: blocking::Mutex::new(RefCell::new(None)),
+            wifi_conn_info: blocking::Mutex::new(None),
         }
     }
 
@@ -131,8 +129,6 @@ impl<'a> NetMgrCtl<'a> {
     /// Update the cached WiFi connection information and return whether it has changed and whether it has connected.
     fn update_wifi_conn_info(&self, new_wifi_conn_info: Option<WifiConnInfo>) -> (bool, bool) {
         self.wifi_conn_info.lock(|wifi_conn_info| {
-            let mut wifi_conn_info = wifi_conn_info.borrow_mut();
-
             let changed = if *wifi_conn_info != new_wifi_conn_info {
                 *wifi_conn_info = new_wifi_conn_info;
                 true
@@ -419,14 +415,13 @@ impl WirelessDiag for NetMgrCtl<'_> {
     fn connected(&self) -> Result<bool, Error> {
         Ok(self
             .wifi_conn_info
-            .lock(|ssid_info| Self::connected(ssid_info.borrow().as_ref())))
+            .lock(|ssid_info| Self::connected(ssid_info.as_ref())))
     }
 }
 
 impl WifiDiag for NetMgrCtl<'_> {
     fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
         self.wifi_conn_info.lock(|wifi_conn_info| {
-            let wifi_conn_info = wifi_conn_info.borrow();
             if let Some(wifi_conn_info) = wifi_conn_info.as_ref() {
                 f(Some(&wifi_conn_info.bssid))
             } else {
@@ -447,7 +442,6 @@ impl WifiDiag for NetMgrCtl<'_> {
 
     fn channel_number(&self) -> Result<Nullable<u16>, Error> {
         Ok(self.wifi_conn_info.lock(|wifi_conn_info| {
-            let wifi_conn_info = wifi_conn_info.borrow();
             if let Some(wifi_conn_info) = wifi_conn_info.as_ref() {
                 Nullable::some(wifi_conn_info.channel)
             } else {
@@ -458,7 +452,6 @@ impl WifiDiag for NetMgrCtl<'_> {
 
     fn rssi(&self) -> Result<Nullable<i8>, Error> {
         Ok(self.wifi_conn_info.lock(|wifi_conn_info| {
-            let wifi_conn_info = wifi_conn_info.borrow();
             if let Some(wifi_conn_info) = wifi_conn_info.as_ref() {
                 Nullable::some(wifi_conn_info.rssi)
             } else {

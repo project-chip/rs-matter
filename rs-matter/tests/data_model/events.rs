@@ -26,7 +26,6 @@ use rs_matter::im::StatusResp;
 use rs_matter::im::SubscribeResp;
 use rs_matter::persist::{DummyKvBlobStore, SharedKvBlobStore};
 use rs_matter::tlv::{TLVTag, TLVWrite};
-use rs_matter::utils::cell::RefCell;
 use rs_matter::utils::storage::WriteBuf;
 use rs_matter::utils::sync::blocking::Mutex;
 
@@ -368,7 +367,7 @@ where
     C: rs_matter::crypto::Crypto,
 {
     // A no-op KV access (empty buffer + dummy store) — these tests don't persist.
-    let kv_buf = Mutex::new(RefCell::new([0u8; 0]));
+    let kv_buf = Mutex::new([0u8; 0]);
     let kv = SharedKvBlobStore::new(DummyKvBlobStore, &kv_buf);
 
     for ev in events {

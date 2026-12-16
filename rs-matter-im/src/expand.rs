@@ -22,8 +22,6 @@
 //! accessor (ACL) and fabric/dataver filtering. Consumed by the IM engine in
 //! [`crate::im`].
 
-use core::cell::Cell;
-
 use crate::access::ClusterAccess as _;
 use crate::acl::Accessor;
 use crate::dm::{AttrDetails, ClusterId, CmdDetails, EndptId, Metadata, Node, Quality};
@@ -33,7 +31,7 @@ use crate::encoding::{
 };
 use crate::error::Error;
 use crate::tlv::{TLVArray, TLVElement, TlvError};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 
 /// Expand (potentially wildcard) read requests into concrete attribute details
 /// using the node metadata.
@@ -217,7 +215,7 @@ impl<'a> PathExpansionItem<'a> for AttrReadPath<'a> {
             fab_filter: self.fabric_filtered,
             dataver: dataver(self.dataver_filters.as_ref(), endpoint_id, cluster_id)?,
             array,
-            cluster_status: Mutex::new(Cell::new(None)),
+            cluster_status: CellMutex::new(None),
         })
     }
 
@@ -259,7 +257,7 @@ impl<'a> PathExpansionItem<'a> for AttrData<'a> {
                 fab_filter: true,
                 dataver: self.data_ver,
                 array,
-                cluster_status: Mutex::new(Cell::new(None)),
+                cluster_status: CellMutex::new(None),
             },
             self.data.clone(),
         );

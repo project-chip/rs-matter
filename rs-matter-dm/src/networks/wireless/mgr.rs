@@ -528,7 +528,7 @@ mod tests {
     use crate::error::{Error, ErrorCode};
     use crate::utils::futures::{block_on, yield_now};
     use crate::utils::storage::Vec;
-    use crate::utils::sync::blocking::Mutex;
+    use crate::utils::sync::blocking::{CellMutex, Mutex};
     use crate::utils::sync::MaybeSend;
 
     // ── Helper: create NetworksCell<WifiNetworks> with entries ──
@@ -556,36 +556,36 @@ mod tests {
     // ── Fake NetCtl (no production equivalent with controllable state) ──
 
     struct FakeNetCtl {
-        connected: Mutex<Cell<bool>>,
+        connected: CellMutex<bool>,
         /// How many `connect` calls fail (with `AuthFailure`) before the next one
         /// succeeds, or hangs if `connect_hangs`.
-        connect_fails_remaining: Mutex<Cell<u32>>,
+        connect_fails_remaining: CellMutex<u32>,
         connect_hangs: bool,
-        connect_calls: Mutex<Cell<u32>>,
+        connect_calls: CellMutex<u32>,
         /// The SSID of the last `connect` call (successful or not) - what a
         /// `NetCtlWithStatusImpl` would report as `LastNetworkID`. Seedable
         /// by tests to model a device attached to a network the manager did
         /// not connect itself (e.g. via the cluster's `ConnectNetwork`).
-        last_network_id: Mutex<core::cell::RefCell<Vec<u8, 32>>>,
+        last_network_id: Mutex<Vec<u8, 32>>,
     }
 
     impl FakeNetCtl {
         fn new() -> Self {
             Self {
-                connected: Mutex::new(Cell::new(false)),
-                connect_fails_remaining: Mutex::new(Cell::new(0)),
+                connected: CellMutex::new(false),
+                connect_fails_remaining: CellMutex::new(0),
                 connect_hangs: false,
-                connect_calls: Mutex::new(Cell::new(0)),
-                last_network_id: Mutex::new(core::cell::RefCell::new(Vec::new())),
+                connect_calls: CellMutex::new(0),
+                last_network_id: Mutex::new(Vec::new()),
             }
         }
 
         fn with_connected_to(network_id: &[u8]) -> Self {
             let this = Self::new();
 
-            this.connected.lock(|connected| connected.set(true));
+            this.connected.lock(|connected| *connected = true);
             this.last_network_id.lock(|last| {
-                last.borrow_mut().extend_from_slice(network_id).unwrap();
+                last.extend_from_slice(network_id).unwrap();
             });
 
             this
@@ -605,20 +605,19 @@ mod tests {
         }
 
         async fn connect(&self, creds: &WirelessCreds<'_>) -> Result<(), NetCtlError> {
-            self.connect_calls.lock(|calls| calls.set(calls.get() + 1));
+            self.connect_calls.lock(|calls| *calls += 1);
 
             if let WirelessCreds::Wifi { ssid, .. } = creds {
                 self.last_network_id.lock(|last| {
-                    let mut last = last.borrow_mut();
                     last.clear();
                     last.extend_from_slice(ssid).unwrap();
                 });
             }
 
             let failed = self.connect_fails_remaining.lock(|remaining| {
-                let failed = remaining.get() > 0;
+                let failed = *remaining > 0;
                 if failed {
-                    remaining.set(remaining.get() - 1);
+                    *remaining -= 1;
                 }
                 failed
             });
@@ -628,7 +627,7 @@ mod tests {
             } else if self.connect_hangs {
                 core::future::pending().await
             } else {
-                self.connected.lock(|connected| connected.set(true));
+                self.connected.lock(|connected| *connected = true);
                 Ok(())
             }
         }
@@ -645,11 +644,8 @@ mod tests {
         where
             F: FnOnce(Option<&[u8]>) -> Result<R, Error>,
         {
-            self.last_network_id.lock(|last| {
-                let last = last.borrow();
-
-                f((!last.is_empty()).then_some(last.as_slice()))
-            })
+            self.last_network_id
+                .lock(|last| f((!last.is_empty()).then_some(last.as_slice())))
         }
 
         fn last_connect_error_value(&self) -> Result<Option<i32>, Error> {
@@ -659,7 +655,7 @@ mod tests {
 
     impl wifi_diag::WirelessDiag for FakeNetCtl {
         fn connected(&self) -> Result<bool, Error> {
-            Ok(self.connected.lock(Cell::get))
+            Ok(self.connected.lock(|v| *v))
         }
     }
 
@@ -794,10 +790,10 @@ mod tests {
         block_on(async {
             let result = connect_with_retries(&net_ctl, &creds, &[10], None).await;
             assert!(result.is_ok());
-            assert!(net_ctl.connected.lock(Cell::get));
+            assert!(net_ctl.connected.lock(|v| *v));
         });
 
-        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 1);
+        assert_eq!(net_ctl.connect_calls.lock(|v| *v), 1);
     }
 
     #[test]
@@ -805,7 +801,7 @@ mod tests {
         let net_ctl = FakeNetCtl::new();
         net_ctl
             .connect_fails_remaining
-            .lock(|remaining| remaining.set(1));
+            .lock(|remaining| *remaining = 1);
         let creds = WirelessCreds::Wifi {
             ssid: b"Test",
             pass: b"Pass",
@@ -816,7 +812,7 @@ mod tests {
             assert!(result.is_ok());
         });
 
-        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 2);
+        assert_eq!(net_ctl.connect_calls.lock(|v| *v), 2);
     }
 
     #[test]
@@ -824,7 +820,7 @@ mod tests {
         let net_ctl = FakeNetCtl::new();
         net_ctl
             .connect_fails_remaining
-            .lock(|remaining| remaining.set(u32::MAX));
+            .lock(|remaining| *remaining = u32::MAX);
         let creds = WirelessCreds::Wifi {
             ssid: b"Test",
             pass: b"Pass",
@@ -835,7 +831,7 @@ mod tests {
             assert!(matches!(result, Err(NetCtlError::AuthFailure)));
         });
 
-        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 3);
+        assert_eq!(net_ctl.connect_calls.lock(|v| *v), 3);
     }
 
     #[test]
@@ -843,7 +839,7 @@ mod tests {
         let net_ctl = FakeNetCtl::new();
         net_ctl
             .connect_fails_remaining
-            .lock(|remaining| remaining.set(u32::MAX));
+            .lock(|remaining| *remaining = u32::MAX);
         let creds = WirelessCreds::Wifi {
             ssid: b"Test",
             pass: b"Pass",
@@ -854,7 +850,7 @@ mod tests {
             assert!(matches!(result, Err(NetCtlError::AuthFailure)));
         });
 
-        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 1);
+        assert_eq!(net_ctl.connect_calls.lock(|v| *v), 1);
     }
 
     #[test]
@@ -877,7 +873,7 @@ mod tests {
         let mut net_ctl = FakeNetCtl::new();
         net_ctl
             .connect_fails_remaining
-            .lock(|remaining| remaining.set(1));
+            .lock(|remaining| *remaining = 1);
         net_ctl.connect_hangs = true;
         let creds = WirelessCreds::Wifi {
             ssid: b"Test",
@@ -889,7 +885,7 @@ mod tests {
             assert!(matches!(result, Err(NetCtlError::AuthFailure)));
         });
 
-        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 2);
+        assert_eq!(net_ctl.connect_calls.lock(|v| *v), 2);
     }
 
     // ── commissioned tests ──
@@ -965,7 +961,7 @@ mod tests {
             .await;
         });
 
-        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 1);
+        assert_eq!(net_ctl.connect_calls.lock(|v| *v), 1);
         // Connected to the stored network, as it is told.
         assert_eq!(reported.get(), Some(true));
     }
@@ -990,7 +986,7 @@ mod tests {
             .await;
         });
 
-        assert_eq!(net_ctl.connect_calls.lock(Cell::get), 0);
+        assert_eq!(net_ctl.connect_calls.lock(|v| *v), 0);
     }
 
     // ── creds-by-id / connect_once tests (deferred non-concurrent connect) ──
@@ -1041,7 +1037,7 @@ mod tests {
                 .is_ok());
         });
 
-        assert!(net_ctl.connected.lock(Cell::get));
+        assert!(net_ctl.connected.lock(|v| *v));
     }
 
     #[test]

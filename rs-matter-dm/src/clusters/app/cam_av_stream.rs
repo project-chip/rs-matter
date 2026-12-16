@@ -71,14 +71,13 @@
 //!   night vision, image control, speaker / microphone, status light.
 //!   Each is a follow-up.
 
-use core::cell::{Cell, RefCell};
 use core::future::Future;
 
 use crate::dm::{ArrayAttributeRead, Cluster, Dataver, EndptId, InvokeContext, ReadContext};
 use crate::error::{Error, ErrorCode};
 use crate::tlv::{TLVBuilderParent, ToTLVArrayBuilder, ToTLVBuilder};
 use crate::utils::storage::Vec;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 use crate::with;
 
@@ -292,9 +291,9 @@ where
     /// in-handler test for `WATERMARK` / `ON_SCREEN_DISPLAY`.
     features: u32,
     hooks: H,
-    state: Mutex<RefCell<State<NV, NA>>>,
-    next_id: Mutex<Cell<u16>>,
-    next_audio_id: Mutex<Cell<u16>>,
+    state: Mutex<State<NV, NA>>,
+    next_id: CellMutex<u16>,
+    next_audio_id: CellMutex<u16>,
 }
 
 impl<'a, H, const NV: usize, const NA: usize> CameraAvStreamHandler<'a, H, NV, NA>
@@ -381,9 +380,9 @@ where
             config,
             features,
             hooks,
-            state: Mutex::new(RefCell::new(State::new())),
-            next_id: Mutex::new(Cell::new(1)),
-            next_audio_id: Mutex::new(Cell::new(1)),
+            state: Mutex::new(State::new()),
+            next_id: CellMutex::new(1),
+            next_audio_id: CellMutex::new(1),
         }
     }
 
@@ -405,8 +404,7 @@ where
     ///
     /// Returns `NOT_FOUND` if the stream does not exist.
     pub fn acquire_video(&self, video_stream_id: u16) -> Result<(), Error> {
-        let changed = self.state.lock(|cell| -> Result<bool, Error> {
-            let mut state = cell.borrow_mut();
+        let changed = self.state.lock(|state| -> Result<bool, Error> {
             let row = state.find_video_mut(video_stream_id)?;
             row.reference_count = row.reference_count.saturating_add(1);
             Ok(true)
@@ -422,8 +420,7 @@ where
     /// that callers can release in `Drop` without an extra existence
     /// check after a parallel deallocation.
     pub fn release_video(&self, video_stream_id: u16) {
-        let changed = self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        let changed = self.state.lock(|state| {
             if let Some(row) = state
                 .videos
                 .iter_mut()
@@ -444,7 +441,7 @@ where
     /// applications that want to query state outside the data-model
     /// dispatch path (e.g. logging, diagnostics).
     pub fn video_streams(&self) -> Vec<VideoStream, NV> {
-        self.state.lock(|cell| cell.borrow().videos.clone())
+        self.state.lock(|state| state.videos.clone())
     }
 
     /// Pre-seed an entry into `AllocatedVideoStreams` at boot without
@@ -463,10 +460,7 @@ where
         stream.reference_count = 0;
         stream.video_stream_id = self.alloc_video_id();
         let id = stream.video_stream_id;
-        let pushed = self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
-            state.videos.push(stream).is_ok()
-        });
+        let pushed = self.state.lock(|state| state.videos.push(stream).is_ok());
         if !pushed {
             return Err(ErrorCode::ResourceExhausted.into());
         }
@@ -476,7 +470,7 @@ where
 
     /// Snapshot the current set of allocated audio streams.
     pub fn audio_streams(&self) -> Vec<AudioStream, NA> {
-        self.state.lock(|cell| cell.borrow().audios.clone())
+        self.state.lock(|state| state.audios.clone())
     }
 
     /// Pre-seed an entry into `AllocatedAudioStreams` at boot without
@@ -488,10 +482,7 @@ where
         stream.reference_count = 0;
         stream.audio_stream_id = self.alloc_audio_id();
         let id = stream.audio_stream_id;
-        let pushed = self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
-            state.audios.push(stream).is_ok()
-        });
+        let pushed = self.state.lock(|state| state.audios.push(stream).is_ok());
         if !pushed {
             return Err(ErrorCode::ResourceExhausted.into());
         }
@@ -505,23 +496,23 @@ where
     /// rolls over `u16::MAX` (vanishingly unlikely on a real device but
     /// cheap to defend against).
     fn alloc_video_id(&self) -> u16 {
-        self.next_id.lock(|cell| {
-            let mut id = cell.get();
+        self.next_id.lock(|next_id| {
+            let mut id = *next_id;
             if id == 0 {
                 id = 1;
             }
-            cell.set(id.wrapping_add(1).max(1));
+            *next_id = id.wrapping_add(1).max(1);
             id
         })
     }
 
     fn alloc_audio_id(&self) -> u16 {
-        self.next_audio_id.lock(|cell| {
-            let mut id = cell.get();
+        self.next_audio_id.lock(|next_audio_id| {
+            let mut id = *next_audio_id;
             if id == 0 {
                 id = 1;
             }
-            cell.set(id.wrapping_add(1).max(1));
+            *next_audio_id = id.wrapping_add(1).max(1);
             id
         })
     }
@@ -529,8 +520,7 @@ where
     /// Initialise the mutable `StreamUsagePriorities` table from
     /// `config.default_stream_usage_priorities` exactly once.
     fn ensure_priorities_seeded(&self) {
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             if state.stream_usage_priorities.is_empty() {
                 for u in self.config.default_stream_usage_priorities {
                     let _ = state.stream_usage_priorities.push(*u);
@@ -579,11 +569,9 @@ where
 
         // INVALID_IN_STATE: stream usage absent from the (mutable)
         // priority list — see TC_AVSM_2_7 step 18.
-        let in_priorities = self.state.lock(|cell| {
-            cell.borrow()
-                .stream_usage_priorities
-                .contains(&stream_usage)
-        });
+        let in_priorities = self
+            .state
+            .lock(|state| state.stream_usage_priorities.contains(&stream_usage));
         if !in_priorities {
             return Err(ErrorCode::InvalidAction.into());
         }
@@ -659,8 +647,8 @@ where
     /// (spec §"Allocation idempotency"). Compares everything except
     /// `video_stream_id` and `reference_count`.
     fn find_matching_existing(&self, candidate: &VideoStream) -> Option<u16> {
-        self.state.lock(|cell| {
-            cell.borrow().videos.iter().find_map(|s| {
+        self.state.lock(|state| {
+            state.videos.iter().find_map(|s| {
                 if s.stream_usage == candidate.stream_usage
                     && s.video_codec == candidate.video_codec
                     && s.min_frame_rate == candidate.min_frame_rate
@@ -784,8 +772,7 @@ where
         >,
     ) -> Result<P, Error> {
         self.ensure_priorities_seeded();
-        let snapshot = self.state.lock(|cell| {
-            let s = cell.borrow();
+        let snapshot = self.state.lock(|s| {
             // Avoid holding the lock across builder pushes.
             let mut out: Vec<StreamUsageEnum, MAX_STREAM_USAGES> = Vec::new();
             for u in s.stream_usage_priorities.iter() {
@@ -802,7 +789,7 @@ where
         builder: ArrayAttributeRead<VideoStreamStructArrayBuilder<P>, VideoStreamStructBuilder<P>>,
     ) -> Result<P, Error> {
         // Snapshot to avoid holding the lock across writer calls.
-        let snapshot = self.state.lock(|cell| cell.borrow().videos.clone());
+        let snapshot = self.state.lock(|state| state.videos.clone());
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
                 for s in snapshot.iter() {
@@ -837,7 +824,7 @@ where
         }
 
         // Capacity. RESOURCE_EXHAUSTED per spec.
-        let full = self.state.lock(|cell| cell.borrow().videos.len() >= NV);
+        let full = self.state.lock(|state| state.videos.len() >= NV);
         if full {
             return Err(ErrorCode::ResourceExhausted.into());
         }
@@ -849,10 +836,9 @@ where
         // Commit. If push() fails (NV exhausted concurrently) the hooks
         // already returned Ok and we leak a half-open stream — call
         // deallocate to be tidy.
-        let pushed = self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
-            state.videos.push(candidate).is_ok()
-        });
+        let pushed = self
+            .state
+            .lock(|state| state.videos.push(candidate).is_ok());
         if !pushed {
             let _ = self.hooks.deallocate_video(candidate.video_stream_id).await;
             return Err(ErrorCode::ResourceExhausted.into());
@@ -882,15 +868,14 @@ where
         // bothering the hooks.
         let exists = self
             .state
-            .lock(|cell| cell.borrow().videos.iter().any(|s| s.video_stream_id == id));
+            .lock(|state| state.videos.iter().any(|s| s.video_stream_id == id));
         if !exists {
             return Err(ErrorCode::NotFound.into());
         }
 
         self.hooks.modify_video(id, watermark, osd).await?;
 
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             if let Some(row) = state.videos.iter_mut().find(|s| s.video_stream_id == id) {
                 if let Some(w) = watermark {
                     row.watermark_enabled = Some(w);
@@ -913,20 +898,19 @@ where
 
         // Spec: cannot deallocate a stream still bound to a transport.
         // Map "in use" to INVALID_IN_STATE; "missing" to NOT_FOUND.
-        let status = self.state.lock(|cell| {
-            let state = cell.borrow();
-            match state.videos.iter().find(|s| s.video_stream_id == id) {
-                None => Err(ErrorCode::NotFound),
-                Some(s) if s.reference_count > 0 => Err(ErrorCode::InvalidAction),
-                Some(_) => Ok(()),
-            }
-        });
+        let status =
+            self.state.lock(
+                |state| match state.videos.iter().find(|s| s.video_stream_id == id) {
+                    None => Err(ErrorCode::NotFound),
+                    Some(s) if s.reference_count > 0 => Err(ErrorCode::InvalidAction),
+                    Some(_) => Ok(()),
+                },
+            );
         status?;
 
         self.hooks.deallocate_video(id).await?;
 
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             state.videos.retain(|s| s.video_stream_id != id);
         });
         ctx.notify_own_attr_changed(AttributeId::AllocatedVideoStreams as _);
@@ -938,10 +922,9 @@ where
         ctx: impl InvokeContext,
         request: SetStreamPrioritiesRequest<'_>,
     ) -> Result<(), Error> {
-        let any_allocated = self.state.lock(|cell| {
-            let s = cell.borrow();
-            !s.videos.is_empty() || !s.audios.is_empty()
-        });
+        let any_allocated = self
+            .state
+            .lock(|s| !s.videos.is_empty() || !s.audios.is_empty());
         if any_allocated {
             return Err(ErrorCode::InvalidInState.into());
         }
@@ -953,8 +936,7 @@ where
             self.config.supported_stream_usages,
         )?;
 
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             state.stream_usage_priorities = buffer;
         });
         ctx.notify_own_attr_changed(AttributeId::StreamUsagePriorities as _);
@@ -977,7 +959,7 @@ where
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<AudioStreamStructArrayBuilder<P>, AudioStreamStructBuilder<P>>,
     ) -> Result<P, Error> {
-        let snapshot = self.state.lock(|cell| cell.borrow().audios.clone());
+        let snapshot = self.state.lock(|state| state.audios.clone());
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
                 for s in snapshot.iter() {

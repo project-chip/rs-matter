@@ -17,11 +17,9 @@
 
 //! Deferred persistence of fast-changing cluster state.
 
-use core::cell::Cell;
-
 use crate::error::Error;
 use crate::utils::futures::{select, Either};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::Notification;
 use crate::utils::timers::{Duration, Timer};
 
@@ -31,28 +29,28 @@ use crate::utils::timers::{Duration, Timer};
 /// changes (a transition, a slider being dragged) results in a single save
 /// once things settle.
 pub(crate) struct DeferredPersist {
-    dirty: Mutex<Cell<bool>>,
+    dirty: CellMutex<bool>,
     changed: Notification,
 }
 
 impl DeferredPersist {
     pub const fn new() -> Self {
         Self {
-            dirty: Mutex::new(Cell::new(false)),
+            dirty: CellMutex::new(false),
             changed: Notification::new(),
         }
     }
 
     /// Mark the state as changed, (re)starting the delay.
     pub fn mark_dirty(&self) {
-        self.dirty.lock(|dirty| dirty.set(true));
+        self.dirty.lock(|dirty| *dirty = true);
         self.changed.notify();
     }
 
     /// Drop a pending save, e.g. because the state was just saved (or
     /// erased) by other means.
     pub fn clear(&self) {
-        self.dirty.lock(|dirty| dirty.set(false));
+        self.dirty.lock(|dirty| *dirty = false);
     }
 
     /// Call `save` whenever the state has been dirty and then unchanged for
@@ -69,7 +67,7 @@ impl DeferredPersist {
             // Restart the delay on every further change.
             while let Either::Second(()) = select(Timer::after(delay), self.changed.wait()).await {}
 
-            if self.dirty.lock(|dirty| dirty.replace(false)) {
+            if self.dirty.lock(|dirty| core::mem::replace(dirty, false)) {
                 if let Err(err) = save() {
                     warn!("Saving the cluster state failed: {:?}", err);
                 }

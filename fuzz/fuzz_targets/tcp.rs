@@ -54,7 +54,6 @@ use libfuzzer_sys::fuzz_target;
 
 use rs_matter::crypto::test_only_crypto;
 use rs_matter::error::{Error, ErrorCode};
-use rs_matter::utils::cell::RefCell;
 use rs_matter::utils::storage::ParseBuf;
 use rs_matter::utils::sync::blocking::Mutex;
 use rs_matter::utils::timers::Duration;
@@ -333,7 +332,7 @@ async fn hang<T>() -> T {
     pending().await
 }
 
-struct Sockets<'a>(&'a Mutex<RefCell<World>>);
+struct Sockets<'a>(&'a Mutex<World>);
 
 impl<'a> TcpNetworkSockets for Sockets<'a> {
     type Socket = Socket<'a>;
@@ -341,8 +340,6 @@ impl<'a> TcpNetworkSockets for Sockets<'a> {
     async fn accept(&self) -> Result<(SocketAddr, Self::Socket), Error> {
         poll_fn(|_| {
             self.0.lock(|world| {
-                let mut world = world.borrow_mut();
-
                 if world.accept_errors > 0 {
                     world.accept_errors -= 1;
                     world.progress += 1;
@@ -364,7 +361,6 @@ impl<'a> TcpNetworkSockets for Sockets<'a> {
 
     async fn connect(&self, addr: SocketAddr) -> Result<Self::Socket, Error> {
         let connect = self.0.lock(|world| {
-            let mut world = world.borrow_mut();
             world.progress += 1;
             world.connects.pop_front()
         });
@@ -373,7 +369,6 @@ impl<'a> TcpNetworkSockets for Sockets<'a> {
             Some(Connect::Fail) => Err(ErrorCode::NoNetworkInterface.into()),
             Some(Connect::Hang) => hang().await,
             None => Ok(self.0.lock(|world| {
-                let mut world = world.borrow_mut();
                 let mut conn = Conn::new(addr);
                 conn.held = true;
 
@@ -387,16 +382,14 @@ impl<'a> TcpNetworkSockets for Sockets<'a> {
 }
 
 struct Socket<'a> {
-    world: &'a Mutex<RefCell<World>>,
+    world: &'a Mutex<World>,
     idx: usize,
 }
 
 impl Socket<'_> {
     fn with<R>(&self, f: impl FnOnce(&mut Conn, &mut usize) -> R) -> R {
-        self.world.lock(|world| {
-            let world = &mut *world.borrow_mut();
-            f(&mut world.conns[self.idx], &mut world.progress)
-        })
+        self.world
+            .lock(|world| f(&mut world.conns[self.idx], &mut world.progress))
     }
 }
 
@@ -510,7 +503,6 @@ impl<'b> TcpNetworkSocket for Socket<'b> {
 
     fn set_keep_alive(&mut self, _keep_alive: Option<TcpKeepAlive>) -> Result<(), Error> {
         self.world.lock(|world| {
-            let mut world = world.borrow_mut();
             if world.keep_alive_errors > 0 {
                 world.keep_alive_errors -= 1;
                 Err(ErrorCode::NoNetworkInterface.into())
@@ -525,7 +517,7 @@ impl<'b> TcpNetworkSocket for Socket<'b> {
 fn run_until_idle(
     futures: &mut [Pin<&mut dyn Future<Output = ()>>],
     senders: &mut Vec<Pin<Box<dyn Future<Output = ()> + '_>>>,
-    world: &Mutex<RefCell<World>>,
+    world: &Mutex<World>,
 ) {
     let mut cx = Context::from_waker(Waker::noop());
     let mut quiet = 0;
@@ -541,7 +533,7 @@ fn run_until_idle(
 
         senders.retain_mut(|sender| sender.as_mut().poll(&mut cx).is_pending());
 
-        let progress = world.lock(|world| world.borrow().progress);
+        let progress = world.lock(|world| world.progress);
         if progress == last {
             quiet += 1;
             if quiet >= QUIET_POLLS {
@@ -554,7 +546,7 @@ fn run_until_idle(
         last = progress;
     }
 
-    let held = world.lock(|world| world.borrow().held_open());
+    let held = world.lock(|world| world.held_open());
     assert!(
         held <= SLOTS + 1,
         "The node holds {} open connections",
@@ -572,7 +564,7 @@ fn take<'a, const L: usize>(input: &mut &'a [u8]) -> Option<&'a [u8; L]> {
 fn run(data: &[u8]) {
     clock::reset();
 
-    let world = Mutex::new(RefCell::new(World::new()));
+    let world = Mutex::new(World::new());
     let buffers = TcpNetworkBuffers::<N, SLOTS, TX_BUF>::new();
     let config = TcpConfig {
         idle_timeout: Some(Duration::from_secs(30)),
@@ -589,13 +581,13 @@ fn run(data: &[u8]) {
 
         loop {
             match net.wait_available_or_closed().await {
-                Ok(Some(_)) => world.lock(|world| world.borrow_mut().progress += 1),
+                Ok(Some(_)) => world.lock(|world| world.progress += 1),
                 Ok(None) => {
                     let (len, addr) = net.recv_from(&mut buf).await.unwrap();
                     let Address::Tcp(addr) = addr else {
                         panic!("Received from {:?}", addr);
                     };
-                    world.lock(|world| world.borrow_mut().received(addr, &buf[..len]));
+                    world.lock(|world| world.received(addr, &buf[..len]));
                 }
                 Err(e) => panic!("Receive failed: {:?}", e),
             }
@@ -617,7 +609,6 @@ fn run(data: &[u8]) {
                 };
                 let addr = port(port_byte);
                 world.lock(|world| {
-                    let mut world = world.borrow_mut();
                     if !world.conns.iter().any(|c| c.addr == addr && c.is_open()) {
                         let idx = world.add(Conn::new(addr));
                         world.to_accept.push_back(idx);
@@ -632,7 +623,7 @@ fn run(data: &[u8]) {
                 let (bytes, rest) = input.split_at(len);
                 input = rest;
                 world.lock(|world| {
-                    if let Some(conn) = world.borrow_mut().conn(conn) {
+                    if let Some(conn) = world.conn(conn) {
                         conn.sent.extend_from_slice(bytes);
                     }
                 });
@@ -643,7 +634,7 @@ fn run(data: &[u8]) {
                 };
                 let len = u16::from_le_bytes([len_lo, len_hi]) as usize;
                 world.lock(|world| {
-                    if let Some(conn) = world.borrow_mut().conn(conn) {
+                    if let Some(conn) = world.conn(conn) {
                         conn.sent.extend_from_slice(&(len as u32).to_le_bytes());
                         conn.sent
                             .extend((0..len.min(N + 1)).map(|i| fill.wrapping_add(i as u8)));
@@ -655,7 +646,7 @@ fn run(data: &[u8]) {
                     break;
                 };
                 world.lock(|world| {
-                    if let Some(conn) = world.borrow_mut().conn(conn) {
+                    if let Some(conn) = world.conn(conn) {
                         conn.eof = true;
                     }
                 });
@@ -665,7 +656,7 @@ fn run(data: &[u8]) {
                     break;
                 };
                 world.lock(|world| {
-                    if let Some(conn) = world.borrow_mut().conn(conn) {
+                    if let Some(conn) = world.conn(conn) {
                         conn.reset = true;
                     }
                 });
@@ -675,7 +666,7 @@ fn run(data: &[u8]) {
                     break;
                 };
                 world.lock(|world| {
-                    if let Some(conn) = world.borrow_mut().conn(conn) {
+                    if let Some(conn) = world.conn(conn) {
                         conn.budget = (budget != 255).then_some(budget as usize);
                     }
                 });
@@ -686,7 +677,6 @@ fn run(data: &[u8]) {
                 };
                 let addr = port(port_byte);
                 let message = world.lock(|world| {
-                    let mut world = world.borrow_mut();
                     world.sends += 1;
 
                     // A message that cannot be mistaken for another one, as far as its
@@ -723,16 +713,16 @@ fn run(data: &[u8]) {
                     break;
                 };
                 match fault % 5 {
-                    0 => world.lock(|world| world.borrow_mut().accept_errors += 1),
-                    1 => world.lock(|world| world.borrow_mut().connects.push_back(Connect::Fail)),
-                    2 => world.lock(|world| world.borrow_mut().connects.push_back(Connect::Hang)),
-                    3 => world.lock(|world| world.borrow_mut().keep_alive_errors += 1),
+                    0 => world.lock(|world| world.accept_errors += 1),
+                    1 => world.lock(|world| world.connects.push_back(Connect::Fail)),
+                    2 => world.lock(|world| world.connects.push_back(Connect::Hang)),
+                    3 => world.lock(|world| world.keep_alive_errors += 1),
                     _ => {
                         let Some(&[conn]) = take::<1>(&mut input) else {
                             break;
                         };
                         world.lock(|world| {
-                            if let Some(conn) = world.borrow_mut().conn(conn) {
+                            if let Some(conn) = world.conn(conn) {
                                 conn.close_hangs = true;
                             }
                         });
@@ -745,7 +735,7 @@ fn run(data: &[u8]) {
     }
 
     drop(senders);
-    world.lock(|world| world.borrow_mut().check_output());
+    world.lock(|world| world.check_output());
 }
 
 fuzz_target!(|data: &[u8]| {

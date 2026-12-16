@@ -47,7 +47,6 @@ use crate::tlv::{
     FromTLV, Nullable, OptionalBuilder, TLVArray, TLVBuilder, TLVBuilderParent, TLVElement,
     TLVSequence, TLVTag, TLVWrite, TLVWriteParent, TlvError, TlvErrorCode, ToTLV, TLV,
 };
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::{Vec, WriteBuf};
 use crate::utils::sync::blocking::Mutex;
@@ -435,20 +434,20 @@ impl<const N: usize, const M: usize> ScenesStateInner<N, M> {
 ///   captured EFS exceeds [`MAX_EXT_FIELDS_LEN`]. Total static RAM
 ///   is roughly `N * (M + overhead)`.
 pub struct ScenesState<const N: usize, const M: usize = MAX_EXT_FIELDS_LEN> {
-    inner: Mutex<RefCell<ScenesStateInner<N, M>>>,
+    inner: Mutex<ScenesStateInner<N, M>>,
 }
 
 impl<const N: usize, const M: usize> ScenesState<N, M> {
     pub const fn new() -> Self {
         Self {
-            inner: Mutex::new(RefCell::new(ScenesStateInner::new())),
+            inner: Mutex::new(ScenesStateInner::new()),
         }
     }
 
     /// In-place initializer.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            inner <- Mutex::init(RefCell::init(ScenesStateInner::init())),
+            inner <- Mutex::init(ScenesStateInner::init()),
         })
     }
 
@@ -457,10 +456,7 @@ impl<const N: usize, const M: usize> ScenesState<N, M> {
     where
         F: FnOnce(&mut ScenesStateInner<N, M>) -> R,
     {
-        self.inner.lock(|cell| {
-            let mut inner = cell.borrow_mut();
-            f(&mut inner)
-        })
+        self.inner.lock(f)
     }
 }
 
@@ -664,10 +660,8 @@ impl<const N: usize, const M: usize> ScenesState<N, M> {
     fn store_persist<C: HandlerContext>(&self, ctx: &C) -> Result<(), Error> {
         let mut persist = Persist::new(ctx.kv());
 
-        self.inner.lock(|cell| {
-            let inner = cell.borrow();
-            persist.store_tlv(SCENES_KEY, &*inner)
-        })?;
+        self.inner
+            .lock(|inner| persist.store_tlv(SCENES_KEY, &*inner))?;
 
         persist.run()
     }

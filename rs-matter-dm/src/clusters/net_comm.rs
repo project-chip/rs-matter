@@ -40,7 +40,6 @@ use crate::tlv::{
     Nullable, NullableBuilder, Octets, OctetsBuilder, TLVBuilder, TLVBuilderParent, TLVTag,
     TLVWrite, ToTLVArrayBuilder, ToTLVBuilder,
 };
-use crate::utils::cell::RefCell;
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Notification};
 use crate::{with, Matter};
@@ -524,7 +523,7 @@ where
 
 /// A `Networks` store behind a lock, notifying its waiters of every change.
 pub(crate) struct NetworksCell<N> {
-    state: Mutex<RefCell<N>>,
+    state: Mutex<N>,
     changed: Notification,
 }
 
@@ -532,7 +531,7 @@ impl<N> NetworksCell<N> {
     /// Create a new instance.
     pub(crate) const fn new(networks: N) -> Self {
         Self {
-            state: Mutex::new(RefCell::new(networks)),
+            state: Mutex::new(networks),
             changed: Notification::new(),
         }
     }
@@ -548,7 +547,7 @@ where
     /// [`NetChangeNotif::wait_changed`].
     pub(crate) fn access<F: FnOnce(&mut dyn Networks) -> R, R>(&self, f: F) -> R {
         self.state.lock(|state| {
-            let mut networks = state.borrow_mut();
+            let networks = state;
 
             let mut networks = NotifyingNetworks {
                 networks: &mut *networks,

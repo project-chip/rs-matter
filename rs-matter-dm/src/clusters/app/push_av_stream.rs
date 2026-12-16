@@ -71,8 +71,6 @@
 //!   neither feature in [`Self::CLUSTER`]; build a custom `Cluster`
 //!   value if you need them.
 
-use core::cell::{Cell, RefCell};
-
 use crate::dm::FabricIndex;
 use crate::dm::{
     ArrayAttributeRead, Cluster, Dataver, EndptId, EventEmitter, HandlerContext, InvokeContext,
@@ -81,7 +79,7 @@ use crate::dm::{
 use crate::error::{Error, ErrorCode};
 use crate::tlv::{TLVBuilderParent, TLVElement, TLVSequence, TLVTag, ToTLV};
 use crate::utils::storage::{Vec, WriteBuf};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Notification};
 use crate::with;
 
@@ -323,8 +321,8 @@ where
     endpoint_id: EndptId,
     config: PushAvStreamConfig<'a>,
     hooks: H,
-    state: Mutex<RefCell<State<NC>>>,
-    next_id: Mutex<Cell<u16>>,
+    state: Mutex<State<NC>>,
+    next_id: CellMutex<u16>,
     removed_signal: Notification,
 }
 
@@ -363,8 +361,8 @@ where
             endpoint_id,
             config,
             hooks,
-            state: Mutex::new(RefCell::new(State::new())),
-            next_id: Mutex::new(Cell::new(1)),
+            state: Mutex::new(State::new()),
+            next_id: CellMutex::new(1),
             removed_signal: Notification::new(),
         }
     }
@@ -382,7 +380,7 @@ where
 
     /// Snapshot the current connections. Useful for diagnostics.
     pub fn connections(&self) -> Vec<PushConnection, NC> {
-        self.state.lock(|cell| cell.borrow().connections.clone())
+        self.state.lock(|state| state.connections.clone())
     }
 
     /// Report that connection `connection_id` began pushing a recording or
@@ -439,8 +437,7 @@ where
     /// The container connection `connection_id` pushes, as its transport
     /// options say.
     fn container_type(&self, connection_id: u16) -> Result<ContainerFormatEnum, Error> {
-        self.state.lock(|cell| {
-            let state = cell.borrow();
+        self.state.lock(|state| {
             let connection = state
                 .connections
                 .iter()
@@ -459,8 +456,7 @@ where
     /// [`PushAvStreamHooks::on_deallocate`], which is called from the
     /// handler's `run` task. Returns `true` if any connection was dropped.
     fn remove_fabric_connections(&self, fab_idx: FabricIndex) -> bool {
-        let removed = self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        let removed = self.state.lock(|state| {
             let state = &mut *state;
 
             let before = state.connections.len();
@@ -498,10 +494,10 @@ where
         connection_id: Option<u16>,
         status: TransportStatusEnum,
     ) -> Vec<u16, NC> {
-        self.state.lock(|cell| {
+        self.state.lock(|state| {
             let mut changed = Vec::new();
 
-            for c in cell.borrow_mut().connections.iter_mut().filter(|c| {
+            for c in state.connections.iter_mut().filter(|c| {
                 c.fabric_index == fab_idx
                     && connection_id.is_none_or(|id| id == c.connection_id)
                     && c.status != status
@@ -517,7 +513,7 @@ where
     /// Call [`PushAvStreamHooks::on_deallocate`] for the connections dropped
     /// on fabric removal.
     async fn deallocate_removed_connections(&self) {
-        while let Some(connection_id) = self.state.lock(|cell| cell.borrow_mut().removed.pop()) {
+        while let Some(connection_id) = self.state.lock(|state| state.removed.pop()) {
             if let Err(err) = self.hooks.on_deallocate(connection_id).await {
                 warn!(
                     "push_av_stream: on_deallocate({}) failed after fabric removal: {:?}",
@@ -530,12 +526,12 @@ where
     /// Allocate the next free `connection_id` (wraps to 1 on `u16`
     /// overflow).
     fn alloc_id(&self) -> u16 {
-        self.next_id.lock(|cell| {
-            let mut id = cell.get();
+        self.next_id.lock(|next_id| {
+            let mut id = *next_id;
             if id == 0 {
                 id = 1;
             }
-            cell.set(id.wrapping_add(1).max(1));
+            *next_id = id.wrapping_add(1).max(1);
             id
         })
     }
@@ -637,8 +633,8 @@ where
     ) -> Result<P, Error> {
         let attr = ctx.attr();
         let mut snapshot: Vec<PushConnection, NC> = Vec::new();
-        self.state.lock(|cell| {
-            for c in cell.borrow().connections.iter() {
+        self.state.lock(|state| {
+            for c in state.connections.iter() {
                 if !attr.fab_filter || c.fabric_index == attr.fab_idx {
                     let _ = snapshot.push(c.clone());
                 }
@@ -682,9 +678,7 @@ where
         }
 
         // Capacity.
-        let full = self
-            .state
-            .lock(|cell| cell.borrow().connections.len() >= NC);
+        let full = self.state.lock(|state| state.connections.len() >= NC);
         if full {
             return Err(ErrorCode::ResourceExhausted.into());
         }
@@ -698,8 +692,7 @@ where
             .on_allocate(connection_id, fab_idx, &request)
             .await?;
 
-        let pushed = self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        let pushed = self.state.lock(|state| {
             state
                 .connections
                 .push(PushConnection {
@@ -719,7 +712,7 @@ where
         // Build the response: echo the just-stored connection.
         let snapshot = self
             .state
-            .lock(|cell| cell.borrow().connections.last().cloned())
+            .lock(|state| state.connections.last().cloned())
             .ok_or(Error::from(ErrorCode::Failure))?;
         let cfg = response.transport_configuration()?;
         Ok(write_connection(cfg, &snapshot)?.end()?)
@@ -734,8 +727,8 @@ where
         let fab_idx = cmd.fab_idx;
         let connection_id = request.connection_id()?;
 
-        let exists = self.state.lock(|cell| {
-            cell.borrow()
+        let exists = self.state.lock(|state| {
+            state
                 .connections
                 .iter()
                 .any(|c| c.connection_id == connection_id && c.fabric_index == fab_idx)
@@ -746,8 +739,7 @@ where
 
         self.hooks.on_deallocate(connection_id).await?;
 
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             state
                 .connections
                 .retain(|c| !(c.connection_id == connection_id && c.fabric_index == fab_idx));
@@ -771,8 +763,8 @@ where
             return Err(ErrorCode::ConstraintError.into());
         }
 
-        let exists = self.state.lock(|cell| {
-            cell.borrow()
+        let exists = self.state.lock(|state| {
+            state
                 .connections
                 .iter()
                 .any(|c| c.connection_id == connection_id && c.fabric_index == fab_idx)
@@ -785,8 +777,7 @@ where
 
         self.hooks.on_modify(connection_id, &request).await?;
 
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             if let Some(row) = state
                 .connections
                 .iter_mut()
@@ -811,8 +802,8 @@ where
 
         // If a specific connection is targeted, validate existence + ownership.
         if let Some(id) = connection_id {
-            let owned = self.state.lock(|cell| {
-                cell.borrow()
+            let owned = self.state.lock(|state| {
+                state
                     .connections
                     .iter()
                     .any(|c| c.connection_id == id && c.fabric_index == fab_idx)
@@ -852,8 +843,8 @@ where
         let time_control = request.time_control()?;
         let user_defined = request.user_defined()?;
 
-        let owned = self.state.lock(|cell| {
-            cell.borrow()
+        let owned = self.state.lock(|state| {
+            state
                 .connections
                 .iter()
                 .any(|c| c.connection_id == connection_id && c.fabric_index == fab_idx)
@@ -898,8 +889,8 @@ where
 
         // Snapshot matching rows.
         let mut snapshot: Vec<PushConnection, NC> = Vec::new();
-        self.state.lock(|cell| {
-            for c in cell.borrow().connections.iter() {
+        self.state.lock(|state| {
+            for c in state.connections.iter() {
                 if c.fabric_index != fab_idx {
                     continue;
                 }
@@ -1012,8 +1003,7 @@ mod tests {
             },
         );
 
-        handler.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        handler.state.lock(|state| {
             for c in [connection(1, 1), connection(2, 2), connection(3, 1)] {
                 unwrap!(state.connections.push(c));
             }
@@ -1049,8 +1039,7 @@ mod tests {
             },
         );
 
-        handler.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        handler.state.lock(|state| {
             for c in [connection(1, 1), connection(2, 2), connection(3, 1)] {
                 unwrap!(state.connections.push(c));
             }
@@ -1142,7 +1131,7 @@ mod tests {
         unwrap!(c.transport_options.extend_from_slice(wb.as_slice()));
         handler
             .state
-            .lock(|cell| unwrap!(cell.borrow_mut().connections.push(c)));
+            .lock(|state| unwrap!(state.connections.push(c)));
 
         let events = RecordingEvents::default();
         unwrap!(handler.transport_started(

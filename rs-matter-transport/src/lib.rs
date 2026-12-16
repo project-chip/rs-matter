@@ -59,7 +59,6 @@ use crate::network::mdns::{
 use crate::network::{MatterRemoteService, NetworkMulticast};
 use crate::sc::{sc_write, OpCode, SCStatusCodes, StatusReport, PROTO_ID_SECURE_CHANNEL};
 use crate::tlv::TLVElement;
-use crate::utils::cell::RefCell;
 #[cfg(feature = "groups")]
 use crate::utils::futures::select4;
 use crate::utils::futures::{select, select3, Coalesce, Either};
@@ -69,7 +68,7 @@ use crate::utils::ipv6::compute_group_multicast_addr;
 use crate::utils::storage::{pooled::Buffers, ParseBuf, Vec, WriteBuf};
 use crate::utils::timers::{with_timeout, Duration, Timer};
 
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{
     IfMultiMutex, IfMultiMutexGuard, IfMutex, MultiNotification, MultiSignal, Notification,
 };
@@ -209,7 +208,7 @@ pub struct Transport {
     #[cfg_attr(not(feature = "case-resumption"), allow(dead_code))]
     resumption_dirty: Notification,
     /// Counters for the messages crossing this node.
-    counters: Mutex<RefCell<MessageCounters>>,
+    counters: CellMutex<MessageCounters>,
     /// A notification that the fail-safe was armed or a commissioning window
     /// opened: a new deadline to expire them by.
     /// Single waiter: the timeout checks of the Interaction Model.
@@ -217,12 +216,12 @@ pub struct Transport {
     /// The Session Active Interval this node advertises, if configured.
     sai: Option<u32>,
     /// Operational TCP capability currently bound for mDNS and session parameters.
-    tcp_capability: Mutex<RefCell<crate::network::tcp::TcpCapability>>,
+    tcp_capability: CellMutex<crate::network::tcp::TcpCapability>,
     /// All sessions.
     ///
     /// `Matter` keeps the state of the node under this lock too, so that the sessions
     /// and the state of the node change together.
-    sessions: Mutex<RefCell<Sessions>>,
+    sessions: Mutex<Sessions>,
 }
 
 impl Transport {
@@ -244,11 +243,11 @@ impl Transport {
             comm_window_changed: MultiNotification::new(),
             timeouts_changed: Notification::new(),
             sai,
-            tcp_capability: Mutex::new(RefCell::new(crate::network::tcp::TcpCapability::None)),
-            sessions: Mutex::new(RefCell::new(Sessions::new())),
+            tcp_capability: CellMutex::new(crate::network::tcp::TcpCapability::None),
+            sessions: Mutex::new(Sessions::new()),
             groups_modified: Notification::new(),
             resumption_dirty: Notification::new(),
-            counters: Mutex::new(RefCell::new(MessageCounters::new())),
+            counters: CellMutex::new(MessageCounters::new()),
         }
     }
 
@@ -269,13 +268,13 @@ impl Transport {
             comm_window_changed <- MultiNotification::init(),
             timeouts_changed <- Notification::init(),
             sai,
-            tcp_capability: Mutex::new(RefCell::new(
+            tcp_capability: CellMutex::new(
                 crate::network::tcp::TcpCapability::None,
-            )),
-            sessions <- Mutex::init(RefCell::init(Sessions::init())),
+            ),
+            sessions <- Mutex::init(Sessions::init()),
             groups_modified <- Notification::init(),
             resumption_dirty <- Notification::init(),
-            counters <- Mutex::init(RefCell::init(MessageCounters::new())),
+            counters: CellMutex::new(MessageCounters::new()),
         })
     }
 
@@ -286,13 +285,12 @@ impl Transport {
 
     /// Returns the operational TCP capability currently advertised over mDNS and session parameters.
     pub fn tcp_capability(&self) -> crate::network::tcp::TcpCapability {
-        self.tcp_capability.lock(|cell| *cell.borrow())
+        self.tcp_capability.lock(|capability| *capability)
     }
 
     /// Updates the operational TCP capability advertised over mDNS and session parameters.
     pub fn set_tcp_capability(&self, capability: crate::network::tcp::TcpCapability) {
-        self.tcp_capability
-            .lock(|cell| *cell.borrow_mut() = capability);
+        self.tcp_capability.lock(|s| *s = capability);
     }
 
     /// Set the fast polling interval of this node, if it is an ICD.
@@ -305,7 +303,7 @@ impl Transport {
     where
         F: FnOnce(&mut Sessions) -> R,
     {
-        self.sessions.lock(|sessions| f(&mut sessions.borrow_mut()))
+        self.sessions.lock(f)
     }
 
     /// Reset the transport state by clearing the RX buffer and the TX buffer
@@ -370,7 +368,7 @@ impl Transport {
 
     /// The message counters of this node.
     pub fn counters(&self) -> MessageCounters {
-        self.counters.lock(|counters| counters.borrow().clone())
+        self.counters.lock(|counters| *counters)
     }
 
     /// Notify that a Matter message was received or sent over a session.
@@ -1791,7 +1789,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
             if !tx.tx_info.retransmission {
                 self.transport()
                     .counters
-                    .lock(|counters| counters.borrow_mut().record_sent(&tx.header.proto));
+                    .lock(|counters| counters.record_sent(&tx.header.proto));
             }
         }
     }
@@ -2154,9 +2152,9 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                             }
                         });
                     } else {
-                        self.transport().counters.lock(|counters| {
-                            counters.borrow_mut().record_recv(&packet.header.proto)
-                        });
+                        self.transport()
+                            .counters
+                            .lock(|counters| counters.record_recv(&packet.header.proto));
 
                         debug!(
                             "\n>>RCV {}\n      => Processing{}",
@@ -2903,7 +2901,7 @@ impl<const N: usize> Drop for ExternalPacketBuffer<'_, N> {
 }
 
 /// The number of messages sent and received by the transport layer.
-#[derive(Default, Clone, Eq, PartialEq, Debug, Hash)]
+#[derive(Default, Copy, Clone, Eq, PartialEq, Debug, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct MessageCounters {
     /// The number of IM messages sent by the transport layer.

@@ -14,7 +14,7 @@ rust-version.workspace = true
 [features]
 default = ["os", "log"]
 # OS-based (non-baremetal) targets.
-os = ["std", "critical-section/std", "embassy-sync/std", "embassy-time/std"]
+os = ["std", "critical-section/std", "embassy-time/std"]
 std = ["alloc"]
 alloc = ["defmt?/alloc"]
 # The futures and the shared types are `Send` (and `Sync`), for work-stealing executors.
@@ -45,6 +45,7 @@ embassy-sync = { workspace = true }
 embassy-time = { workspace = true }
 embedded-io-async = { workspace = true }
 heapless = { workspace = true }
+mutex-traits = { workspace = true }
 num_enum = { workspace = true }
 pinned-init = { workspace = true }
 log = { workspace = true, optional = true }

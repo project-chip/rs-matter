@@ -688,8 +688,6 @@ where
     /// commissioning.
     pub(crate) fn reset_net_ctl_state(&self) {
         self.net_state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             state.network_id.clear();
             state.networking_status = None;
             state.connect_error_value = None;

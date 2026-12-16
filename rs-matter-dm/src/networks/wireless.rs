@@ -29,7 +29,6 @@ use crate::fmt::Bytes;
 use crate::persist::{load_logged, KvBlobStore};
 use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, TlvErrorCode, ToTLV};
 use crate::transport::network::btp::Btp;
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::{Vec, WriteBuf};
 use crate::utils::sync::{blocking, MaybeSend, MaybeSendSync};
@@ -826,16 +825,16 @@ impl NetCtlState {
 
     /// Create a new, empty instance of `NetCtlState` wrapped in a mutex.
     pub const fn new_with_mutex() -> NetCtlStateMutex {
-        blocking::Mutex::new(RefCell::new(Self::new()))
+        blocking::Mutex::new(Self::new())
     }
 
     /// Return an in-place initializer for a new, empty `NetCtlState` wrapped in a mutex.
     pub fn init_with_mutex() -> impl Init<NetCtlStateMutex> {
-        blocking::Mutex::init(RefCell::init(init!(Self {
+        blocking::Mutex::init(init!(Self {
             network_id <- OwnedWirelessNetworkId::init(),
             networking_status: None,
             connect_error_value: None,
-        })))
+        }))
     }
 
     /// Return `true` if the network ID is set and the last operation was successful.
@@ -881,7 +880,7 @@ impl NetCtlState {
         network_id: Option<&[u8]>,
         result: Result<R, NetCtlError>,
     ) -> Result<R, NetCtlError> {
-        state.lock(|state| state.borrow_mut().update(network_id, result))
+        state.lock(|state| state.update(network_id, result))
     }
 
     /// A utility to wait for provisioning over BTP to be ready.
@@ -891,7 +890,7 @@ impl NetCtlState {
     /// This method is only useful for non-concurrent commisioning using wireless networks and BLE,
     /// and is likely to be used together with `NoopWirelessNetCtl`.
     pub async fn wait_prov_ready(state: &NetCtlStateMutex, _btp: &Btp) {
-        while !state.lock(|state| state.borrow().is_prov_ready()) {
+        while !state.lock(|state| state.is_prov_ready()) {
             // Provisioning over BTP is considered complete when there is no longer an active connection
             // and the network ID is set (i.e. method `NetCtl::connect` was called successfully)
 
@@ -907,7 +906,7 @@ impl Default for NetCtlState {
 }
 
 /// A type alias for a `NetCtlState` instance wrapped in a mutex.
-pub type NetCtlStateMutex = blocking::Mutex<RefCell<NetCtlState>>;
+pub type NetCtlStateMutex = blocking::Mutex<NetCtlState>;
 
 /// A wrapper around a `NetCtl` network controller that additionally implements the `NetCtlStatus`trait.
 pub struct NetCtlWithStatusImpl<'a, T> {
@@ -990,7 +989,7 @@ where
     T: net_comm::NetCtl,
 {
     fn last_networking_status(&self) -> Result<Option<NetworkCommissioningStatusEnum>, Error> {
-        Ok(self.state.lock(|state| state.borrow().networking_status))
+        Ok(self.state.lock(|state| state.networking_status))
     }
 
     fn last_network_id<F, R>(&self, f: F) -> Result<R, Error>
@@ -998,8 +997,6 @@ where
         F: FnOnce(Option<&[u8]>) -> Result<R, Error>,
     {
         self.state.lock(|state| {
-            let state = state.borrow();
-
             if state.network_id.is_empty() {
                 f(None)
             } else {
@@ -1009,7 +1006,7 @@ where
     }
 
     fn last_connect_error_value(&self) -> Result<Option<i32>, Error> {
-        Ok(self.state.lock(|state| state.borrow().connect_error_value))
+        Ok(self.state.lock(|state| state.connect_error_value))
     }
 }
 

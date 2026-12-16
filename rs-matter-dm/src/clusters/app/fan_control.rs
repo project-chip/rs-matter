@@ -107,7 +107,6 @@
 //! );
 //! ```
 
-use core::cell::Cell;
 use core::future::{pending, Future};
 
 use crate::dm::clusters::app::deferred_persist::DeferredPersist;
@@ -121,7 +120,7 @@ use crate::im::Percent;
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{FromTLV, Nullable, ToTLV};
 use crate::utils::futures::{select, Either};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 
 /// Messages passed to the `notify` closure of [`FanControlHooks::run`].
@@ -537,7 +536,7 @@ pub struct FanControlHandler<H> {
     hooks: H,
     /// The KV store key the settings are persisted under.
     kv_key: u16,
-    state: Mutex<Cell<State>>,
+    state: CellMutex<State>,
     persist: DeferredPersist,
 }
 
@@ -558,11 +557,11 @@ where
             endpoint_id,
             hooks,
             kv_key,
-            state: Mutex::new(Cell::new(State {
+            state: CellMutex::new(State {
                 attrs: PersistedAttrs::new::<H>(),
                 percent_current: 0,
                 speed_current: 0,
-            })),
+            }),
             persist: DeferredPersist::new(),
         }
     }
@@ -618,7 +617,7 @@ where
     }
 
     fn state(&self) -> State {
-        self.state.lock(|state| state.get())
+        self.state.lock(|state| *state)
     }
 
     /// Whether the cluster declares `feature`.
@@ -738,18 +737,14 @@ where
     fn observe_current(&self, notifier: &impl AttrChangeNotifier) {
         let current = self.hooks.current_speed();
 
-        let (percent_changed, speed_changed) = self.state.lock(|cell| {
-            let mut state = cell.get();
-
-            let (percent, speed) = Self::current_of(&state, current);
+        let (percent_changed, speed_changed) = self.state.lock(|state| {
+            let (percent, speed) = Self::current_of(state, current);
 
             let percent_changed = percent != state.percent_current;
             let speed_changed = speed != state.speed_current;
 
             state.percent_current = percent;
             state.speed_current = speed;
-
-            cell.set(state);
 
             (percent_changed, speed_changed)
         });
@@ -769,12 +764,10 @@ where
     where
         F: FnOnce(&mut PersistedAttrs),
     {
-        let (before, after) = self.state.lock(|cell| {
-            let mut state = cell.get();
+        let (before, after) = self.state.lock(|state| {
             let before = state.attrs;
 
             f(&mut state.attrs);
-            cell.set(state);
 
             (before, state.attrs)
         });
@@ -789,11 +782,7 @@ where
     /// Restore the persisted attributes, if any.
     fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
         if let Some(persisted) = Persist::new(kv).load_tlv::<PersistedAttrs>(self.kv_key)? {
-            self.state.lock(|cell| {
-                let mut state = cell.get();
-                state.attrs = persisted;
-                cell.set(state);
-            });
+            self.state.lock(|state| state.attrs = persisted);
         }
 
         Ok(())
@@ -1162,11 +1151,8 @@ where
     /// next write.
     fn factory_reset(&self, ctx: &impl HandlerContext) -> Result<(), Error> {
         self.persist.clear();
-        self.state.lock(|cell| {
-            let mut state = cell.get();
-            state.attrs = PersistedAttrs::new::<H>();
-            cell.set(state);
-        });
+        self.state
+            .lock(|state| state.attrs = PersistedAttrs::new::<H>());
 
         ctx.notify_cluster_changed(self.endpoint_id, H::CLUSTER.id);
 
@@ -1551,10 +1537,8 @@ pub mod test {
     //! ten discrete speeds, every feature, and a setting that is reached the
     //! moment it is asked for.
 
-    use core::cell::Cell;
-
     use crate::dm::Cluster;
-    use crate::utils::sync::blocking::Mutex;
+    use crate::utils::sync::blocking::CellMutex;
     use crate::with;
 
     use super::{
@@ -1572,7 +1556,7 @@ pub mod test {
     /// natural wind, so both "unsupported" paths of the settings are
     /// exercised somewhere.
     pub struct TestFanDeviceLogic {
-        state: Mutex<Cell<TestFanState>>,
+        state: CellMutex<TestFanState>,
     }
 
     /// The simulated fan's state, behind one lock.
@@ -1594,25 +1578,25 @@ pub mod test {
         /// Stopped, not rocking, blowing forward.
         pub const fn new() -> Self {
             Self {
-                state: Mutex::new(Cell::new(TestFanState {
+                state: CellMutex::new(TestFanState {
                     setting: FanSetting::Off,
                     speed: 0,
                     refuse: false,
                     rock: RockBitmap::empty(),
                     wind: WindBitmap::empty(),
                     direction: AirflowDirectionEnum::Forward,
-                })),
+                }),
             }
         }
 
         /// The setting the fan was last given.
         pub fn setting(&self) -> FanSetting {
-            self.state.lock(|state| state.get().setting)
+            self.state.lock(|state| state.setting)
         }
 
         /// The speed the blades turn at.
         pub fn speed(&self) -> u8 {
-            self.state.lock(|state| state.get().speed)
+            self.state.lock(|state| state.speed)
         }
 
         /// Pin the speed the blades turn at, as a fan that has not yet
@@ -1628,25 +1612,21 @@ pub mod test {
 
         /// The rocking motion in effect.
         pub fn rock(&self) -> RockBitmap {
-            self.state.lock(|state| state.get().rock)
+            self.state.lock(|state| state.rock)
         }
 
         /// The wind emulation in effect.
         pub fn wind(&self) -> WindBitmap {
-            self.state.lock(|state| state.get().wind)
+            self.state.lock(|state| state.wind)
         }
 
         /// The airflow direction in effect.
         pub fn direction(&self) -> AirflowDirectionEnum {
-            self.state.lock(|state| state.get().direction)
+            self.state.lock(|state| state.direction)
         }
 
         fn update(&self, f: impl FnOnce(&mut TestFanState)) {
-            self.state.lock(|cell| {
-                let mut state = cell.get();
-                f(&mut state);
-                cell.set(state);
-            });
+            self.state.lock(f);
         }
     }
 
@@ -1690,7 +1670,7 @@ pub mod test {
         const PERSIST_DELAY_MS: u32 = 0;
 
         fn set_fan(&self, setting: FanSetting) -> Result<(), ()> {
-            if self.state.lock(|state| state.get().refuse) {
+            if self.state.lock(|state| state.refuse) {
                 return Err(());
             }
 
@@ -1745,15 +1725,13 @@ mod tests {
     //! whereas the helpers need nothing but an [`AttrChangeNotifier`] - and
     //! `()` is a no-op one.
 
-    use core::cell::Cell;
-
     use crate::dm::clusters::app::test_util::RecordingNotifier;
     use crate::dm::{AttrId, Cluster, Dataver};
     use crate::error::{Error, ErrorCode};
     use crate::persist::MemKvBlobStore;
     use crate::persist::SharedKvBlobStore;
     use crate::tlv::Nullable;
-    use crate::utils::sync::blocking::Mutex;
+    use crate::utils::sync::blocking::{CellMutex, Mutex};
     use crate::with;
 
     use super::*;
@@ -1793,7 +1771,7 @@ mod tests {
     /// Records what the device was told, and reports what a test says the
     /// blades are doing.
     struct MockHooks<const F: u32, const LOW: bool, const MEDIUM: bool, const M: u8> {
-        state: Mutex<Cell<MockState>>,
+        state: CellMutex<MockState>,
     }
 
     #[derive(Clone, Copy)]
@@ -1811,7 +1789,7 @@ mod tests {
     impl<const F: u32, const LOW: bool, const MEDIUM: bool, const M: u8> MockHooks<F, LOW, MEDIUM, M> {
         const fn new() -> Self {
             Self {
-                state: Mutex::new(Cell::new(MockState {
+                state: CellMutex::new(MockState {
                     setting: None,
                     set_fan_calls: 0,
                     refuse: false,
@@ -1819,20 +1797,16 @@ mod tests {
                     rock: None,
                     wind: None,
                     direction: None,
-                })),
+                }),
             }
         }
 
         fn get(&self) -> MockState {
-            self.state.lock(|state| state.get())
+            self.state.lock(|state| *state)
         }
 
         fn update(&self, f: impl FnOnce(&mut MockState)) {
-            self.state.lock(|cell| {
-                let mut state = cell.get();
-                f(&mut state);
-                cell.set(state);
-            });
+            self.state.lock(f);
         }
 
         fn set_current(&self, current: CurrentSpeed) {
@@ -2566,7 +2540,7 @@ mod tests {
 
     #[test]
     fn startup_puts_the_fan_in_the_restored_setting() {
-        let buf = Mutex::new(crate::utils::cell::RefCell::new([0u8; 256]));
+        let buf = Mutex::new([0u8; 256]);
         let kv = SharedKvBlobStore::new(MemKvBlobStore::default(), &buf);
 
         // What a previous run of the handler would have saved.
