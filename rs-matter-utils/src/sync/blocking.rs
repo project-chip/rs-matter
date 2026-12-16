@@ -243,8 +243,9 @@ pub mod raw {
     /// A raw mutex for data that is shared only within one thread, e.g. between the tasks of one
     /// executor. Locking it again from within its lock panics.
     ///
-    /// Like `embassy_sync::blocking_mutex::raw::NoopRawMutex`, but each `with_lock` call site
-    /// is only a flag check and a branch to a shared cold panic, which saves a few KB of code.
+    /// Like `embassy_sync::blocking_mutex::raw::NoopRawMutex`, but the reentrancy check is one
+    /// shared function, so each `with_lock` call site is only a call and a store, which saves a few
+    /// KB of code.
     #[derive(Debug, Default)]
     pub struct NoopRawMutex {
         // `Cell` makes the type `!Sync`
@@ -256,6 +257,22 @@ pub mod raw {
         pub const fn new() -> Self {
             Self {
                 locked: Cell::new(false),
+            }
+        }
+
+        /// Sets the lock flag, or panics if it is set already.
+        ///
+        /// Not inlined, so that all `with_lock` call sites share one copy of the check.
+        #[inline(never)]
+        fn acquire(&self) {
+            #[cold]
+            #[inline(never)]
+            fn locked_reentrantly() -> ! {
+                panic!("NoopRawMutex locked reentrantly")
+            }
+
+            if self.locked.replace(true) {
+                locked_reentrantly();
             }
         }
     }
@@ -277,15 +294,7 @@ pub mod raw {
         }
 
         fn with_lock<R>(&self, f: impl FnOnce() -> R) -> R {
-            #[cold]
-            #[inline(never)]
-            fn locked_reentrantly() -> ! {
-                panic!("NoopRawMutex locked reentrantly")
-            }
-
-            if self.locked.replace(true) {
-                locked_reentrantly();
-            }
+            self.acquire();
             let _unlock = Unlock(&self.locked);
             f()
         }
