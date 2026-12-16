@@ -197,14 +197,14 @@ pub trait Networks: MaybeSendSync {
     /// Return the maximum number of networks supported by the implementation
     ///
     /// For `NetworkType::Ethernet` this method should always return 1
-    fn max_networks(&self) -> Result<u8, Error>;
+    fn max_networks(&self) -> Result<u8, NetworksError>;
 
     /// Iterate over the networks recorded in the implementation and call the provided function for each network
     ///
     /// The function returns `ControlFlow::Break` to stop the iteration. It does not return an error.
     /// If the work in it can fail, keep the error in a variable outside it, return
     /// `ControlFlow::Break`, and handle the error after this call returns.
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error>;
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError>;
 
     /// Get the credentials for the given network ID by calling the provided function
     ///
@@ -240,13 +240,13 @@ pub trait Networks: MaybeSendSync {
         &self,
         last_network_id: Option<&[u8]>,
         f: &mut dyn FnMut(&WirelessCreds),
-    ) -> Result<bool, Error>;
+    ) -> Result<bool, NetworksError>;
 
     /// Return whether the network interface is enabled
-    fn enabled(&self) -> Result<bool, Error>;
+    fn enabled(&self) -> Result<bool, NetworksError>;
 
     /// Set the network interface enabled or disabled
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), Error>;
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), NetworksError>;
 
     /// Add or update the credentials for the given network ID
     ///
@@ -295,20 +295,20 @@ pub trait Networks: MaybeSendSync {
     /// to commission an additional fabric) leaves the store managed, so
     /// connectivity maintenance of the operational network continues
     /// throughout - matching CHIP's behavior.
-    fn managed(&self) -> Result<bool, Error>;
+    fn managed(&self) -> Result<bool, NetworksError>;
 
     /// Set the managed state of the networks store (see `managed`).
-    fn set_managed(&mut self, managed: bool) -> Result<(), Error>;
+    fn set_managed(&mut self, managed: bool) -> Result<(), NetworksError>;
 
     /// Reset the networks to the initial state, removing all recorded network credentials
-    fn reset(&mut self) -> Result<(), Error>;
+    fn reset(&mut self) -> Result<(), NetworksError>;
 
     /// Load the networks' credentials from the given data
-    fn load(&mut self, data: &[u8]) -> Result<(), Error>;
+    fn load(&mut self, data: &[u8]) -> Result<(), NetworksError>;
 
     /// Save the networks' credentials into the given buffer and return the number of bytes written
     /// or `None` if the networks do not need persistence.
-    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, Error>;
+    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, NetworksError>;
 
     /// Return the type of the networks the store holds, if it knows it.
     ///
@@ -322,11 +322,11 @@ impl<T> Networks for &mut T
 where
     T: Networks,
 {
-    fn max_networks(&self) -> Result<u8, Error> {
+    fn max_networks(&self) -> Result<u8, NetworksError> {
         (**self).max_networks()
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError> {
         (**self).networks(f)
     }
 
@@ -342,15 +342,15 @@ where
         &self,
         last_network_id: Option<&[u8]>,
         f: &mut dyn FnMut(&WirelessCreds),
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, NetworksError> {
         (**self).next_creds(last_network_id, f)
     }
 
-    fn enabled(&self) -> Result<bool, Error> {
+    fn enabled(&self) -> Result<bool, NetworksError> {
         (**self).enabled()
     }
 
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), NetworksError> {
         (*self).set_enabled(enabled)
     }
 
@@ -366,23 +366,23 @@ where
         (*self).remove(network_id)
     }
 
-    fn managed(&self) -> Result<bool, Error> {
+    fn managed(&self) -> Result<bool, NetworksError> {
         (**self).managed()
     }
 
-    fn set_managed(&mut self, managed: bool) -> Result<(), Error> {
+    fn set_managed(&mut self, managed: bool) -> Result<(), NetworksError> {
         (**self).set_managed(managed)
     }
 
-    fn reset(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), NetworksError> {
         (**self).reset()
     }
 
-    fn load(&mut self, data: &[u8]) -> Result<(), Error> {
+    fn load(&mut self, data: &[u8]) -> Result<(), NetworksError> {
         (**self).load(data)
     }
 
-    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, NetworksError> {
         (**self).save(buf)
     }
 
@@ -392,11 +392,11 @@ where
 }
 
 impl Networks for &mut dyn Networks {
-    fn max_networks(&self) -> Result<u8, Error> {
+    fn max_networks(&self) -> Result<u8, NetworksError> {
         (**self).max_networks()
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError> {
         (**self).networks(f)
     }
 
@@ -412,15 +412,15 @@ impl Networks for &mut dyn Networks {
         &self,
         last_network_id: Option<&[u8]>,
         f: &mut dyn FnMut(&WirelessCreds),
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, NetworksError> {
         (**self).next_creds(last_network_id, f)
     }
 
-    fn enabled(&self) -> Result<bool, Error> {
+    fn enabled(&self) -> Result<bool, NetworksError> {
         (**self).enabled()
     }
 
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), NetworksError> {
         (**self).set_enabled(enabled)
     }
 
@@ -436,23 +436,23 @@ impl Networks for &mut dyn Networks {
         (**self).remove(network_id)
     }
 
-    fn managed(&self) -> Result<bool, Error> {
+    fn managed(&self) -> Result<bool, NetworksError> {
         (**self).managed()
     }
 
-    fn set_managed(&mut self, managed: bool) -> Result<(), Error> {
+    fn set_managed(&mut self, managed: bool) -> Result<(), NetworksError> {
         (**self).set_managed(managed)
     }
 
-    fn reset(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), NetworksError> {
         (**self).reset()
     }
 
-    fn load(&mut self, data: &[u8]) -> Result<(), Error> {
+    fn load(&mut self, data: &[u8]) -> Result<(), NetworksError> {
         (**self).load(data)
     }
 
-    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, NetworksError> {
         (**self).save(buf)
     }
 
@@ -465,11 +465,11 @@ impl Networks for &mut dyn Networks {
 pub struct DummyNetworks;
 
 impl Networks for DummyNetworks {
-    fn max_networks(&self) -> Result<u8, Error> {
+    fn max_networks(&self) -> Result<u8, NetworksError> {
         Ok(0)
     }
 
-    fn networks(&self, _f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
+    fn networks(&self, _f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError> {
         Ok(())
     }
 
@@ -485,15 +485,15 @@ impl Networks for DummyNetworks {
         &self,
         _last_network_id: Option<&[u8]>,
         _f: &mut dyn FnMut(&WirelessCreds),
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, NetworksError> {
         Ok(false)
     }
 
-    fn enabled(&self) -> Result<bool, Error> {
+    fn enabled(&self) -> Result<bool, NetworksError> {
         Ok(false)
     }
 
-    fn set_enabled(&mut self, _enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&mut self, _enabled: bool) -> Result<(), NetworksError> {
         Ok(())
     }
 
@@ -509,23 +509,23 @@ impl Networks for DummyNetworks {
         Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
-    fn managed(&self) -> Result<bool, Error> {
+    fn managed(&self) -> Result<bool, NetworksError> {
         Ok(false)
     }
 
-    fn set_managed(&mut self, _managed: bool) -> Result<(), Error> {
+    fn set_managed(&mut self, _managed: bool) -> Result<(), NetworksError> {
         Ok(())
     }
 
-    fn reset(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), NetworksError> {
         Ok(())
     }
 
-    fn load(&mut self, _data: &[u8]) -> Result<(), Error> {
+    fn load(&mut self, _data: &[u8]) -> Result<(), NetworksError> {
         Ok(())
     }
 
-    fn save(&self, _buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    fn save(&self, _buf: &mut [u8]) -> Result<Option<usize>, NetworksError> {
         Ok(None)
     }
 }
@@ -543,7 +543,7 @@ where
     // A load that failed may have stopped half-way
     match loaded {
         Some(()) => Ok(()),
-        None => networks.reset(),
+        None => Ok(networks.reset()?),
     }
 }
 

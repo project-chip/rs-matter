@@ -593,11 +593,11 @@ struct NotifyingNetworks<'a> {
 }
 
 impl Networks for NotifyingNetworks<'_> {
-    fn max_networks(&self) -> Result<u8, Error> {
+    fn max_networks(&self) -> Result<u8, NetworksError> {
         self.networks.max_networks()
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), Error> {
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError> {
         self.networks.networks(f)
     }
 
@@ -613,15 +613,15 @@ impl Networks for NotifyingNetworks<'_> {
         &self,
         last_network_id: Option<&[u8]>,
         f: &mut dyn FnMut(&WirelessCreds),
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, NetworksError> {
         self.networks.next_creds(last_network_id, f)
     }
 
-    fn enabled(&self) -> Result<bool, Error> {
+    fn enabled(&self) -> Result<bool, NetworksError> {
         self.networks.enabled()
     }
 
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), NetworksError> {
         self.networks.set_enabled(enabled)?;
 
         self.changed.notify();
@@ -653,11 +653,11 @@ impl Networks for NotifyingNetworks<'_> {
         Ok(index)
     }
 
-    fn managed(&self) -> Result<bool, Error> {
+    fn managed(&self) -> Result<bool, NetworksError> {
         self.networks.managed()
     }
 
-    fn set_managed(&mut self, managed: bool) -> Result<(), Error> {
+    fn set_managed(&mut self, managed: bool) -> Result<(), NetworksError> {
         self.networks.set_managed(managed)?;
 
         self.changed.notify();
@@ -665,7 +665,7 @@ impl Networks for NotifyingNetworks<'_> {
         Ok(())
     }
 
-    fn reset(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), NetworksError> {
         self.networks.reset()?;
 
         self.changed.notify();
@@ -673,7 +673,7 @@ impl Networks for NotifyingNetworks<'_> {
         Ok(())
     }
 
-    fn load(&mut self, data: &[u8]) -> Result<(), Error> {
+    fn load(&mut self, data: &[u8]) -> Result<(), NetworksError> {
         self.networks.load(data)?;
 
         // As for every other mutator: `load` replaces the whole store state.
@@ -687,7 +687,7 @@ impl Networks for NotifyingNetworks<'_> {
         Ok(())
     }
 
-    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, NetworksError> {
         let len = self.networks.save(buf)?;
 
         Ok(len)
@@ -969,7 +969,11 @@ where
     }
 
     fn max_networks(&self, _ctx: impl ReadContext) -> impl Future<Output = Result<u8, Error>> {
-        ready(self.networks.access(|networks| networks.max_networks()))
+        ready(
+            self.networks
+                .access(|networks| networks.max_networks())
+                .map_err(|err| -> Error { err.into() }),
+        )
     }
 
     fn connect_max_time_seconds(
@@ -1140,7 +1144,11 @@ where
         &self,
         _ctx: impl ReadContext,
     ) -> impl Future<Output = Result<bool, Error>> {
-        ready(self.networks.access(|networks| networks.enabled()))
+        ready(
+            self.networks
+                .access(|networks| networks.enabled())
+                .map_err(|err| -> Error { err.into() }),
+        )
     }
 
     fn last_networking_status(

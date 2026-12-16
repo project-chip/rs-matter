@@ -2216,13 +2216,19 @@ is measured before commit 1 and after commits 2, 5 and 7.
    `NetworkType::check_creds` return `NetworksError`. A temporary
    `From<NetworksError> for NetCtlError` in `net_comm.rs` goes through the
    legacy `Error`, until `NetCtlError` is converted in the `dm` step.
-4. The methods of the trait return `NetworksError`, and so do the functions
-   of `rs-matter-dm` listed in "What changes in `rs-matter-dm`". Before
-   fixing the dependents, count the errors per crate and file. If there are
-   many, split the commit by group of methods: the getters and setters
-   (`max_networks`, `enabled`, `set_enabled`, `managed`, `set_managed`,
-   `reset`), then `load` and `save`, then `networks`, `creds` and
-   `next_creds`.
+4. Done. The methods of the trait return `NetworksError`, and so do the functions
+   of `rs-matter-dm` listed in "What changes in `rs-matter-dm`".
+
+   There are two modifications to the final status:
+   - Credentials of the other network type: the status changes from
+     `FAILURE` to `INVALID_ACTION`, which `EthNetwork` already gives. A peer
+     reaches it only with a command of the other network type, which the
+     features of the cluster do not enable.
+   - A full buffer in `WirelessNetworks::store`: `store_networks` is called
+     when the fail-safe is committed, from the `CommissioningComplete`
+     command. Before, the legacy `NoSpace` reached the IM, which takes it to
+     mean the reply is full, and answered no status. Now the command gets
+     `FAILURE`. A full storage buffer is not a full reply, so this is a fix.
 5. `load_networks`, `store_networks` and `remove_networks` return
    `NetworksError`, and so do `HandoverNetworks::for_each` and `is_empty`, and
    `stage_networks`, in `handover.rs`.
