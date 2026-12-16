@@ -533,7 +533,7 @@ impl Networks for DummyNetworks {
 /// Reload the committed networks of `networks` from `kv`, where they are
 /// persisted under `key`; reset the store if nothing is persisted, or if what
 /// is cannot be loaded.
-pub fn load_networks<N, K>(mut networks: N, key: u16, kv: K) -> Result<(), Error>
+pub fn load_networks<N, K>(mut networks: N, key: u16, kv: K) -> Result<(), NetworksError>
 where
     N: Networks,
     K: KvBlobStoreAccess,
@@ -548,7 +548,7 @@ where
 }
 
 /// Persist `networks` into `kv`, under `key`.
-pub fn store_networks<N, K>(networks: N, key: u16, kv: K) -> Result<(), Error>
+pub fn store_networks<N, K>(networks: N, key: u16, kv: K) -> Result<(), NetworksError>
 where
     N: Networks,
     K: KvBlobStoreAccess,
@@ -557,11 +557,11 @@ where
 
     persist.store(key, |buf| networks.save(buf))?;
 
-    persist.run()
+    Ok(persist.run()?)
 }
 
 /// Reset `networks` and remove what is persisted for it in `kv`, under `key`.
-pub fn remove_networks<N, K>(mut networks: N, key: u16, kv: K) -> Result<(), Error>
+pub fn remove_networks<N, K>(mut networks: N, key: u16, kv: K) -> Result<(), NetworksError>
 where
     N: Networks,
     K: KvBlobStoreAccess,
@@ -573,7 +573,7 @@ where
 
     persist.remove(key)?;
 
-    persist.run()
+    Ok(persist.run()?)
 }
 
 /// A simple Thread TLV reader

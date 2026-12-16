@@ -25,9 +25,9 @@ use core::ops::ControlFlow;
 use crate::acl::AclEntry;
 use crate::basic_info::RegulatoryLocationType;
 use crate::crypto::{CanonAeadKey, CanonPkcSecretKey};
-use crate::error::{Error, ErrorCode};
+use crate::error::ErrorCode;
 use crate::fabric::Fabric;
-use crate::networks::{Networks, WirelessCreds};
+use crate::networks::{Networks, NetworksError, WirelessCreds};
 use crate::tlv::{
     EitherIter, FromTLV, OctetStr, Octets, TLVArray, TLVArrayOrSlice, TLVElement, TLVTag, TLVWrite,
     TlvError, TlvErrorCode, ToTLV, Utf8Str, TLV,
@@ -189,7 +189,7 @@ where
     pub fn for_each(
         &self,
         f: &mut dyn FnMut(&WirelessCreds<'_>) -> ControlFlow<()>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworksError> {
         match &self.source {
             NetworksSource::Tlv(element) => {
                 for network in TLVArray::<T::Borrowed<'a>>::new(element.clone())?.iter() {
@@ -221,8 +221,7 @@ where
                                 flow = f(creds);
                             }
                         })
-                        .map(|_| ())
-                        .map_err(|err| -> Error { err.into() });
+                        .map(|_| ());
 
                     if result.is_ok() {
                         flow
@@ -237,7 +236,7 @@ where
     }
 
     /// Whether there are no networks.
-    pub fn is_empty(&self) -> Result<bool, Error> {
+    pub fn is_empty(&self) -> Result<bool, NetworksError> {
         let mut empty = true;
 
         self.for_each(&mut |_| {
@@ -447,7 +446,10 @@ impl CommissioningHandover<'_> {
 
 /// Stage the networks of `handover` into `networks`, as `AddOrUpdate*Network`
 /// would.
-pub fn stage_networks<N>(handover: &CommissioningHandover<'_>, mut networks: N) -> Result<(), Error>
+pub fn stage_networks<N>(
+    handover: &CommissioningHandover<'_>,
+    mut networks: N,
+) -> Result<(), NetworksError>
 where
     N: Networks,
 {
@@ -471,7 +473,7 @@ fn stage<T, N>(
     handover_networks: &HandoverNetworks<'_, T>,
     networks: &mut N,
     staged: &mut bool,
-) -> Result<(), Error>
+) -> Result<(), NetworksError>
 where
     T: HandoverNetwork,
     N: Networks,
@@ -484,7 +486,7 @@ where
             ControlFlow::Continue(())
         }
         Err(err) => {
-            result = Err(err.into());
+            result = Err(err);
             ControlFlow::Break(())
         }
     })?;

@@ -2229,7 +2229,7 @@ is measured before commit 1 and after commits 2, 5 and 7.
      command. Before, the legacy `NoSpace` reached the IM, which takes it to
      mean the reply is full, and answered no status. Now the command gets
      `FAILURE`. A full storage buffer is not a full reply, so this is a fix.
-5. `load_networks`, `store_networks` and `remove_networks` return
+5. Done. `load_networks`, `store_networks` and `remove_networks` return
    `NetworksError`, and so do `HandoverNetworks::for_each` and `is_empty`, and
    `stage_networks`, in `handover.rs`.
 6. Remove the temporary conversion from the legacy `Error`.

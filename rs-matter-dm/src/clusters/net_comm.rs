@@ -931,7 +931,7 @@ where
             LifecycleOp::FailSafeCommit => self.networks.access(|networks| {
                 networks.set_managed(true)?;
 
-                store_networks(networks, self.networks_key, ctx.kv())
+                Ok(store_networks(networks, self.networks_key, ctx.kv())?)
             }),
             LifecycleOp::FailSafeExpiry => {
                 self.networks
