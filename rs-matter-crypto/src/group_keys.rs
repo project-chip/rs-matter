@@ -15,6 +15,8 @@
  *    limitations under the License.
  */
 
+use core::ops::Index;
+
 use crate::error::CryptoError;
 use crate::tlv::{FromTLV, ToTLV};
 use crate::utils::init::{init, Init};
@@ -40,11 +42,90 @@ pub struct GroupKeySet {
     pub epoch_keys: Vec<GroupEpochKeyEntry, GROUP_MAX_EPOCH_KEYS>,
 }
 
+/// A read-only view over a fabric's IPK (Identity Protection Key) epoch key sets.
+///
+/// Group key set 0 holds 1 to `GROUP_MAX_EPOCH_KEYS` epoch keys. KeySetWrite
+/// requires them to be contiguous (EpochKey2 ⇒ EpochKey1 ⇒ EpochKey0) with
+/// sequential start times, so there is always a `permanent` (EpochKey0) entry
+/// and the slots are ordered oldest to newest.
+///
+/// The keys themselves are owned (and persisted) by the fabric; this view
+/// only borrows them.
+#[derive(Debug, Clone, Copy)]
+pub struct IpkKeySets<'a> {
+    permanent: &'a KeySet,
+    additional: &'a [KeySet],
+}
+
+impl<'a> IpkKeySets<'a> {
+    /// Create a view over the permanent (EpochKey0) key set and any additional ones.
+    ///
+    /// `additional` must hold at most `GROUP_MAX_EPOCH_KEYS - 1` entries,
+    /// ordered oldest to newest.
+    pub const fn new(permanent: &'a KeySet, additional: &'a [KeySet]) -> Self {
+        Self {
+            permanent,
+            additional,
+        }
+    }
+
+    /// The number of key sets; always at least 1.
+    #[allow(clippy::len_without_is_empty)]
+    pub fn len(&self) -> usize {
+        1 + self.additional.len()
+    }
+
+    /// The key set at `index`; 0 is the permanent (oldest) one.
+    pub fn get(&self, index: usize) -> Option<&'a KeySet> {
+        match index {
+            0 => Some(self.permanent),
+            i => self.additional.get(i - 1),
+        }
+    }
+
+    /// All key sets, oldest first; the position matches `get` / `Index`.
+    pub fn iter(&self) -> impl Iterator<Item = &'a KeySet> {
+        // `Iterator::` disambiguates from `Init::chain`
+        Iterator::chain(core::iter::once(self.permanent), self.additional.iter())
+    }
+
+    /// Index of the key set used to generate a CASE Destination Identifier.
+    ///
+    /// Spec 4.14.2.6: the operational group key with the second newest
+    /// EpochStartTime if one exists, otherwise the single key available.
+    /// KeySetWrite only accepts contiguous epoch keys with sequential start
+    /// times, so slot order is age order and the second newest is `len - 2`
+    /// (1 key → 0, 2 keys → 0, 3 keys → 1).
+    pub fn dest_id_keysetidx(&self) -> usize {
+        self.len().saturating_sub(2)
+    }
+
+    /// The key set used to generate a CASE Destination Identifier.
+    pub fn dest_id_keyset(&self) -> &'a KeySet {
+        // `dest_id_keysetidx() < len()` always holds
+        unwrap!(self.get(self.dest_id_keysetidx()))
+    }
+}
+
+impl Index<usize> for IpkKeySets<'_> {
+    type Output = KeySet;
+
+    fn index(&self, index: usize) -> &KeySet {
+        self.get(index).expect("index out of bounds")
+    }
+}
+
 #[derive(Debug, Default, FromTLV, ToTLV)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct KeySet {
     pub epoch_key: CanonAeadKey,
     pub op_key: CanonAeadKey,
+    /// Epoch start time of `epoch_key`.
+    ///
+    /// Optional so that key sets persisted before this field existed
+    /// (just `epoch_key` and `op_key`) still load; read it with
+    /// [`KeySet::epoch_start_time`].
+    pub epoch_start_time: Option<u64>,
 }
 
 impl KeySet {
@@ -52,6 +133,7 @@ impl KeySet {
         Self {
             epoch_key: crate::AEAD_KEY_ZEROED,
             op_key: crate::AEAD_KEY_ZEROED,
+            epoch_start_time: None,
         }
     }
 
@@ -59,6 +141,7 @@ impl KeySet {
         init!(Self {
             epoch_key <- CanonAeadKey::init(),
             op_key <- CanonAeadKey::init(),
+            epoch_start_time: None,
         })
     }
 
@@ -91,6 +174,11 @@ impl KeySet {
     pub fn epoch_key(&self) -> CanonAeadKeyRef<'_> {
         self.epoch_key.reference()
     }
+
+    /// The epoch start time of this key set; 0 if never set.
+    pub fn epoch_start_time(&self) -> u64 {
+        self.epoch_start_time.unwrap_or(0)
+    }
 }
 
 #[cfg(test)]
@@ -98,7 +186,7 @@ impl KeySet {
 mod tests {
     use crate::{test_only_crypto, CanonAeadKeyRef, AEAD_CANON_KEY_LEN};
 
-    use super::KeySet;
+    use super::{IpkKeySets, KeySet};
 
     /// Compressed fabric ID of the Matter spec's "Compressed Fabric Identifier"
     /// example (`87e1b004e235a130`), also used as the salt by the CHIP SDK's
@@ -230,5 +318,101 @@ mod tests {
         .unwrap();
         assert_eq!(ks.epoch_key().access(), epoch_b);
         assert_eq!(ks.op_key().access(), op_b);
+    }
+
+    /// Key sets with distinct epoch keys (and start times) 0, 1, 2, ...
+    fn key_sets<const N: usize>() -> [KeySet; N] {
+        core::array::from_fn(|i| {
+            let mut ks = KeySet::new();
+            ks.epoch_key.access_mut().fill(i as u8 + 1);
+            ks.epoch_start_time = Some(i as u64 * 1000);
+            ks
+        })
+    }
+
+    #[test]
+    fn new_has_no_epoch_start_time() {
+        assert_eq!(KeySet::new().epoch_start_time, None);
+        assert_eq!(KeySet::new().epoch_start_time(), 0);
+    }
+
+    #[test]
+    fn ipk_key_sets_get_iter_and_index_agree() {
+        let keys = key_sets::<3>();
+        let ipks = IpkKeySets::new(&keys[0], &keys[1..]);
+
+        assert_eq!(ipks.len(), 3);
+
+        for (i, ks) in ipks.iter().enumerate() {
+            assert!(core::ptr::eq(ks, &keys[i]));
+            assert!(core::ptr::eq(unwrap!(ipks.get(i)), &keys[i]));
+            assert!(core::ptr::eq(&ipks[i], &keys[i]));
+        }
+
+        assert_eq!(ipks.iter().count(), 3);
+        assert!(ipks.get(3).is_none());
+    }
+
+    #[test]
+    #[should_panic]
+    fn ipk_key_sets_index_out_of_bounds_panics() {
+        let keys = key_sets::<1>();
+        let ipks = IpkKeySets::new(&keys[0], &[]);
+
+        let _ = &ipks[1];
+    }
+
+    /// Spec 4.14.2.6: the second newest key if there is one, otherwise the
+    /// single key. Slots are ordered oldest to newest.
+    #[test]
+    fn ipk_key_sets_dest_id_uses_second_newest() {
+        let keys = key_sets::<3>();
+
+        // 1 key: the only one
+        let ipks = IpkKeySets::new(&keys[0], &[]);
+        assert_eq!(ipks.len(), 1);
+        assert_eq!(ipks.dest_id_keysetidx(), 0);
+        assert!(core::ptr::eq(ipks.dest_id_keyset(), &keys[0]));
+
+        // 2 keys: the older one
+        let ipks = IpkKeySets::new(&keys[0], &keys[1..2]);
+        assert_eq!(ipks.dest_id_keysetidx(), 0);
+        assert!(core::ptr::eq(ipks.dest_id_keyset(), &keys[0]));
+
+        // 3 keys: the middle one
+        let ipks = IpkKeySets::new(&keys[0], &keys[1..]);
+        assert_eq!(ipks.dest_id_keysetidx(), 1);
+        assert!(core::ptr::eq(ipks.dest_id_keyset(), &keys[1]));
+    }
+
+    /// A `KeySet` persisted before `epoch_start_time` existed (tags 0 and 1
+    /// only) must still load, with no start time.
+    #[test]
+    fn key_set_without_epoch_start_time_loads() {
+        use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
+        use crate::utils::storage::WriteBuf;
+
+        #[derive(ToTLV)]
+        struct OldKeySet {
+            epoch_key: crate::CanonAeadKey,
+            op_key: crate::CanonAeadKey,
+        }
+
+        let (epoch_key, op_key) = &VECTORS[3];
+        let old = OldKeySet {
+            epoch_key: crate::CanonAeadKey::new_from_ref(CanonAeadKeyRef::new(epoch_key)),
+            op_key: crate::CanonAeadKey::new_from_ref(CanonAeadKeyRef::new(op_key)),
+        };
+
+        let mut buf = [0u8; 128];
+        let mut wb = WriteBuf::new(&mut buf);
+        old.to_tlv(&TLVTag::Anonymous, &mut wb).unwrap();
+        let len = wb.get_tail();
+
+        let ks = KeySet::from_tlv(&TLVElement::new(&buf[..len])).unwrap();
+
+        assert_eq!(ks.epoch_key().access(), epoch_key);
+        assert_eq!(ks.op_key().access(), op_key);
+        assert_eq!(ks.epoch_start_time, None);
     }
 }

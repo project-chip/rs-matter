@@ -16,6 +16,7 @@
  */
 
 use rand_core::Rng;
+use rs_matter_crypto::group_keys::{IpkKeySets, KeySet};
 
 use crate::cert::CertRef;
 use crate::crypto::{
@@ -81,6 +82,9 @@ pub struct CaseP<'a, C: Crypto + 'a> {
     our_pub_key: CanonPkcPublicKey,
     /// The peer's ephemeral public key
     peer_pub_key: CanonPkcPublicKey,
+    /// IPK Keyset index
+    ipk_keysetidx: usize,
+
     /// The `ResumptionID` in effect for this session — minted by the
     /// responder in [`Self::start`] and left zeroed on the initiator
     /// side. Retained here (rather than passed through as a local
@@ -103,6 +107,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
             shared_secret: PKC_SHARED_SECRET_ZEROED,
             our_pub_key: PKC_PUBLIC_KEY_ZEROED,
             peer_pub_key: PKC_PUBLIC_KEY_ZEROED,
+            ipk_keysetidx: 0,
             resumption_id: CASE_RESUMPTION_ID_ZEROED,
             tt: Optional::none(),
         }
@@ -117,6 +122,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
             shared_secret <- CanonPkcSharedSecret::init(),
             our_pub_key <- CanonPkcPublicKey::init(),
             peer_pub_key <- CanonPkcPublicKey::init(),
+            ipk_keysetidx <- 0,
             resumption_id <- CaseResumptionId::init(),
             tt <- Optional::init_none(),
         })
@@ -129,6 +135,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         peer_sessid: u16,
         local_sessid: u16,
         local_fabric_idx: u8,
+        ipk_keysetidx: usize,
         peer_pub_key: CanonPkcPublicKeyRef<'_>,
         request: &[u8],
         our_random_out: &mut CaseRandom,
@@ -138,6 +145,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         self.peer_sessid = peer_sessid;
         self.local_sessid = local_sessid;
         self.local_fabric_idx = local_fabric_idx;
+        self.ipk_keysetidx = ipk_keysetidx;
 
         self.peer_pub_key.load(peer_pub_key);
 
@@ -195,6 +203,8 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let secret_key = crypto.generate_secret_key()?;
         secret_key.pub_key()?.write_canon(&mut self.our_pub_key)?;
 
+        self.ipk_keysetidx = fabric.ipks().dest_id_keysetidx();
+
         // Generate initiator random
         let mut rand = crypto.rand()?;
         rand.fill_bytes(initiator_random_out.access_mut());
@@ -244,7 +254,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let mut sigma2_key = AEAD_KEY_ZEROED;
         self.compute_sigma2_key(
             crypto,
-            fabric.ipk().op_key(),
+            self.ipk(fabric.ipks())?.op_key(),
             peer_random,
             peer_eph_pub_key,
             tt_hash.reference(),
@@ -332,7 +342,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let mut sigma2_key = AEAD_KEY_ZEROED;
         self.compute_sigma2_key(
             crypto,
-            fabric.ipk().op_key(),
+            self.ipk(fabric.ipks())?.op_key(),
             our_random,
             self.our_pub_key.reference(),
             our_hash,
@@ -404,6 +414,17 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         fabric_secret.sign(tw.as_slice(), signature)?;
 
         Ok(())
+    }
+
+    /// The IPK key set this handshake uses: the one the initiator picked for
+    /// the Sigma1 destination ID (`Self::start_initiator`), or the one the
+    /// responder matched it against (`Self::start`).
+    ///
+    /// Fails rather than panics if the fabric's IPK key sets have shrunk
+    /// since (e.g. a KeySetWrite in the middle of the handshake).
+    fn ipk<'k>(&self, ipks: IpkKeySets<'k>) -> Result<&'k KeySet, Error> {
+        ipks.get(self.ipk_keysetidx)
+            .ok_or(ErrorCode::InvalidData.into())
     }
 
     /// Get the Sigma2 key
@@ -544,8 +565,8 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     /// Get the session keys
     ///
     /// # Arguments
-    /// - `ipk` - The IPK
-    /// - `key` - The output buffer to write the session keys to
+    /// - `ipks` - The fabric's IPK key sets; the one matched in Sigma1 is used
+    /// - `keys` - The output buffer to write the session keys to
     ///
     /// # Returns
     /// - `Ok(())` - If the session keys were successfully derived
@@ -553,7 +574,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     pub fn compute_session_keys(
         &mut self,
         crypto: &C,
-        ipk: CanonAeadKeyRef<'_>,
+        ipks: IpkKeySets<'_>,
         keys: &mut CaseSessionKeys,
     ) -> Result<(), Error> {
         const SEKEYS_INFO: [u8; 11] = [
@@ -566,7 +587,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let mut salt = CryptoSensitive::<{ AEAD_CANON_KEY_LEN + HASH_LEN }>::new();
 
         let salt_access: &mut [u8] = salt.access_mut();
-        salt_access[..AEAD_CANON_KEY_LEN].copy_from_slice(ipk.access());
+        salt_access[..AEAD_CANON_KEY_LEN].copy_from_slice(self.ipk(ipks)?.op_key().access());
         salt_access[AEAD_CANON_KEY_LEN..].copy_from_slice(tt_hash.access());
 
         //        println!("Session Key: salt: {:x?}, len: {}", salt, salt.len());
@@ -653,7 +674,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         out: &mut [u8],
     ) -> Result<usize, Error> {
         let mut sigma3_key = AEAD_KEY_ZEROED;
-        self.compute_sigma3_key(crypto, fabric.ipk().op_key(), &mut sigma3_key)?;
+        self.compute_sigma3_key(crypto, self.ipk(fabric.ipks())?.op_key(), &mut sigma3_key)?;
 
         let mut tw = WriteBuf::new(out);
 
@@ -684,7 +705,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     /// Get the Sigma3 decrypted data
     ///
     /// # Arguments
-    /// - `ipk` - The IPK
+    /// - `ipks` - The fabric's IPK key sets; the one matched in Sigma1 is used
     /// - `encrypted` - The encrypted data to decrypt
     ///
     /// # Returns
@@ -693,11 +714,11 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     pub fn sigma3_decrypt(
         &mut self,
         crypto: &C,
-        ipk: CanonAeadKeyRef<'_>,
+        ipks: IpkKeySets<'_>,
         encrypted: &mut [u8],
     ) -> Result<usize, Error> {
         let mut sigma3_key = AEAD_KEY_ZEROED;
-        self.compute_sigma3_key(crypto, ipk, &mut sigma3_key)?;
+        self.compute_sigma3_key(crypto, self.ipk(ipks)?.op_key(), &mut sigma3_key)?;
         // println!("Sigma3 Key: {:x?}", sigma3_key);
 
         let encrypted_len = encrypted.len();

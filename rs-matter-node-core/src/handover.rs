@@ -408,7 +408,7 @@ impl CommissioningHandover<'_> {
             icac: (!fabric.icac().is_empty()).then(|| Octets(fabric.icac())),
             noc: Octets(fabric.noc()),
             secret_key: CanonPkcSecretKey::new_from_ref(fabric.secret_key()),
-            ipk: CanonAeadKey::new_from_ref(fabric.ipk().epoch_key()),
+            ipk: CanonAeadKey::new_from_ref(fabric.ipks().dest_id_keyset().epoch_key()),
             admin_vendor_id: fabric.vendor_id(),
             label: fabric.label(),
             acl: TLVArrayOrSlice::new_slice(fabric.acl()),

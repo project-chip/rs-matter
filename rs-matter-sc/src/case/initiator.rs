@@ -541,11 +541,9 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
 
                 let fabric = state.fabrics.fabric(fab_idx)?;
 
-                initiator.casep.compute_session_keys(
-                    crypto,
-                    fabric.ipk().op_key(),
-                    session_keys,
-                )?;
+                initiator
+                    .casep
+                    .compute_session_keys(crypto, fabric.ipks(), session_keys)?;
 
                 Ok((sess.get_peer_addr(), fabric.node_id()))
             })?;

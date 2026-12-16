@@ -131,7 +131,7 @@ fn is_sigma2(data: &[u8]) -> bool {
 /// not advertise is inherited from that hint.
 #[test]
 fn test_case_handshake() {
-    run_case_handshake_test(false, 0, 1);
+    run_case_handshake_test(false, 0, 1, false);
 }
 
 /// Test that retransmitting Sigma2 produces the same packet and still completes CASE.
@@ -140,13 +140,13 @@ fn test_case_handshake() {
 /// Dropping the responder's first Sigma2 forces that path.
 #[test]
 fn test_case_handshake_with_sigma2_retransmission() {
-    run_case_handshake_test(true, 0, 1);
+    run_case_handshake_test(true, 0, 1, false);
 }
 
 /// Test that one-shot CASE sessions do not cause BUSY when they fill the session table of the device.
 #[test]
 fn test_case_one_shot_sessions_on_full_session_table() {
-    run_case_handshake_test(false, 0, MAX_SESSIONS);
+    run_case_handshake_test(false, 0, MAX_SESSIONS, false);
 }
 
 /// Test that a Sigma1 for a node the device is not gets `NoSharedTrustRoots`, and that the
@@ -156,10 +156,26 @@ fn test_case_one_shot_sessions_on_full_session_table() {
 /// handshake after them only completes if no handler is left waiting for a Sigma3.
 #[test]
 fn test_case_no_shared_trust_roots() {
-    run_case_handshake_test(false, RESPONDER_HANDLERS + 1, 1);
+    run_case_handshake_test(false, RESPONDER_HANDLERS + 1, 1, false);
 }
 
-fn run_case_handshake_test(drop_first_sigma2: bool, rejected: usize, handshakes: usize) {
+/// Test CASE when the fabric has 3 IPK epoch keys.
+///
+/// The initiator generates the Sigma1 destination ID with the second newest
+/// key (spec 4.14.2.6), i.e. key set 1 rather than 0, and the responder has
+/// to find it among its key sets and then use that same one for the Sigma2
+/// and Sigma3 keys and the session keys, or the handshake fails.
+#[test]
+fn test_case_handshake_with_multiple_ipk_epoch_keys() {
+    run_case_handshake_test(false, 0, 1, true);
+}
+
+fn run_case_handshake_test(
+    drop_first_sigma2: bool,
+    rejected: usize,
+    handshakes: usize,
+    ipk_epoch_keys: bool,
+) {
     init_env_logger();
 
     futures_lite::future::block_on(async {
@@ -248,7 +264,7 @@ fn run_case_handshake_test(drop_first_sigma2: bool, rejected: usize, handshakes:
             .generate(&crypto, device_csr, DEVICE_NODE_ID, &[], VALID_FOREVER)
             .unwrap();
 
-        device_matter.with_state(|state| {
+        let device_fab_idx = device_matter.with_state(|state| {
             state
                 .fabrics
                 .add(
@@ -261,8 +277,31 @@ fn run_case_handshake_test(drop_first_sigma2: bool, rejected: usize, handshakes:
                     0xFFF1,
                     CONTROLLER_NODE_ID,
                 )
-                .unwrap();
+                .unwrap()
+                .fab_idx()
         });
+
+        if ipk_epoch_keys {
+            // The same 3 IPK epoch keys on both sides, the original IPK the oldest
+            let ipk1 = [0x6bu8; AEAD_CANON_KEY_LEN];
+            let ipk2 = [0x7cu8; AEAD_CANON_KEY_LEN];
+            let epoch_keys = [
+                (ipk_ref, 1000),
+                (CanonAeadKeyRef::new(&ipk1), 2000),
+                (CanonAeadKeyRef::new(&ipk2), 3000),
+            ];
+
+            for (matter, fab_idx) in [
+                (&controller_matter, controller_fab_idx),
+                (&device_matter, device_fab_idx),
+            ] {
+                matter.with_state(|state| {
+                    let fabric = state.fabrics.get_mut(fab_idx).unwrap();
+                    fabric.set_ipk_epoch_keys(&crypto, &epoch_keys).unwrap();
+                    assert_eq!(fabric.ipks().dest_id_keysetidx(), 1);
+                });
+            }
+        }
 
         // ---- 4. Bind UDP sockets ----
 

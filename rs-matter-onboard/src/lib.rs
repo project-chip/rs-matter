@@ -597,7 +597,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
                 return Err(Error::from(ErrorCode::BufferTooSmall));
             }
             buf[..icac.len()].copy_from_slice(icac);
-            ipk_bytes.copy_from_slice(fabric.ipk().epoch_key().access());
+            ipk_bytes.copy_from_slice(fabric.ipks().dest_id_keyset().epoch_key().access());
             Ok::<_, Error>((icac.len(), fabric.node_id(), fabric.vendor_id()))
         })?;
 
