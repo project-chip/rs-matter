@@ -299,7 +299,7 @@ impl<'a> Matter<'a> {
             persist.store_tlv(REBOOT_COUNT_KEY, reboot_count)?;
         }
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// The node's reboot count, as reported by
@@ -328,7 +328,7 @@ impl<'a> Matter<'a> {
             persist.store_tlv(OPERATIONAL_HOURS_KEY, hours)?;
         }
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// The node's operational hours, as reported by
@@ -1243,7 +1243,7 @@ impl<'a> Matter<'a> {
             // count on top of it.
             *state.operational_hours = persist.load_tlv(OPERATIONAL_HOURS_KEY)?.unwrap_or(0);
 
-            persist.run()
+            Ok::<_, Error>(persist.run()?)
         })?;
 
         self.transport().notify_mdns_changed();

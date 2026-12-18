@@ -224,7 +224,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
             Ok(settings.store_persist(&mut persist)?)
         })?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     fn location<P: TLVBuilderParent>(
@@ -261,7 +261,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
             Ok(settings.store_persist(&mut persist)?)
         })?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     fn capability_minima<P: TLVBuilderParent>(
@@ -388,7 +388,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
             Ok(settings.store_persist(&mut persist)?)
         })?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     fn handle_mfg_specific_ping(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
@@ -450,7 +450,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
             Ok(settings.store_persist(&mut persist)?)
         })?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     fn unique_id<P: TLVBuilderParent>(

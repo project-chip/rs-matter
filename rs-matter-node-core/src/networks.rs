@@ -19,11 +19,14 @@
 //! it may connect to, and their persistence.
 
 use core::fmt;
+use core::ops::ControlFlow;
 
-use rs_matter_tlv::TlvError;
+use rs_matter_tlv::{TlvError, TlvErrorCode};
 
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStoreAccess, Persist};
+use crate::dm::{DmError, DmErrorCode};
+use crate::error::ErrorCode;
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStoreAccess, Persist, PersistError, PersistErrorCode};
 use crate::utils::sync::MaybeSendSync;
 
 /// Network type supported by the `NetCtl` implementations
@@ -37,11 +40,13 @@ pub enum NetworkType {
 
 impl NetworkType {
     /// Check if the given credentials match the network type
-    pub fn check_creds(&self, creds: &WirelessCreds<'_>) -> Result<(), Error> {
+    ///
+    /// Fails with `WrongNetworkType` if they do not.
+    pub fn check_creds(&self, creds: &WirelessCreds<'_>) -> Result<(), NetworksError> {
         match creds {
             WirelessCreds::Wifi { .. } if matches!(self, NetworkType::Wifi) => Ok(()),
             WirelessCreds::Thread { .. } if matches!(self, NetworkType::Thread) => Ok(()),
-            _ => Err(ErrorCode::InvalidAction.into()),
+            _ => Err(NetworksErrorCode::WrongNetworkType.into()),
         }
     }
 }
@@ -59,7 +64,9 @@ impl WirelessCreds<'_> {
     /// Return the network ID of the credentials
     /// For Wifi networks, this is the SSID
     /// For Thread networks, this is the extended PAN ID
-    pub fn id(&self) -> Result<&[u8], Error> {
+    ///
+    /// Fails with `InvalidValue` for a Thread dataset without an extended PAN ID.
+    pub fn id(&self) -> Result<&[u8], NetworksError> {
         match self {
             WirelessCreds::Wifi { ssid, .. } => Ok(ssid),
             WirelessCreds::Thread { dataset_tlv } => ThreadTLV::new(dataset_tlv).ext_pan_id(),
@@ -102,51 +109,133 @@ impl defmt::Format for WirelessCreds<'_> {
     }
 }
 
-/// Network error type for the `Networks` trait
-#[derive(Debug)]
+rs_matter_utils::error_type!(
+    /// The error of the stored networks: the [`Networks`] trait and its helpers.
+    pub NetworksError, NetworksErrorCode
+);
+
+/// The errors of the stored networks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum NetworksError {
+pub enum NetworksErrorCode {
+    /// No network has that ID.
     NetworkIdNotFound,
+    /// A network with that ID exists already.
     DuplicateNetworkId,
+    /// The index is past the end of the list of networks.
     OutOfRange,
+    /// The list of networks is full.
     BoundsExceeded,
-    Other(Error),
+    /// The credentials are not of the network type of the store, or the store
+    /// cannot change, e.g. the one of an Ethernet node.
+    WrongNetworkType,
+    /// A Thread dataset has no extended PAN ID, or the stored networks cannot
+    /// be decoded.
+    InvalidValue,
+    /// The networks do not fit in the buffer they are saved into.
+    BufferTooSmall,
+    /// Loading, storing or removing the networks failed.
+    Persist(PersistErrorCode),
 }
 
-impl From<Error> for NetworksError {
-    fn from(err: Error) -> Self {
-        NetworksError::Other(err)
+// TODO: Remove this bridge once all dependent crates have been refactored to
+// explicitly handle `NetworksError`.
+//
+// Each code maps to the legacy code that was raised for the same failure, so
+// that the status a peer gets stays as it was.
+impl From<NetworksErrorCode> for ErrorCode {
+    fn from(value: NetworksErrorCode) -> Self {
+        match value {
+            NetworksErrorCode::NetworkIdNotFound => ErrorCode::NotFound,
+            NetworksErrorCode::DuplicateNetworkId
+            | NetworksErrorCode::OutOfRange
+            | NetworksErrorCode::BoundsExceeded
+            | NetworksErrorCode::InvalidValue => ErrorCode::InvalidData,
+            NetworksErrorCode::WrongNetworkType => ErrorCode::InvalidAction,
+            NetworksErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
+            NetworksErrorCode::Persist(code) => code.into(),
+        }
     }
 }
 
-// TODO: Remove once network errors are refactored.
-impl From<TlvError> for NetworksError {
-    fn from(err: TlvError) -> Self {
-        NetworksError::Other(err.into())
+impl From<PersistErrorCode> for NetworksErrorCode {
+    fn from(value: PersistErrorCode) -> Self {
+        Self::Persist(value)
     }
 }
+
+// A storage error keeps its code.
+rs_matter_utils::error_from!(PersistError => NetworksError);
+
+// The networks are encoded as TLV when they are saved, and decoded when they
+// are loaded. With `alloc` and `backtrace`, the `TlvError` is kept as the
+// source.
+rs_matter_utils::error_from!(TlvError => NetworksError, |err| {
+    let code = match err.code() {
+        TlvErrorCode::NoSpace => NetworksErrorCode::BufferTooSmall,
+        _ => NetworksErrorCode::InvalidValue,
+    };
+
+    err.convert(code).into()
+});
+
+/// For the cluster handlers of `rs-matter-dm`: each code becomes the status
+/// that the peer gets for it.
+///
+/// The commands of the Network Commissioning cluster answer some codes with a
+/// status code of their cluster, e.g. `NetworkIdNotFound`. Those codes become
+/// `NOT_FOUND` or `FAILURE` here: the handlers pick the cluster's status code
+/// before they convert.
+impl From<NetworksErrorCode> for DmErrorCode {
+    fn from(value: NetworksErrorCode) -> Self {
+        let status = match value {
+            NetworksErrorCode::NetworkIdNotFound => ImStatusErrorCode::NotFound,
+            NetworksErrorCode::WrongNetworkType => ImStatusErrorCode::InvalidAction,
+            NetworksErrorCode::Persist(PersistErrorCode::NoSpace) => {
+                ImStatusErrorCode::ResourceExhausted
+            }
+            NetworksErrorCode::DuplicateNetworkId
+            | NetworksErrorCode::OutOfRange
+            | NetworksErrorCode::BoundsExceeded
+            | NetworksErrorCode::InvalidValue
+            | NetworksErrorCode::BufferTooSmall
+            | NetworksErrorCode::Persist(_) => ImStatusErrorCode::Failure,
+        };
+
+        DmErrorCode::Status(status)
+    }
+}
+
+// With `alloc` and `backtrace`, the `NetworksError` is kept as the source.
+rs_matter_utils::error_from!(NetworksError => DmError);
 
 /// Trait for managing networks' credentials storage
 pub trait Networks: MaybeSendSync {
     /// Return the maximum number of networks supported by the implementation
     ///
     /// For `NetworkType::Ethernet` this method should always return 1
-    fn max_networks(&self) -> Result<u8, Error>;
+    fn max_networks(&self) -> Result<u8, NetworksError>;
 
     /// Iterate over the networks recorded in the implementation and call the provided function for each network
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error>;
+    ///
+    /// The function returns `ControlFlow::Break` to stop the iteration. It does not return an error.
+    /// If the work in it can fail, keep the error in a variable outside it, return
+    /// `ControlFlow::Break`, and handle the error after this call returns.
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError>;
 
     /// Get the credentials for the given network ID by calling the provided function
     ///
     /// For `NetworkType::Ethernet` this method should always fail with an error.
     ///
-    /// The function will be called with the credentials for the network ID, or an error if the network ID is not found.
+    /// The function will be called with the credentials for the network ID, if it is found. It does not
+    /// return an error. If the work in it can fail, keep the error in a variable outside it, and handle
+    /// the error after this call returns.
     ///
     /// Return the index of the network ID if found, or an error if not found.
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError>;
 
     /// Return the next credentials after the ones corresponding to the given network ID by calling the provided function
@@ -156,22 +245,25 @@ pub trait Networks: MaybeSendSync {
     /// If the network ID is `None` or credentials with the provided network ID cannot be found,
     /// the first credentials will be returned.
     ///
-    /// If the credentials corresponding to the network ID are the last ones recorded in the `Netwrks` trait implementation,
+    /// If the credentials corresponding to the network ID are the last ones recorded in the `Networks` trait implementation,
     /// the method will wrap-over and will return the first credentials or even the same credentials again if there is only one
     /// recorded network.
+    ///
+    /// The function does not return an error. If the work in it can fail, keep the error in a variable
+    /// outside it, and handle the error after this call returns.
     ///
     /// Return `true` if the credentials were found, `false` otherwise.
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
-    ) -> Result<bool, Error>;
+        f: &mut dyn FnMut(&WirelessCreds),
+    ) -> Result<bool, NetworksError>;
 
     /// Return whether the network interface is enabled
-    fn enabled(&self) -> Result<bool, Error>;
+    fn enabled(&self) -> Result<bool, NetworksError>;
 
     /// Set the network interface enabled or disabled
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), Error>;
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), NetworksError>;
 
     /// Add or update the credentials for the given network ID
     ///
@@ -220,20 +312,20 @@ pub trait Networks: MaybeSendSync {
     /// to commission an additional fabric) leaves the store managed, so
     /// connectivity maintenance of the operational network continues
     /// throughout - matching CHIP's behavior.
-    fn managed(&self) -> Result<bool, Error>;
+    fn managed(&self) -> Result<bool, NetworksError>;
 
     /// Set the managed state of the networks store (see `managed`).
-    fn set_managed(&mut self, managed: bool) -> Result<(), Error>;
+    fn set_managed(&mut self, managed: bool) -> Result<(), NetworksError>;
 
     /// Reset the networks to the initial state, removing all recorded network credentials
-    fn reset(&mut self) -> Result<(), Error>;
+    fn reset(&mut self) -> Result<(), NetworksError>;
 
     /// Load the networks' credentials from the given data
-    fn load(&mut self, data: &[u8]) -> Result<(), Error>;
+    fn load(&mut self, data: &[u8]) -> Result<(), NetworksError>;
 
     /// Save the networks' credentials into the given buffer and return the number of bytes written
     /// or `None` if the networks do not need persistence.
-    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, Error>;
+    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, NetworksError>;
 
     /// Return the type of the networks the store holds, if it knows it.
     ///
@@ -247,18 +339,18 @@ impl<T> Networks for &mut T
 where
     T: Networks,
 {
-    fn max_networks(&self) -> Result<u8, Error> {
+    fn max_networks(&self) -> Result<u8, NetworksError> {
         (**self).max_networks()
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError> {
         (**self).networks(f)
     }
 
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
         (**self).creds(network_id, f)
     }
@@ -266,16 +358,16 @@ where
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
-    ) -> Result<bool, Error> {
+        f: &mut dyn FnMut(&WirelessCreds),
+    ) -> Result<bool, NetworksError> {
         (**self).next_creds(last_network_id, f)
     }
 
-    fn enabled(&self) -> Result<bool, Error> {
+    fn enabled(&self) -> Result<bool, NetworksError> {
         (**self).enabled()
     }
 
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), NetworksError> {
         (*self).set_enabled(enabled)
     }
 
@@ -291,23 +383,23 @@ where
         (*self).remove(network_id)
     }
 
-    fn managed(&self) -> Result<bool, Error> {
+    fn managed(&self) -> Result<bool, NetworksError> {
         (**self).managed()
     }
 
-    fn set_managed(&mut self, managed: bool) -> Result<(), Error> {
+    fn set_managed(&mut self, managed: bool) -> Result<(), NetworksError> {
         (**self).set_managed(managed)
     }
 
-    fn reset(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), NetworksError> {
         (**self).reset()
     }
 
-    fn load(&mut self, data: &[u8]) -> Result<(), Error> {
+    fn load(&mut self, data: &[u8]) -> Result<(), NetworksError> {
         (**self).load(data)
     }
 
-    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, NetworksError> {
         (**self).save(buf)
     }
 
@@ -317,18 +409,18 @@ where
 }
 
 impl Networks for &mut dyn Networks {
-    fn max_networks(&self) -> Result<u8, Error> {
+    fn max_networks(&self) -> Result<u8, NetworksError> {
         (**self).max_networks()
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError> {
         (**self).networks(f)
     }
 
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
         (**self).creds(network_id, f)
     }
@@ -336,16 +428,16 @@ impl Networks for &mut dyn Networks {
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
-    ) -> Result<bool, Error> {
+        f: &mut dyn FnMut(&WirelessCreds),
+    ) -> Result<bool, NetworksError> {
         (**self).next_creds(last_network_id, f)
     }
 
-    fn enabled(&self) -> Result<bool, Error> {
+    fn enabled(&self) -> Result<bool, NetworksError> {
         (**self).enabled()
     }
 
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), NetworksError> {
         (**self).set_enabled(enabled)
     }
 
@@ -361,23 +453,23 @@ impl Networks for &mut dyn Networks {
         (**self).remove(network_id)
     }
 
-    fn managed(&self) -> Result<bool, Error> {
+    fn managed(&self) -> Result<bool, NetworksError> {
         (**self).managed()
     }
 
-    fn set_managed(&mut self, managed: bool) -> Result<(), Error> {
+    fn set_managed(&mut self, managed: bool) -> Result<(), NetworksError> {
         (**self).set_managed(managed)
     }
 
-    fn reset(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), NetworksError> {
         (**self).reset()
     }
 
-    fn load(&mut self, data: &[u8]) -> Result<(), Error> {
+    fn load(&mut self, data: &[u8]) -> Result<(), NetworksError> {
         (**self).load(data)
     }
 
-    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, NetworksError> {
         (**self).save(buf)
     }
 
@@ -390,67 +482,67 @@ impl Networks for &mut dyn Networks {
 pub struct DummyNetworks;
 
 impl Networks for DummyNetworks {
-    fn max_networks(&self) -> Result<u8, Error> {
+    fn max_networks(&self) -> Result<u8, NetworksError> {
         Ok(0)
     }
 
-    fn networks(&self, _f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+    fn networks(&self, _f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError> {
         Ok(())
     }
 
     fn creds(
         &self,
         _network_id: &[u8],
-        _f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        _f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
-        Err(NetworksError::NetworkIdNotFound)
+        Err(NetworksErrorCode::NetworkIdNotFound.into())
     }
 
     fn next_creds(
         &self,
         _last_network_id: Option<&[u8]>,
-        _f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
-    ) -> Result<bool, Error> {
+        _f: &mut dyn FnMut(&WirelessCreds),
+    ) -> Result<bool, NetworksError> {
         Ok(false)
     }
 
-    fn enabled(&self) -> Result<bool, Error> {
+    fn enabled(&self) -> Result<bool, NetworksError> {
         Ok(false)
     }
 
-    fn set_enabled(&mut self, _enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&mut self, _enabled: bool) -> Result<(), NetworksError> {
         Ok(())
     }
 
     fn add_or_update(&mut self, _creds: &WirelessCreds<'_>) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn reorder(&mut self, _index: u8, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn remove(&mut self, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
-    fn managed(&self) -> Result<bool, Error> {
+    fn managed(&self) -> Result<bool, NetworksError> {
         Ok(false)
     }
 
-    fn set_managed(&mut self, _managed: bool) -> Result<(), Error> {
+    fn set_managed(&mut self, _managed: bool) -> Result<(), NetworksError> {
         Ok(())
     }
 
-    fn reset(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), NetworksError> {
         Ok(())
     }
 
-    fn load(&mut self, _data: &[u8]) -> Result<(), Error> {
+    fn load(&mut self, _data: &[u8]) -> Result<(), NetworksError> {
         Ok(())
     }
 
-    fn save(&self, _buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    fn save(&self, _buf: &mut [u8]) -> Result<Option<usize>, NetworksError> {
         Ok(None)
     }
 }
@@ -458,7 +550,7 @@ impl Networks for DummyNetworks {
 /// Reload the committed networks of `networks` from `kv`, where they are
 /// persisted under `key`; reset the store if nothing is persisted, or if what
 /// is cannot be loaded.
-pub fn load_networks<N, K>(mut networks: N, key: u16, kv: K) -> Result<(), Error>
+pub fn load_networks<N, K>(mut networks: N, key: u16, kv: K) -> Result<(), NetworksError>
 where
     N: Networks,
     K: KvBlobStoreAccess,
@@ -468,12 +560,12 @@ where
     // A load that failed may have stopped half-way
     match loaded {
         Some(()) => Ok(()),
-        None => networks.reset(),
+        None => Ok(networks.reset()?),
     }
 }
 
 /// Persist `networks` into `kv`, under `key`.
-pub fn store_networks<N, K>(networks: N, key: u16, kv: K) -> Result<(), Error>
+pub fn store_networks<N, K>(networks: N, key: u16, kv: K) -> Result<(), NetworksError>
 where
     N: Networks,
     K: KvBlobStoreAccess,
@@ -482,11 +574,11 @@ where
 
     persist.store(key, |buf| networks.save(buf))?;
 
-    persist.run()
+    Ok(persist.run()?)
 }
 
 /// Reset `networks` and remove what is persisted for it in `kv`, under `key`.
-pub fn remove_networks<N, K>(mut networks: N, key: u16, kv: K) -> Result<(), Error>
+pub fn remove_networks<N, K>(mut networks: N, key: u16, kv: K) -> Result<(), NetworksError>
 where
     N: Networks,
     K: KvBlobStoreAccess,
@@ -498,7 +590,7 @@ where
 
     persist.remove(key)?;
 
-    persist.run()
+    Ok(persist.run()?)
 }
 
 /// A simple Thread TLV reader
@@ -513,14 +605,16 @@ impl<'a> ThreadTLV<'a> {
     }
 
     /// Get the Extended PAN ID from the operational dataset
-    pub fn ext_pan_id(&mut self) -> Result<&'a [u8], Error> {
+    ///
+    /// Fails with `InvalidValue` if the dataset has none.
+    pub fn ext_pan_id(&mut self) -> Result<&'a [u8], NetworksError> {
         const EXT_PAN_ID: u8 = 2;
 
         let ext_pan_id =
             self.find_map(|(tlv_type, tlv_value)| (tlv_type == EXT_PAN_ID).then_some(tlv_value));
 
         let Some(ext_pan_id) = ext_pan_id else {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworksErrorCode::InvalidValue.into());
         };
 
         Ok(ext_pan_id)
@@ -576,5 +670,70 @@ impl<'a> Iterator for ThreadTLV<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         self.next_tlv()
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    mod error {
+        use crate::dm::{DmError, DmErrorCode};
+        use crate::error::ErrorCode;
+        use crate::im::ImStatusErrorCode;
+        use crate::persist::{PersistError, PersistErrorCode};
+        use crate::tlv::{TlvError, TlvErrorCode};
+
+        use super::super::{NetworksError, NetworksErrorCode};
+
+        #[test]
+        fn code_is_one_byte() {
+            // `Persist` is the only variant with data, so the compiler can give
+            // the other codes values that the storage codes do not use
+            assert_eq!(core::mem::size_of::<NetworksErrorCode>(), 1);
+        }
+
+        #[test]
+        fn dm_error_has_the_status_of_the_legacy_code() {
+            let codes = [
+                NetworksErrorCode::NetworkIdNotFound,
+                NetworksErrorCode::DuplicateNetworkId,
+                NetworksErrorCode::OutOfRange,
+                NetworksErrorCode::BoundsExceeded,
+                NetworksErrorCode::WrongNetworkType,
+                NetworksErrorCode::InvalidValue,
+                NetworksErrorCode::BufferTooSmall,
+                NetworksErrorCode::Persist(PersistErrorCode::NoSpace),
+                NetworksErrorCode::Persist(PersistErrorCode::BufferTooSmall),
+                NetworksErrorCode::Persist(PersistErrorCode::Io),
+                NetworksErrorCode::Persist(PersistErrorCode::InvalidValue),
+            ];
+
+            for code in codes {
+                let status = ImStatusErrorCode::from(ErrorCode::from(code));
+
+                assert_eq!(
+                    DmError::from(NetworksError::from(code)).code(),
+                    DmErrorCode::Status(status)
+                );
+            }
+        }
+
+        #[test]
+        fn persist_and_tlv_errors_convert() {
+            let code = |err: NetworksError| err.code();
+
+            assert_eq!(
+                code(PersistError::new(PersistErrorCode::Io).into()),
+                NetworksErrorCode::Persist(PersistErrorCode::Io)
+            );
+            assert_eq!(
+                code(TlvError::new(TlvErrorCode::NoSpace).into()),
+                NetworksErrorCode::BufferTooSmall
+            );
+            assert_eq!(
+                code(TlvError::new(TlvErrorCode::TypeMismatch).into()),
+                NetworksErrorCode::InvalidValue
+            );
+        }
     }
 }

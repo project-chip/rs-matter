@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: the methods of `Networks` return `NetworksError`, which is now an error type with a `NetworksErrorCode`, rather than an enum with `Other(Error)`. `NetworksError` converts to `Error`, so `?` into a `Result<_, Error>` still compiles (#720)
+  * Breaking: the closures given to `Networks::networks`, `creds`, `next_creds` and `HandoverNetworks::for_each` no longer fail. The closures of `networks` and `for_each` return `ControlFlow<()>`, the others return nothing
+  * Breaking: `Persist::run` and `FabricPersist::run` return `PersistError`, rather than the legacy `Error`
+  * New: `NetworksError` converts to `DmError`
+  * `AddOrUpdateWiFiNetwork` and `AddOrUpdateThreadNetwork` answer credentials of the other network type with `INVALID_ACTION`, rather than `FAILURE`
+  * `CommissioningComplete` answers `FAILURE` when the networks do not fit in the buffer they are stored from, rather than no status
 * Breaking: embassy-sync 0.9. The sync primitives take a raw mutex that implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, rather than embassy-sync's `RawMutex` (#718)
   * Breaking: locking a blocking `Mutex` again from within its `lock` panics with embassy-sync's raw mutexes and with rs-matter's `NoopRawMutex`
   * Breaking: the blocking `Mutex::lock` hands out `&mut T`, so the `Cell`s and `RefCell`s inside rs-matter's mutexes are gone: `AttrDetails::cluster_status` and `CmdDetails::cluster_status` are `CellMutex<Option<NonZeroU8>>`, `NetCtlStateMutex` is `Mutex<NetCtlState>`, and `SharedKvBlobStore::new` and `UnitTestingHandler::new` take a mutex of the data itself

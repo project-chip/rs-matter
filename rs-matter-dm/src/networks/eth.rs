@@ -18,10 +18,11 @@
 //! This module contains the `Networks` trait implementation and the `NetCtl` trait implementation for Ethernet.
 
 use core::future::pending;
+use core::ops::ControlFlow;
 
 use crate::dm::clusters::net_comm::{
     self, NetCtl, NetCtlError, NetCtlStatus, NetworkCommissioningStatusEnum, NetworkScanInfo,
-    NetworkType, NetworksError, WirelessCreds,
+    NetworkType, NetworksError, NetworksErrorCode, WirelessCreds,
 };
 use crate::dm::clusters::wifi_diag::WirelessDiag;
 use crate::dm::networks::NetChangeNotif;
@@ -54,71 +55,74 @@ impl<'a> EthNetwork<'a> {
 }
 
 impl net_comm::Networks for EthNetwork<'_> {
-    fn max_networks(&self) -> Result<u8, Error> {
+    fn max_networks(&self) -> Result<u8, NetworksError> {
         Ok(1)
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
-        f(self.network_id.as_bytes())
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError> {
+        // One network: whether `f` stops does not matter
+        let _ = f(self.network_id.as_bytes());
+
+        Ok(())
     }
 
     fn creds(
         &self,
         _network_id: &[u8],
-        _f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        _f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn next_creds(
         &self,
         _last_network_id: Option<&[u8]>,
-        _f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
-    ) -> Result<bool, Error> {
-        Err(ErrorCode::InvalidAction.into())
+        _f: &mut dyn FnMut(&WirelessCreds),
+    ) -> Result<bool, NetworksError> {
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
-    fn enabled(&self) -> Result<bool, Error> {
+    fn enabled(&self) -> Result<bool, NetworksError> {
         Ok(true)
     }
 
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), NetworksError> {
         if enabled {
             Ok(())
         } else {
-            Err(ErrorCode::InvalidAction.into())
+            Err(NetworksErrorCode::WrongNetworkType.into())
         }
     }
 
     fn add_or_update(&mut self, _creds: &WirelessCreds<'_>) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn reorder(&mut self, _index: u8, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
     fn remove(&mut self, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetworksErrorCode::WrongNetworkType.into())
     }
 
-    fn managed(&self) -> Result<bool, Error> {
+    fn managed(&self) -> Result<bool, NetworksError> {
         Ok(true)
     }
 
-    fn set_managed(&mut self, _managed: bool) -> Result<(), Error> {
+    fn set_managed(&mut self, _managed: bool) -> Result<(), NetworksError> {
         Ok(())
     }
 
-    fn reset(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), NetworksError> {
         Ok(())
     }
 
-    fn load(&mut self, _data: &[u8]) -> Result<(), Error> {
+    fn load(&mut self, _data: &[u8]) -> Result<(), NetworksError> {
         Ok(())
     }
 
-    fn save(&self, _buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    fn save(&self, _buf: &mut [u8]) -> Result<Option<usize>, NetworksError> {
         Ok(None)
     }
 

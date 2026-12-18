@@ -18,16 +18,18 @@
 //! A module containing various types for managing Thread and Wifi networks.
 
 use core::fmt::{Debug, Display};
+use core::ops::ControlFlow;
 
 use crate::dm::clusters::net_comm::{
     self, NetCtlError, NetworkCommissioningStatusEnum, NetworkCommissioningStatusMap as _,
-    NetworkType, Networks, NetworksError, ThreadCapabilitiesBitmap, WirelessCreds,
+    NetworkType, Networks, NetworksError, NetworksErrorCode, ThreadCapabilitiesBitmap,
+    WirelessCreds,
 };
 use crate::dm::clusters::{thread_diag, wifi_diag};
 use crate::error::{Error, ErrorCode};
 use crate::fmt::Bytes;
 use crate::persist::{load_logged, KvBlobStore};
-use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, TlvErrorCode, ToTLV};
+use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, TlvError, TlvErrorCode, ToTLV};
 use crate::transport::network::btp::Btp;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::{Vec, WriteBuf};
@@ -76,13 +78,13 @@ pub trait WirelessNetwork: Send + for<'a> FromTLV<'a> + ToTLV {
     ///
     /// # Arguments
     /// - `creds`: The credentials of the network with which to initialize the type
-    fn init_from<'a>(creds: &'a WirelessCreds<'a>) -> impl Init<Self, Error> + 'a;
+    fn init_from<'a>(creds: &'a WirelessCreds<'a>) -> impl Init<Self, NetworksError> + 'a;
 
     /// Update the credentials of the network
     ///
     /// # Arguments
     /// - `creds`: The new credentials to set
-    fn update(&mut self, creds: &WirelessCreds<'_>) -> Result<(), Error>;
+    fn update(&mut self, creds: &WirelessCreds<'_>) -> Result<(), NetworksError>;
 
     /// Return the credentials of the network
     fn creds(&self) -> WirelessCreds<'_>;
@@ -190,7 +192,9 @@ where
     ) -> Result<(), Error> {
         self.reset();
 
-        match load_logged(&mut kv, key, buf, |data| self.load(data)) {
+        match load_logged(&mut kv, key, buf, |data| -> Result<(), Error> {
+            Ok(self.load(data)?)
+        }) {
             Ok(Some(())) => info!(
                 "Loaded {} wireless networks from storage",
                 self.networks.len()
@@ -222,7 +226,7 @@ where
         buf: &mut [u8],
     ) -> Result<Option<NetworkType>, Error> {
         match kv.load(key, buf)? {
-            Some(data) => Self::stored_net_type(data),
+            Some(data) => Ok(Self::stored_net_type(data)?),
             None => Ok(None),
         }
     }
@@ -236,7 +240,7 @@ where
     /// - `data`: The byte slice the state is stored in
     ///
     /// Returns `None` for such an older state without networks.
-    pub fn stored_net_type(data: &[u8]) -> Result<Option<NetworkType>, Error> {
+    pub fn stored_net_type(data: &[u8]) -> Result<Option<NetworkType>, TlvError> {
         let root = TLVElement::new(data);
 
         let networks = if let Ok(structure) = root.structure() {
@@ -266,7 +270,7 @@ where
     ///
     /// # Arguments
     /// - `data`: The byte slice to load the state from
-    pub fn load(&mut self, data: &[u8]) -> Result<(), Error> {
+    pub fn load(&mut self, data: &[u8]) -> Result<(), TlvError> {
         let root = TLVElement::new(data);
 
         self.networks.clear();
@@ -323,7 +327,7 @@ where
     /// - `buf`: The byte slice to store the state into
     ///
     /// Returns the number of bytes written into the buffer.
-    pub fn store(&self, buf: &mut [u8]) -> Result<usize, Error> {
+    pub fn store(&self, buf: &mut [u8]) -> Result<usize, TlvError> {
         let mut wb = WriteBuf::new(buf);
 
         wb.start_struct(&TLVTag::Anonymous)?;
@@ -343,16 +347,17 @@ where
     /// Iterate over the registered network credentials
     ///
     /// # Arguments
-    /// - `f`: A closure that will be called for each network registered in the storage
-    pub fn networks<F>(&self, mut f: F) -> Result<(), Error>
+    /// - `f`: A closure that will be called for each network registered in the storage, until it
+    ///   returns `ControlFlow::Break`
+    pub fn networks<F>(&self, mut f: F)
     where
-        F: FnMut(&T) -> Result<(), Error>,
+        F: FnMut(&T) -> ControlFlow<()>,
     {
         for network in self.networks.iter() {
-            f(network)?;
+            if f(network).is_break() {
+                break;
+            }
         }
-
-        Ok(())
     }
 
     /// Get the credentials of a network by its ID
@@ -364,7 +369,7 @@ where
     /// Returns the index of the network in the storage if the network exists, `NetworkError::NetworkIdNotFound` otherwise
     pub fn network<F>(&self, network_id: &[u8], f: F) -> Result<u8, NetworksError>
     where
-        F: FnOnce(&T) -> Result<(), Error>,
+        F: FnOnce(&T),
     {
         let networks = self
             .networks
@@ -373,11 +378,11 @@ where
             .find(|(_, network)| network.id() == network_id);
 
         if let Some((index, network)) = networks {
-            f(network)?;
+            f(network);
 
             Ok(index as _)
         } else {
-            Err(NetworksError::NetworkIdNotFound)
+            Err(NetworksErrorCode::NetworkIdNotFound.into())
         }
     }
 
@@ -386,9 +391,9 @@ where
     /// # Arguments
     /// - `after_network_id`: The ID of the network to get the next one after.
     ///   If no network with the provided network ID exists, the first network in the storage will be returned.
-    pub fn next_network<F>(&self, last_network_id: Option<&[u8]>, f: F) -> Result<bool, Error>
+    pub fn next_network<F>(&self, last_network_id: Option<&[u8]>, f: F) -> bool
     where
-        F: FnOnce(&T) -> Result<(), Error>,
+        F: FnOnce(&T),
     {
         if let Some(last_network_id) = last_network_id {
             info!(
@@ -410,8 +415,8 @@ where
             if let Some(network) = network {
                 info!("Trying with next network - ID: {}", network.display());
 
-                f(network)?;
-                return Ok(true);
+                f(network);
+                return true;
             }
         }
 
@@ -421,11 +426,11 @@ where
         if let Some(network) = self.networks.first() {
             info!("Trying with first network - ID: {}", network.display());
 
-            f(network)?;
-            Ok(true)
+            f(network);
+            true
         } else {
             info!("No networks available");
-            Ok(false)
+            false
         }
     }
 
@@ -444,8 +449,8 @@ where
         update: U,
     ) -> Result<u8, NetworksError>
     where
-        A: Init<T, Error>,
-        U: FnOnce(&mut T) -> Result<(), Error>,
+        A: Init<T, NetworksError>,
+        U: FnOnce(&mut T) -> Result<(), NetworksError>,
     {
         let unetwork = self
             .networks
@@ -473,11 +478,11 @@ where
                 T::display_id(network_id)
             );
 
-            Err(NetworksError::BoundsExceeded)
+            Err(NetworksErrorCode::BoundsExceeded.into())
         } else {
             // Add
             self.networks
-                .push_init(add, || ErrorCode::ResourceExhausted.into())?;
+                .push_init(add, || NetworksErrorCode::BoundsExceeded.into())?;
 
             // See the update branch above.
             self.managed = false;
@@ -524,11 +529,11 @@ where
                     index
                 );
 
-                Err(NetworksError::OutOfRange)?;
+                Err(NetworksErrorCode::OutOfRange)?;
             }
         } else {
             warn!("Network with ID {} not found", T::display_id(network_id));
-            Err(NetworksError::NetworkIdNotFound)?;
+            Err(NetworksErrorCode::NetworkIdNotFound)?;
         }
 
         Ok(index)
@@ -559,7 +564,7 @@ where
         } else {
             warn!("Network with ID {} not found", T::display_id(network_id));
 
-            Err(NetworksError::NetworkIdNotFound)
+            Err(NetworksErrorCode::NetworkIdNotFound.into())
         }
     }
 
@@ -589,7 +594,7 @@ where
     }
 
     /// The network type of a stored network type tag
-    fn net_type_of(tag: u32) -> Result<NetworkType, Error> {
+    fn net_type_of(tag: u32) -> Result<NetworkType, TlvError> {
         [
             NetworkType::Ethernet,
             NetworkType::Wifi,
@@ -597,7 +602,7 @@ where
         ]
         .into_iter()
         .find(|net_type| Self::net_type_tag(*net_type) == tag)
-        .ok_or_else(|| ErrorCode::InvalidData.into())
+        .ok_or_else(|| TlvError::new(TlvErrorCode::InvalidValue))
     }
 }
 
@@ -605,18 +610,20 @@ impl<const N: usize, T> Networks for WirelessNetworks<N, T>
 where
     T: WirelessNetwork + MaybeSendSync,
 {
-    fn max_networks(&self) -> Result<u8, Error> {
+    fn max_networks(&self) -> Result<u8, NetworksError> {
         Ok(N as _)
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
-        WirelessNetworks::networks(self, |network| f(network.id()))
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError> {
+        WirelessNetworks::networks(self, |network| f(network.id()));
+
+        Ok(())
     }
 
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&net_comm::WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&net_comm::WirelessCreds),
     ) -> Result<u8, NetworksError> {
         WirelessNetworks::network(self, network_id, |network| f(&network.creds()))
     }
@@ -624,16 +631,20 @@ where
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
-    ) -> Result<bool, Error> {
-        WirelessNetworks::next_network(self, last_network_id, |network| f(&network.creds()))
+        f: &mut dyn FnMut(&WirelessCreds),
+    ) -> Result<bool, NetworksError> {
+        Ok(WirelessNetworks::next_network(
+            self,
+            last_network_id,
+            |network| f(&network.creds()),
+        ))
     }
 
-    fn enabled(&self) -> Result<bool, Error> {
+    fn enabled(&self) -> Result<bool, NetworksError> {
         Ok(WirelessNetworks::enabled(self))
     }
 
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), NetworksError> {
         WirelessNetworks::set_enabled(self, enabled);
 
         Ok(())
@@ -656,28 +667,28 @@ where
         WirelessNetworks::remove(self, network_id)
     }
 
-    fn managed(&self) -> Result<bool, Error> {
+    fn managed(&self) -> Result<bool, NetworksError> {
         Ok(self.managed())
     }
 
-    fn set_managed(&mut self, managed: bool) -> Result<(), Error> {
+    fn set_managed(&mut self, managed: bool) -> Result<(), NetworksError> {
         WirelessNetworks::set_managed(self, managed);
 
         Ok(())
     }
 
-    fn reset(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), NetworksError> {
         WirelessNetworks::reset(self);
 
         Ok(())
     }
 
-    fn load(&mut self, data: &[u8]) -> Result<(), Error> {
-        WirelessNetworks::load(self, data)
+    fn load(&mut self, data: &[u8]) -> Result<(), NetworksError> {
+        Ok(WirelessNetworks::load(self, data)?)
     }
 
-    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
-        WirelessNetworks::store(self, buf).map(Some)
+    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, NetworksError> {
+        Ok(Some(WirelessNetworks::store(self, buf)?))
     }
 
     fn net_type(&self) -> Option<NetworkType> {
@@ -1228,7 +1239,9 @@ where
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use crate::dm::clusters::net_comm::{NetworksCell, NetworksError, WirelessCreds};
+    use core::ops::ControlFlow;
+
+    use crate::dm::clusters::net_comm::{NetworksCell, NetworksErrorCode, WirelessCreds};
     use crate::dm::networks::NetChangeNotif;
     use crate::utils::futures::block_on;
 
@@ -1245,9 +1258,8 @@ mod tests {
         let mut ids = Vec::new();
         nets.networks(|n| {
             ids.push(n.id().to_vec());
-            Ok(())
-        })
-        .unwrap();
+            ControlFlow::Continue(())
+        });
         ids
     }
 
@@ -1295,7 +1307,6 @@ mod tests {
             if let WirelessCreds::Wifi { pass: p, .. } = w.creds() {
                 pass.extend_from_slice(p);
             }
-            Ok(())
         })
         .unwrap();
         assert_eq!(pass, b"New");
@@ -1310,7 +1321,7 @@ mod tests {
             .unwrap();
 
         let err = nets.add_or_update(b"C", Wifi::init_from(&wifi_creds(b"C", b"p")), |_| Ok(()));
-        assert!(matches!(err, Err(NetworksError::BoundsExceeded)));
+        assert_eq!(err.unwrap_err().code(), NetworksErrorCode::BoundsExceeded);
     }
 
     #[test]
@@ -1329,10 +1340,10 @@ mod tests {
     #[test]
     fn remove_nonexistent() {
         let mut nets = WifiNetworks::<4>::new();
-        assert!(matches!(
-            nets.remove(b"X"),
-            Err(NetworksError::NetworkIdNotFound)
-        ));
+        assert_eq!(
+            nets.remove(b"X").unwrap_err().code(),
+            NetworksErrorCode::NetworkIdNotFound
+        );
     }
 
     // ── WirelessNetworks: reorder ──
@@ -1363,19 +1374,19 @@ mod tests {
         nets.add_or_update(b"A", Wifi::init_from(&wifi_creds(b"A", b"p")), |_| Ok(()))
             .unwrap();
 
-        assert!(matches!(
-            nets.reorder(5, b"A"),
-            Err(NetworksError::OutOfRange)
-        ));
+        assert_eq!(
+            nets.reorder(5, b"A").unwrap_err().code(),
+            NetworksErrorCode::OutOfRange
+        );
     }
 
     #[test]
     fn reorder_nonexistent() {
         let mut nets = WifiNetworks::<4>::new();
-        assert!(matches!(
-            nets.reorder(0, b"X"),
-            Err(NetworksError::NetworkIdNotFound)
-        ));
+        assert_eq!(
+            nets.reorder(0, b"X").unwrap_err().code(),
+            NetworksErrorCode::NetworkIdNotFound
+        );
     }
 
     // ── WirelessNetworks: next_network round-robin ──
@@ -1394,12 +1405,9 @@ mod tests {
 
         let get_next = |last: Option<&[u8]>| -> Option<Vec<u8>> {
             let mut result = None;
-            let found = nets
-                .next_network(last, |w| {
-                    result = Some(w.id().to_vec());
-                    Ok(())
-                })
-                .unwrap();
+            let found = nets.next_network(last, |w| {
+                result = Some(w.id().to_vec());
+            });
             if found {
                 result
             } else {
@@ -1419,7 +1427,7 @@ mod tests {
     #[test]
     fn next_network_empty_returns_false() {
         let nets = WifiNetworks::<4>::new();
-        let found = nets.next_network(None, |_| Ok(())).unwrap();
+        let found = nets.next_network(None, |_| {});
         assert!(!found);
     }
 
@@ -1589,7 +1597,7 @@ mod tests {
             networks
                 .networks(&mut |_info| {
                     count += 1;
-                    Ok(())
+                    ControlFlow::Continue(())
                 })
                 .unwrap();
             count
@@ -1631,7 +1639,6 @@ mod tests {
                         if let WirelessCreds::Wifi { ssid, .. } = creds {
                             result = Some(ssid.to_vec());
                         }
-                        Ok(())
                     })
                     .unwrap();
                 if found {
@@ -1724,12 +1731,10 @@ mod tests {
         let mut thread = ThreadNetworks::<4>::new();
         thread.load(&buf[..len]).unwrap();
         let mut count = 0;
-        thread
-            .networks(|_| {
-                count += 1;
-                Ok(())
-            })
-            .unwrap();
+        thread.networks(|_| {
+            count += 1;
+            ControlFlow::Continue(())
+        });
         assert_eq!(count, 0);
         assert!(!thread.managed());
     }

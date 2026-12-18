@@ -195,7 +195,7 @@ impl<const N: usize> Bindings<N> {
         self.state
             .lock(|state| persist.store_tlv(BINDINGS_KEY, &*state))?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// Validate a `TargetStruct` against spec and return a fully-built

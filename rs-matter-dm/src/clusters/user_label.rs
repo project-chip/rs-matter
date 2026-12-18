@@ -236,7 +236,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
         self.state
             .lock(|state| persist.store_tlv(USER_LABELS_KEY, &*state))?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// Run a closure with read-only access to the `LabelList` for

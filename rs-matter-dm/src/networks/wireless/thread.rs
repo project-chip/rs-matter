@@ -19,8 +19,7 @@
 
 use core::fmt::{Debug, Display};
 
-use crate::dm::clusters::net_comm::{NetworkType, WirelessCreds};
-use crate::error::{Error, ErrorCode};
+use crate::dm::clusters::net_comm::{NetworkType, NetworksError, NetworksErrorCode, WirelessCreds};
 use crate::tlv::{FromTLV, OctetsOwned, ToTLV};
 use crate::utils::init::{init, Init, IntoFallibleInit};
 use crate::utils::storage::Vec;
@@ -62,7 +61,7 @@ impl Thread {
     }
 
     /// Get the Extended PAN ID from the operational dataset
-    pub fn dataset_ext_pan_id(dataset_tlv: &[u8]) -> Result<&[u8], Error> {
+    pub fn dataset_ext_pan_id(dataset_tlv: &[u8]) -> Result<&[u8], NetworksError> {
         ThreadTLV::new(dataset_tlv).ext_pan_id()
     }
 
@@ -96,29 +95,29 @@ impl WirelessNetwork for Thread {
         DisplayId::Thread(id)
     }
 
-    fn init_from<'a>(creds: &'a WirelessCreds<'a>) -> impl Init<Self, Error> + 'a {
+    fn init_from<'a>(creds: &'a WirelessCreds<'a>) -> impl Init<Self, NetworksError> + 'a {
         Self::init().into_fallible().chain(move |network| {
             let WirelessCreds::Thread { dataset_tlv } = creds else {
-                return Err(ErrorCode::InvalidData.into());
+                return Err(NetworksErrorCode::WrongNetworkType.into());
             };
 
             network
                 .dataset
                 .vec
                 .extend_from_slice(dataset_tlv)
-                .map_err(|_| ErrorCode::InvalidData)?;
+                .map_err(|_| NetworksErrorCode::InvalidValue)?;
 
             Ok(())
         })
     }
 
-    fn update(&mut self, creds: &WirelessCreds<'_>) -> Result<(), Error> {
+    fn update(&mut self, creds: &WirelessCreds<'_>) -> Result<(), NetworksError> {
         let WirelessCreds::Thread { dataset_tlv } = creds else {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworksErrorCode::WrongNetworkType.into());
         };
 
         if dataset_tlv.len() > self.dataset.vec.capacity() {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworksErrorCode::InvalidValue.into());
         }
 
         self.dataset.vec.clear();

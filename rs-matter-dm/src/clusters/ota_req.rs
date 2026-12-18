@@ -380,7 +380,7 @@ impl Providers {
         self.state
             .lock(|state| persist.store_tlv(OTA_PROVIDERS_KEY, &state.default))?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// The number of configured default providers (across all fabrics).
@@ -859,7 +859,7 @@ impl<'a> OtaRequestorHandler<'a> {
 
         let mut persist = Persist::new(ctx.kv());
         persist.store_tlv(RUNNING_VERSION_KEY, dev.sw_ver)?;
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// Adapt this handler to the generic `rs-matter` `Handler` trait.

@@ -453,7 +453,7 @@ impl ClusterHandler for AclHandler<'_> {
             Ok(())
         })?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     fn handle_review_fabric_restrictions<P: TLVBuilderParent>(

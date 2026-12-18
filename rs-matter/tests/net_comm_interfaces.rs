@@ -20,6 +20,7 @@
 //! Commissioning instance owns its networks store and loads, reverts and
 //! persists it under its own KV key.
 
+use core::ops::ControlFlow;
 use std::sync::Mutex;
 
 use rand_core::Rng;
@@ -330,7 +331,7 @@ fn network_ids(networks: &impl Networks) -> Result<Vec<Vec<u8>>, Error> {
     networks.networks(&mut |id| {
         ids.push(id.to_vec());
 
-        Ok(())
+        ControlFlow::Continue(())
     })?;
 
     Ok(ids)
