@@ -1386,18 +1386,19 @@ where
         request: AddOrUpdateWiFiNetworkRequest<'_>,
         response: NetworkConfigResponseBuilder<P>,
     ) -> Result<P, Error> {
-        let (status, _, index) = NetworkCommissioningStatusEnum::map(
-            GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
-                self.networks.access(|networks| {
-                    let index = networks.add_or_update(&WirelessCreds::Wifi {
-                        ssid: request.ssid()?.0,
-                        pass: request.credentials()?.0,
-                    })?;
+        let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+            let creds = WirelessCreds::Wifi {
+                ssid: request.ssid()?.0,
+                pass: request.credentials()?.0,
+            };
 
-                    Ok(index)
-                })
-            }),
-        )?;
+            Ok::<_, Error>(
+                self.networks
+                    .access(|networks| networks.add_or_update(&creds)),
+            )
+        })?;
+
+        let (status, _, index) = NetworkCommissioningStatusEnum::map(result)?;
 
         self.apply_breadcrumb(&ctx, status, request.breadcrumb()?)?;
 
@@ -1413,17 +1414,18 @@ where
         request: AddOrUpdateThreadNetworkRequest<'_>,
         response: NetworkConfigResponseBuilder<P>,
     ) -> Result<P, Error> {
-        let (status, _, index) = NetworkCommissioningStatusEnum::map(
-            GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
-                self.networks.access(|networks| {
-                    let index = networks.add_or_update(&WirelessCreds::Thread {
-                        dataset_tlv: request.operational_dataset()?.0,
-                    })?;
+        let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+            let creds = WirelessCreds::Thread {
+                dataset_tlv: request.operational_dataset()?.0,
+            };
 
-                    Ok(index)
-                })
-            }),
-        )?;
+            Ok::<_, Error>(
+                self.networks
+                    .access(|networks| networks.add_or_update(&creds)),
+            )
+        })?;
+
+        let (status, _, index) = NetworkCommissioningStatusEnum::map(result)?;
 
         self.apply_breadcrumb(&ctx, status, request.breadcrumb()?)?;
 
@@ -1439,15 +1441,13 @@ where
         request: RemoveNetworkRequest<'_>,
         response: NetworkConfigResponseBuilder<P>,
     ) -> Result<P, Error> {
-        let (status, _, index) = NetworkCommissioningStatusEnum::map(
-            GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
-                self.networks.access(|networks| {
-                    let index = networks.remove(request.network_id()?.0)?;
+        let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+            let network_id = request.network_id()?.0;
 
-                    Ok(index)
-                })
-            }),
-        )?;
+            Ok::<_, Error>(self.networks.access(|networks| networks.remove(network_id)))
+        })?;
+
+        let (status, _, index) = NetworkCommissioningStatusEnum::map(result)?;
 
         self.apply_breadcrumb(&ctx, status, request.breadcrumb()?)?;
 
@@ -1479,34 +1479,36 @@ where
             NetworkType::Thread => {
                 let mut dataset_len = 0;
 
-                let (status, err_code, _) = NetworkCommissioningStatusEnum::map(
-                    GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
-                        self.networks.access(|networks| {
-                            let mut copy = |creds: &WirelessCreds| -> Result<(), Error> {
-                                let WirelessCreds::Thread { dataset_tlv } = creds else {
-                                    error!("Thread creds expected");
-                                    return Err(ErrorCode::InvalidAction.into());
-                                };
+                let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+                    let network_id = request.network_id()?.0;
 
-                                if dataset_tlv.len() > buf.len() {
-                                    error!("Dataset too large");
-                                    return Err(ErrorCode::ConstraintError.into());
-                                }
-
-                                buf[..dataset_tlv.len()].copy_from_slice(dataset_tlv);
-                                dataset_len = dataset_tlv.len();
-
-                                Ok(())
+                    self.networks.access(|networks| {
+                        let mut copy = |creds: &WirelessCreds| -> Result<(), Error> {
+                            let WirelessCreds::Thread { dataset_tlv } = creds else {
+                                error!("Thread creds expected");
+                                return Err(ErrorCode::InvalidAction.into());
                             };
 
-                            let mut copied = Ok(());
+                            if dataset_tlv.len() > buf.len() {
+                                error!("Dataset too large");
+                                return Err(ErrorCode::ConstraintError.into());
+                            }
 
-                            let index = networks.creds(request.network_id()?.0, &mut |creds| {
-                                copied = copy(creds)
-                            })?;
+                            buf[..dataset_tlv.len()].copy_from_slice(dataset_tlv);
+                            dataset_len = dataset_tlv.len();
 
-                            copied?;
+                            Ok(())
+                        };
 
+                        let mut copied = Ok(());
+
+                        let found = networks.creds(network_id, &mut |creds| copied = copy(creds));
+
+                        copied?;
+
+                        // The result of the networks is returned inside the
+                        // `Ok`, for `NetworkCommissioningStatusEnum::map`.
+                        Ok::<_, Error>(found.and_then(|index| {
                             // `ConnectNetwork` is a staged, fail-safe-gated
                             // change like the list mutations: flip the store
                             // to unmanaged so the `WirelessMgr` stands down
@@ -1518,9 +1520,11 @@ where
                             networks.set_enabled(true)?;
 
                             Ok(index)
-                        })
-                    }),
-                )?;
+                        }))
+                    })
+                })?;
+
+                let (status, err_code, _) = NetworkCommissioningStatusEnum::map(result)?;
 
                 let creds = WirelessCreds::Thread {
                     dataset_tlv: &buf[..dataset_len],
@@ -1533,50 +1537,54 @@ where
                 let mut ssid_len = 0;
                 let mut pass_len = 0;
 
-                let (status, err_code, _) = NetworkCommissioningStatusEnum::map(
-                    GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
-                        self.networks.access(|networks| {
-                            let mut copy = |creds: &WirelessCreds| -> Result<(), Error> {
-                                let WirelessCreds::Wifi { ssid, pass } = creds else {
-                                    error!("Wifi creds expected");
-                                    return Err(ErrorCode::InvalidAction.into());
-                                };
+                let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+                    let network_id = request.network_id()?.0;
 
-                                if ssid.len() > ssid_buf.len() {
-                                    error!("SSID too large");
-                                    return Err(ErrorCode::ConstraintError.into());
-                                }
-
-                                if pass.len() > pass_buf.len() {
-                                    error!("Password too large");
-                                    return Err(ErrorCode::ConstraintError.into());
-                                }
-
-                                ssid_buf[..ssid.len()].copy_from_slice(ssid);
-                                ssid_len = ssid.len();
-                                pass_buf[..pass.len()].copy_from_slice(pass);
-                                pass_len = pass.len();
-
-                                Ok(())
+                    self.networks.access(|networks| {
+                        let mut copy = |creds: &WirelessCreds| -> Result<(), Error> {
+                            let WirelessCreds::Wifi { ssid, pass } = creds else {
+                                error!("Wifi creds expected");
+                                return Err(ErrorCode::InvalidAction.into());
                             };
 
-                            let mut copied = Ok(());
+                            if ssid.len() > ssid_buf.len() {
+                                error!("SSID too large");
+                                return Err(ErrorCode::ConstraintError.into());
+                            }
 
-                            let index = networks.creds(request.network_id()?.0, &mut |creds| {
-                                copied = copy(creds)
-                            })?;
+                            if pass.len() > pass_buf.len() {
+                                error!("Password too large");
+                                return Err(ErrorCode::ConstraintError.into());
+                            }
 
-                            copied?;
+                            ssid_buf[..ssid.len()].copy_from_slice(ssid);
+                            ssid_len = ssid.len();
+                            pass_buf[..pass.len()].copy_from_slice(pass);
+                            pass_len = pass.len();
 
+                            Ok(())
+                        };
+
+                        let mut copied = Ok(());
+
+                        let found = networks.creds(network_id, &mut |creds| copied = copy(creds));
+
+                        copied?;
+
+                        // The result of the networks is returned inside the
+                        // `Ok`, for `NetworkCommissioningStatusEnum::map`.
+                        Ok::<_, Error>(found.and_then(|index| {
                             // As for the Thread branch: `ConnectNetwork` is a
                             // staged, fail-safe-gated change.
                             networks.set_managed(false)?;
                             networks.set_enabled(true)?;
 
                             Ok(index)
-                        })
-                    }),
-                )?;
+                        }))
+                    })
+                })?;
+
+                let (status, err_code, _) = NetworkCommissioningStatusEnum::map(result)?;
 
                 let creds = WirelessCreds::Wifi {
                     ssid: &ssid_buf[..ssid_len],
@@ -1617,16 +1625,17 @@ where
         request: ReorderNetworkRequest<'_>,
         response: NetworkConfigResponseBuilder<P>,
     ) -> Result<P, Error> {
-        let (status, _, index) = NetworkCommissioningStatusEnum::map(
-            GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
-                self.networks.access(|networks| {
-                    let index =
-                        networks.reorder(request.network_index()? as _, request.network_id()?.0)?;
+        let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+            let index = request.network_index()? as _;
+            let network_id = request.network_id()?.0;
 
-                    Ok(index)
-                })
-            }),
-        )?;
+            Ok::<_, Error>(
+                self.networks
+                    .access(|networks| networks.reorder(index, network_id)),
+            )
+        })?;
+
+        let (status, _, index) = NetworkCommissioningStatusEnum::map(result)?;
 
         self.apply_breadcrumb(&ctx, status, request.breadcrumb()?)?;
 

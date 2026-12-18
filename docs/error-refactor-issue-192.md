@@ -2151,7 +2151,7 @@ The rest of `rs-matter-dm` is converted in the `dm` step (13).
 ### Plan
 
 Each commit builds and passes the checks of "Working on a step". `bloat-check`
-is measured before commit 1 and after commits 2, 5 and 7.
+is measured before commit 1 and after commits 2, 5 and 6.
 
 1. Done. The closures of `networks`, `creds`, `next_creds` and
    `HandoverNetworks::for_each` no longer fail (see "The closures"). The
@@ -2232,8 +2232,18 @@ is measured before commit 1 and after commits 2, 5 and 7.
 5. Done. `load_networks`, `store_networks` and `remove_networks` return
    `NetworksError`, and so do `HandoverNetworks::for_each` and `is_empty`, and
    `stage_networks`, in `handover.rs`.
-6. Remove the temporary conversion from the legacy `Error`.
-7. Add `From<NetworksError> for DmError`, with the test of the statuses, as
-   in step 8.
-8. Replace this section with the record of the step, and update the
+6. Done. Remove the temporary conversion from the legacy `Error`. Add
+   `From<NetworksError> for DmError`, with the test of the statuses, as in
+   step 8.
+
+   `From<NetworksError> for DmError` gives `NOT_FOUND` for
+   `NetworkIdNotFound`, `INVALID_ACTION` for `WrongNetworkType`,
+   `RESOURCE_EXHAUSTED` for a full storage (`Persist(NoSpace)`), and
+   `FAILURE` for the other codes. These are the statuses of the legacy codes.
+
+   `store_networks` and `remove_networks` still call `Persist::run`, which
+   returns the legacy `Error` (see "Left for later" in the step 7d record).
+   `run` does nothing today, but it is meant to be called at the end, so the
+   call stays. Its error becomes `Persist(Io)`, with a TODO.
+7. Replace this section with the record of the step, and update the
    changelog.

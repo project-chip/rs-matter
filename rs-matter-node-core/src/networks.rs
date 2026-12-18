@@ -23,7 +23,9 @@ use core::ops::ControlFlow;
 
 use rs_matter_tlv::{TlvError, TlvErrorCode};
 
-use crate::error::{Error, ErrorCode};
+use crate::dm::{DmError, DmErrorCode};
+use crate::error::ErrorCode;
+use crate::im::ImStatusErrorCode;
 use crate::persist::{KvBlobStoreAccess, Persist, PersistError, PersistErrorCode};
 use crate::utils::sync::MaybeSendSync;
 
@@ -177,20 +179,35 @@ rs_matter_utils::error_from!(TlvError => NetworksError, |err| {
     err.convert(code).into()
 });
 
-// TODO: Remove in commit 6 of step 8b, once the implementations of `Networks`
-// no longer raise the legacy `Error`.
-//
-// The closures given to the methods no longer return an error, so this only
-// meets the errors of the implementations themselves.
-rs_matter_utils::error_from!(Error => NetworksError, |err| {
-    let code = match err.code() {
-        ErrorCode::InvalidAction => NetworksErrorCode::WrongNetworkType,
-        ErrorCode::BufferTooSmall | ErrorCode::NoSpace => NetworksErrorCode::BufferTooSmall,
-        _ => NetworksErrorCode::InvalidValue,
-    };
+/// For the cluster handlers of `rs-matter-dm`: each code becomes the status
+/// that the peer gets for it.
+///
+/// The commands of the Network Commissioning cluster answer some codes with a
+/// status code of their cluster, e.g. `NetworkIdNotFound`. Those codes become
+/// `NOT_FOUND` or `FAILURE` here: the handlers pick the cluster's status code
+/// before they convert.
+impl From<NetworksErrorCode> for DmErrorCode {
+    fn from(value: NetworksErrorCode) -> Self {
+        let status = match value {
+            NetworksErrorCode::NetworkIdNotFound => ImStatusErrorCode::NotFound,
+            NetworksErrorCode::WrongNetworkType => ImStatusErrorCode::InvalidAction,
+            NetworksErrorCode::Persist(PersistErrorCode::NoSpace) => {
+                ImStatusErrorCode::ResourceExhausted
+            }
+            NetworksErrorCode::DuplicateNetworkId
+            | NetworksErrorCode::OutOfRange
+            | NetworksErrorCode::BoundsExceeded
+            | NetworksErrorCode::InvalidValue
+            | NetworksErrorCode::BufferTooSmall
+            | NetworksErrorCode::Persist(_) => ImStatusErrorCode::Failure,
+        };
 
-    err.convert(code).into()
-});
+        DmErrorCode::Status(status)
+    }
+}
+
+// With `alloc` and `backtrace`, the `NetworksError` is kept as the source.
+rs_matter_utils::error_from!(NetworksError => DmError);
 
 /// Trait for managing networks' credentials storage
 pub trait Networks: MaybeSendSync {
@@ -557,7 +574,11 @@ where
 
     persist.store(key, |buf| networks.save(buf))?;
 
-    Ok(persist.run()?)
+    // TODO: `Persist::run` returns the legacy `Error` until it is converted.
+    persist.run().map_err(|err| -> NetworksError {
+        err.convert(NetworksErrorCode::Persist(PersistErrorCode::Io))
+            .into()
+    })
 }
 
 /// Reset `networks` and remove what is persisted for it in `kv`, under `key`.
@@ -573,7 +594,11 @@ where
 
     persist.remove(key)?;
 
-    Ok(persist.run()?)
+    // TODO: `Persist::run` returns the legacy `Error` until it is converted.
+    persist.run().map_err(|err| -> NetworksError {
+        err.convert(NetworksErrorCode::Persist(PersistErrorCode::Io))
+            .into()
+    })
 }
 
 /// A simple Thread TLV reader
@@ -660,7 +685,9 @@ impl<'a> Iterator for ThreadTLV<'a> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     mod error {
-        use crate::error::{Error, ErrorCode};
+        use crate::dm::{DmError, DmErrorCode};
+        use crate::error::ErrorCode;
+        use crate::im::ImStatusErrorCode;
         use crate::persist::{PersistError, PersistErrorCode};
         use crate::tlv::{TlvError, TlvErrorCode};
 
@@ -674,7 +701,33 @@ mod tests {
         }
 
         #[test]
-        fn persist_tlv_and_legacy_errors_convert() {
+        fn dm_error_has_the_status_of_the_legacy_code() {
+            let codes = [
+                NetworksErrorCode::NetworkIdNotFound,
+                NetworksErrorCode::DuplicateNetworkId,
+                NetworksErrorCode::OutOfRange,
+                NetworksErrorCode::BoundsExceeded,
+                NetworksErrorCode::WrongNetworkType,
+                NetworksErrorCode::InvalidValue,
+                NetworksErrorCode::BufferTooSmall,
+                NetworksErrorCode::Persist(PersistErrorCode::NoSpace),
+                NetworksErrorCode::Persist(PersistErrorCode::BufferTooSmall),
+                NetworksErrorCode::Persist(PersistErrorCode::Io),
+                NetworksErrorCode::Persist(PersistErrorCode::InvalidValue),
+            ];
+
+            for code in codes {
+                let status = ImStatusErrorCode::from(ErrorCode::from(code));
+
+                assert_eq!(
+                    DmError::from(NetworksError::from(code)).code(),
+                    DmErrorCode::Status(status)
+                );
+            }
+        }
+
+        #[test]
+        fn persist_and_tlv_errors_convert() {
             let code = |err: NetworksError| err.code();
 
             assert_eq!(
@@ -687,14 +740,6 @@ mod tests {
             );
             assert_eq!(
                 code(TlvError::new(TlvErrorCode::TypeMismatch).into()),
-                NetworksErrorCode::InvalidValue
-            );
-            assert_eq!(
-                code(Error::new(ErrorCode::InvalidAction).into()),
-                NetworksErrorCode::WrongNetworkType
-            );
-            assert_eq!(
-                code(Error::new(ErrorCode::InvalidData).into()),
                 NetworksErrorCode::InvalidValue
             );
         }
