@@ -1222,7 +1222,7 @@ where
             })
         })?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     async fn handle_scan_networks<P: TLVBuilderParent>(

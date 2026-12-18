@@ -403,7 +403,7 @@ impl LitIcd {
             Ok::<_, Error>(())
         })?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     // --- Check-In counter ---

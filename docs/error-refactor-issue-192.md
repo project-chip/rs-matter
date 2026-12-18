@@ -1803,7 +1803,8 @@ the 11 `?` in the two stores would need a `map_err`, for the same result.
 
 - `Persist::run` returns the legacy `Error`. It does nothing, and is called in
   about 45 places. Remove it, or give it `PersistError`, when the crates that
-  call it are converted.
+  call it are converted. Done in step 8b: it returns `PersistError`. Only 16
+  calls had to change; the others use `?`.
 
 ## `rs-matter-node-core` (step 8)
 
@@ -2244,6 +2245,8 @@ is measured before commit 1 and after commits 2, 5 and 6.
    `store_networks` and `remove_networks` still call `Persist::run`, which
    returns the legacy `Error` (see "Left for later" in the step 7d record).
    `run` does nothing today, but it is meant to be called at the end, so the
-   call stays. Its error becomes `Persist(Io)`, with a TODO.
-7. Replace this section with the record of the step, and update the
+   call stays. Its error becomes `Persist(Io)`, with a TODO, until commit 7.
+7. Done. `Persist::run` returns `PersistError`. The calls that return its
+   result directly become `Ok(persist.run()?)`. The `PersistError` bridge gives the legacy code with the same value, so this costs no flash.
+8. Replace this section with the record of the step, and update the
    changelog.

@@ -533,7 +533,7 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
         self.state
             .lock(|state| persist.store_tlv(TIME_ZONE_KEY, &state.data))?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// The current change generation; bumped on every accepted mutation.

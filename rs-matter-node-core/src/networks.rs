@@ -574,11 +574,7 @@ where
 
     persist.store(key, |buf| networks.save(buf))?;
 
-    // TODO: `Persist::run` returns the legacy `Error` until it is converted.
-    persist.run().map_err(|err| -> NetworksError {
-        err.convert(NetworksErrorCode::Persist(PersistErrorCode::Io))
-            .into()
-    })
+    Ok(persist.run()?)
 }
 
 /// Reset `networks` and remove what is persisted for it in `kv`, under `key`.
@@ -594,11 +590,7 @@ where
 
     persist.remove(key)?;
 
-    // TODO: `Persist::run` returns the legacy `Error` until it is converted.
-    persist.run().map_err(|err| -> NetworksError {
-        err.convert(NetworksErrorCode::Persist(PersistErrorCode::Io))
-            .into()
-    })
+    Ok(persist.run()?)
 }
 
 /// A simple Thread TLV reader
