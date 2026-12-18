@@ -36,7 +36,7 @@ use crate::dm::{
 };
 use crate::error::{Error, ErrorCode};
 use crate::im::EventPriority;
-use crate::persist::Persist;
+use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{
     Nullable, NullableBuilder, Octets, OctetsBuilder, TLVBuilder, TLVBuilderParent, TLVTag,
     TLVWrite, ToTLVArrayBuilder, ToTLVBuilder,
@@ -819,8 +819,36 @@ impl<'a, N, T> NetCommHandler<'a, N, T> {
         })
     }
 
+    /// Load the committed networks from `kv`, and tell the controller whether
+    /// the interface is enabled.
+    fn reload<K>(&self, kv: K) -> Result<(), NetworksError>
+    where
+        N: Networks,
+        T: NetCtl,
+        K: KvBlobStoreAccess,
+    {
+        self.networks
+            .access(|networks| load_networks(networks, self.networks_key, kv))?;
+
+        self.apply_enabled()
+    }
+
+    /// Remove the networks, also from `kv`, and tell the controller whether the
+    /// interface is enabled.
+    fn remove_all<K>(&self, kv: K) -> Result<(), NetworksError>
+    where
+        N: Networks,
+        T: NetCtl,
+        K: KvBlobStoreAccess,
+    {
+        self.networks
+            .access(|networks| remove_networks(networks, self.networks_key, kv))?;
+
+        self.apply_enabled()
+    }
+
     /// Tell the controller whether the interface is enabled, as recorded in the store.
-    fn apply_enabled(&self) -> Result<(), Error>
+    fn apply_enabled(&self) -> Result<(), NetworksError>
     where
         N: Networks,
         T: NetCtl,
@@ -906,12 +934,7 @@ where
 
     fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
         match op {
-            LifecycleOp::Startup => {
-                self.networks
-                    .access(|networks| load_networks(networks, self.networks_key, ctx.kv()))?;
-
-                self.apply_enabled()
-            }
+            LifecycleOp::Startup => Ok(self.reload(ctx.kv())?),
             LifecycleOp::FabricRemoval { .. }
                 if !self.comm_policy.remove_networks_on_last_fabric()
                     || self.matter.has_fabrics() =>
@@ -919,25 +942,19 @@ where
                 Ok(())
             }
             LifecycleOp::FactoryReset | LifecycleOp::FabricRemoval { .. } => {
-                self.networks
-                    .access(|networks| remove_networks(networks, self.networks_key, ctx.kv()))?;
-
-                self.apply_enabled()?;
+                self.remove_all(ctx.kv())?;
 
                 ctx.notify_cluster_changed(self.endpoint_id, FULL_CLUSTER.id);
 
                 Ok(())
             }
-            LifecycleOp::FailSafeCommit => self.networks.access(|networks| {
+            LifecycleOp::FailSafeCommit => Ok(self.networks.access(|networks| {
                 networks.set_managed(true)?;
 
-                Ok(store_networks(networks, self.networks_key, ctx.kv())?)
-            }),
+                store_networks(networks, self.networks_key, ctx.kv())
+            })?),
             LifecycleOp::FailSafeExpiry => {
-                self.networks
-                    .access(|networks| load_networks(networks, self.networks_key, ctx.kv()))?;
-
-                self.apply_enabled()?;
+                self.reload(ctx.kv())?;
 
                 ctx.notify_cluster_changed(self.endpoint_id, FULL_CLUSTER.id);
 
@@ -1208,18 +1225,22 @@ where
         let mut persist = Persist::new(ctx.kv());
 
         ctx.transaction_id().with_state(self.matter, |state| {
-            self.networks.access(|networks| {
-                networks.set_enabled(value)?;
+            let stored = self
+                .networks
+                .access(|networks| -> Result<(), NetworksError> {
+                    networks.set_enabled(value)?;
 
-                // Under an armed fail-safe the change is staged: `FailSafeCommit`
-                // persists it and `FailSafeExpiry` reverts it, which recovers an
-                // interface disabled by the administrator talking over it
-                if !state.failsafe.is_armed() {
-                    persist.store(self.networks_key, |buf| networks.save(buf))?;
-                }
+                    // Under an armed fail-safe the change is staged: `FailSafeCommit`
+                    // persists it and `FailSafeExpiry` reverts it, which recovers an
+                    // interface disabled by the administrator talking over it
+                    if !state.failsafe.is_armed() {
+                        persist.store(self.networks_key, |buf| networks.save(buf))?;
+                    }
 
-                Ok(())
-            })
+                    Ok(())
+                });
+
+            Ok::<_, Error>(stored?)
         })?;
 
         Ok(persist.run()?)
