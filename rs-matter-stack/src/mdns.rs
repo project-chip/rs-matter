@@ -15,13 +15,19 @@
  *    limitations under the License.
  */
 
+use core::fmt::Write as _;
 use core::future::Future;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV6};
 
 use rs_matter_crypto::Crypto;
 use rs_matter_node::Matter;
-use rs_matter_transport::network::mdns::builtin::BuiltinMdns;
-use rs_matter_utils::error::Error;
+use rs_matter_transport::network::mdns::builtin::{BuiltinMdns, Host, SharedBuiltinMdns};
+use rs_matter_transport::network::mdns::{
+    MDNS_IPV4_BROADCAST_ADDR, MDNS_IPV6_BROADCAST_ADDR, MDNS_PORT,
+};
+use rs_matter_transport::network::NetworkMulticast;
+use rs_matter_transport::TransportHost;
+use rs_matter_utils::error::{Error, ErrorCode};
 use rs_matter_utils::storage::String;
 use rs_matter_utils::sync::MaybeSend;
 
@@ -104,13 +110,78 @@ impl Mdns for BuiltinMdns {
         C: Crypto,
         S: NetStack,
     {
-        use core::fmt::Write as _;
+        let mut socket = net_stack
+            .bind(
+                SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::UNSPECIFIED, MDNS_PORT, 0, 0)),
+                ipv4,
+                interface,
+            )
+            .await?;
 
-        use rs_matter_transport::network::mdns::builtin::Host;
-        use rs_matter_transport::network::mdns::{
-            MDNS_IPV4_BROADCAST_ADDR, MDNS_IPV6_BROADCAST_ADDR, MDNS_PORT,
-        };
-        use rs_matter_transport::network::NetworkMulticast;
+        let (send, recv, mut multicast) = socket.split();
+
+        multicast.join(IpAddr::V4(MDNS_IPV4_BROADCAST_ADDR)).await?;
+        multicast.join(IpAddr::V6(MDNS_IPV6_BROADCAST_ADDR)).await?;
+
+        let hostname = hostname(mac);
+
+        BuiltinMdns::run(
+            self,
+            send,
+            recv,
+            &Host {
+                hostname: &hostname,
+                ip: ipv4,
+                ipv6,
+            },
+            Some(ipv4),
+            Some(interface),
+            matter,
+            crypto,
+        )
+        .await
+    }
+}
+
+/// The [`Mdns`] of one stack on a [`SharedBuiltinMdns`] responder, shared with
+/// the stacks of other nodes on the same host.
+///
+/// Give each stack one, made with its own node, all on the same responder.
+pub struct SharedMdns<'r, 'a, const N: usize> {
+    mdns: &'r SharedBuiltinMdns<'a, N>,
+    node: &'a dyn TransportHost,
+}
+
+impl<'r, 'a, const N: usize> SharedMdns<'r, 'a, N> {
+    /// Create the [`Mdns`] of the stack of `node`, on the shared responder `mdns`.
+    pub const fn new(mdns: &'r SharedBuiltinMdns<'a, N>, node: &'a dyn TransportHost) -> Self {
+        Self { mdns, node }
+    }
+}
+
+impl<const N: usize> Mdns for SharedMdns<'_, '_, N> {
+    async fn run<C, S>(
+        &mut self,
+        matter: &Matter<'_>,
+        crypto: &C,
+        net_stack: &S,
+        mac: &[u8],
+        ipv4: Ipv4Addr,
+        ipv6: &[Ipv6Addr],
+        interface: u32,
+    ) -> Result<(), Error>
+    where
+        C: Crypto,
+        S: NetStack,
+    {
+        // Serving another node would leave the one of this stack unserved
+        if !core::ptr::addr_eq(self.node, matter) {
+            return Err(ErrorCode::InvalidArgument.into());
+        }
+
+        // Bind only once it is this node's turn: an idle socket on the same port
+        // could take the packets of the one in use
+        let mut turn = self.mdns.wait_turn(self.node).await?;
 
         let mut socket = net_stack
             .bind(
@@ -125,37 +196,9 @@ impl Mdns for BuiltinMdns {
         multicast.join(IpAddr::V4(MDNS_IPV4_BROADCAST_ADDR)).await?;
         multicast.join(IpAddr::V6(MDNS_IPV6_BROADCAST_ADDR)).await?;
 
-        let mut hostname = String::<16>::new();
-        if mac.len() == 6 {
-            write_unwrap!(
-                hostname,
-                "{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
-                mac[0],
-                mac[1],
-                mac[2],
-                mac[3],
-                mac[4],
-                mac[5]
-            );
-        } else if mac.len() == 8 {
-            write_unwrap!(
-                hostname,
-                "{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
-                mac[0],
-                mac[1],
-                mac[2],
-                mac[3],
-                mac[4],
-                mac[5],
-                mac[6],
-                mac[7]
-            );
-        } else {
-            panic!("Invalid MAC address length: should be 6 or 8 bytes");
-        }
+        let hostname = hostname(mac);
 
-        BuiltinMdns::run(
-            self,
+        turn.run(
             send,
             recv,
             &Host {
@@ -165,7 +208,6 @@ impl Mdns for BuiltinMdns {
             },
             Some(ipv4),
             Some(interface),
-            matter,
             crypto,
         )
         .await
@@ -251,4 +293,38 @@ impl Mdns for rs_matter_transport::network::mdns::astro::AstroMdns {
     {
         Self::run(self, matter).await
     }
+}
+
+/// The mDNS host name made of `mac`, a 6- or 8-byte MAC address
+fn hostname(mac: &[u8]) -> String<16> {
+    let mut hostname = String::<16>::new();
+    if mac.len() == 6 {
+        write_unwrap!(
+            hostname,
+            "{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+            mac[0],
+            mac[1],
+            mac[2],
+            mac[3],
+            mac[4],
+            mac[5]
+        );
+    } else if mac.len() == 8 {
+        write_unwrap!(
+            hostname,
+            "{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}",
+            mac[0],
+            mac[1],
+            mac[2],
+            mac[3],
+            mac[4],
+            mac[5],
+            mac[6],
+            mac[7]
+        );
+    } else {
+        panic!("Invalid MAC address length: should be 6 or 8 bytes");
+    }
+
+    hostname
 }
