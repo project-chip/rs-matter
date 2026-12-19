@@ -462,7 +462,7 @@ pub struct SharedBuiltinMdns<'a, const N: usize> {
     // Its only waiter is the node whose turn it is
     registry: Signal<Registry<'a, N>>,
     // Its waiters are the nodes, which may run in different tasks
-    turn: IfMultiMutex<SlotServices<N>>,
+    turn: IfMultiMutex<SlotServices<'a, N>>,
 }
 
 impl<'a, const N: usize> SharedBuiltinMdns<'a, N> {
@@ -562,11 +562,11 @@ impl<const N: usize> Default for SharedBuiltinMdns<'_, N> {
 pub struct SharedBuiltinMdnsTurn<'r, 'a, const N: usize> {
     // Dropped before `services`, so that the next turn does not find the node
     registration: Registration<'r, 'a, N>,
-    services: IfMultiMutexGuard<'r, SlotServices<N>>,
+    services: IfMultiMutexGuard<'r, SlotServices<'a, N>>,
     node: &'a dyn TransportHost,
 }
 
-impl<const N: usize> SharedBuiltinMdnsTurn<'_, '_, N> {
+impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
     /// Run the responder + querier for all registered nodes.
     ///
     /// The same as [`BuiltinMdns::run`], for each of the nodes. The mDNS
@@ -597,6 +597,8 @@ impl<const N: usize> SharedBuiltinMdnsTurn<'_, '_, N> {
                 (false, registry.nodes)
             });
 
+            self.services.assign(&nodes);
+
             let changed = registry.wait(|registry| registry.changed.then_some(()));
 
             let serve = Self::serve(
@@ -620,7 +622,7 @@ impl<const N: usize> SharedBuiltinMdnsTurn<'_, '_, N> {
     /// Serve the `nodes` of the slots, receiving into the RX buffer of `rx_node`
     #[allow(clippy::too_many_arguments)]
     async fn serve<S, R, C>(
-        services: &mut SlotServices<N>,
+        services: &mut SlotServices<'a, N>,
         send: S,
         recv: R,
         host: &Host<'_>,
@@ -635,16 +637,6 @@ impl<const N: usize> SharedBuiltinMdnsTurn<'_, '_, N> {
         R: NetworkReceive,
         C: Crypto,
     {
-        for ((node, cur), new) in nodes.iter().zip(&mut services.cur).zip(&mut services.new) {
-            new.clear();
-
-            if let Some(node) = node {
-                load_services(*node, cur)?;
-            } else {
-                cur.clear();
-            }
-        }
-
         // Its waiters are the branches of the `select4` below, so they share one waker.
         let send = IfMutex::new((send, &mut services.new));
 
@@ -1038,14 +1030,17 @@ impl<const N: usize> Drop for Registration<'_, '_, N> {
 
 /// The services of the nodes of a [`SharedBuiltinMdns`] by slot, last announced
 /// and live
-struct SlotServices<const N: usize> {
+struct SlotServices<'a, const N: usize> {
+    /// The node whose services `cur` holds
+    owners: [Option<&'a dyn TransportHost>; N],
     cur: [Services; N],
     new: [Services; N],
 }
 
-impl<const N: usize> SlotServices<N> {
+impl<'a, const N: usize> SlotServices<'a, N> {
     const fn new() -> Self {
         Self {
+            owners: [None; N],
             cur: [const { Vec::new() }; N],
             new: [const { Vec::new() }; N],
         }
@@ -1053,9 +1048,35 @@ impl<const N: usize> SlotServices<N> {
 
     fn init() -> impl Init<Self> {
         init!(Self {
+            owners: [None; N],
             cur <- init_array_from_fn(|_| Vec::init()),
             new <- init_array_from_fn(|_| Vec::init()),
         })
+    }
+
+    /// Give the slots to `nodes`.
+    ///
+    /// A node still in its slot keeps what was last announced for it, so that
+    /// the services it removed meanwhile are retired; a new one starts with none.
+    fn assign(&mut self, nodes: &[Option<&'a dyn TransportHost>; N]) {
+        for (((node, owner), cur), new) in nodes
+            .iter()
+            .zip(&mut self.owners)
+            .zip(&mut self.cur)
+            .zip(&mut self.new)
+        {
+            let stays = matches!(
+                (node, &owner),
+                (Some(node), Some(owner)) if core::ptr::addr_eq(*node, *owner)
+            );
+
+            if !stays {
+                cur.clear();
+            }
+
+            new.clear();
+            *owner = *node;
+        }
     }
 }
 
@@ -1285,6 +1306,8 @@ mod tests {
 
     use core::pin::pin;
 
+    use domain::base::Message;
+
     use std::boxed::Box;
     use std::collections::VecDeque;
     use std::vec::Vec;
@@ -1315,6 +1338,8 @@ mod tests {
         dev_det: BasicInfoConfig<'static>,
         id: u64,
         port: u16,
+        /// Whether the node publishes its service
+        live: Mutex<bool>,
         #[cfg(feature = "groups")]
         groupcast_testing: crate::groupcast::TestingBridge,
     }
@@ -1326,6 +1351,7 @@ mod tests {
                 dev_det: BasicInfoConfig::new(),
                 id,
                 port,
+                live: Mutex::new(true),
                 #[cfg(feature = "groups")]
                 groupcast_testing: crate::groupcast::TestingBridge::new(),
             }
@@ -1346,6 +1372,10 @@ mod tests {
             &self,
             f: &mut dyn FnMut(MatterLocalService) -> Result<(), Error>,
         ) -> Result<(), Error> {
+            if !self.live.lock(|live| *live) {
+                return Ok(());
+            }
+
             f(MatterLocalService::Commissionable {
                 id: self.id,
                 discriminator: 3840,
@@ -1543,6 +1573,73 @@ mod tests {
         });
     }
 
+    /// A service that a node removes while the responder restarts for another
+    /// node is still retired.
+    #[test]
+    fn service_removed_during_a_restart_is_retired() {
+        let nodes = [TestNode::new(1, 5540), TestNode::new(2, 5541)];
+        let net = Loopback::new();
+        let mdns = SharedBuiltinMdns::<2>::new();
+
+        let host = Host {
+            hostname: "TESTHOST",
+            ip: HOST_IPV4,
+            ipv6: &[],
+        };
+
+        block_on(async {
+            let run_1 = pin!(mdns.run(
+                &net,
+                &net,
+                &host,
+                Some(HOST_IPV4),
+                None,
+                &nodes[0],
+                test_only_crypto(),
+            ));
+
+            let test = pin!(async {
+                // Both announcements of node 1, after which only a change makes
+                // the responder announce again
+                wait_sent(&net, |sent| {
+                    sent.iter()
+                        .filter(|packet| port(packet) == Some(5540))
+                        .count()
+                        >= 2
+                })
+                .await;
+
+                // Node 1 removes its service unheard, as if the responder had
+                // restarted for node 2 before it heard of the change
+                nodes[0].live.lock(|live| *live = false);
+
+                let run_2 = pin!(mdns.run(
+                    &net,
+                    &net,
+                    &host,
+                    Some(HOST_IPV4),
+                    None,
+                    &nodes[1],
+                    test_only_crypto(),
+                ));
+
+                let retired = pin!(wait_sent(&net, |sent| {
+                    sent.iter().any(|packet| retires(packet))
+                }));
+
+                match select(run_2, retired).await {
+                    Either::First(result) => panic!("A responder quit: {result:?}"),
+                    Either::Second(()) => (),
+                }
+            });
+
+            match select(run_1, test).await {
+                Either::First(result) => panic!("A responder quit: {result:?}"),
+                Either::Second(()) => (),
+            }
+        });
+    }
+
     /// Assert that node `from` resolves node `to` within 5 s
     async fn assert_resolves(from: &TestNode, to: &TestNode) {
         let resolve = from.transport().resolve_commissionable_addrs(to.id);
@@ -1559,5 +1656,39 @@ mod tests {
             from.id,
             to.id
         );
+    }
+
+    /// Wait up to 5 s until `f` holds for the packets sent on `net`
+    async fn wait_sent(net: &Loopback, f: impl Fn(&[Vec<u8>]) -> bool) {
+        let sent = async {
+            while !net.sent.lock(|sent| f(sent)) {
+                Timer::after(Duration::from_millis(20)).await;
+            }
+        };
+
+        with_timeout(Duration::from_secs(5), sent)
+            .await
+            .expect("Not sent in time");
+    }
+
+    /// The port that `packet` answers with, if any
+    fn port(packet: &[u8]) -> Option<u16> {
+        parse_into_answer(packet, None)
+            .ok()
+            .flatten()
+            .and_then(|answer| answer.port)
+    }
+
+    /// Whether `packet` retires a record (has an answer with TTL 0)
+    fn retires(packet: &[u8]) -> bool {
+        let Ok(message) = Message::from_octets(packet) else {
+            return false;
+        };
+
+        let Ok(answers) = message.answer() else {
+            return false;
+        };
+
+        answers.flatten().any(|record| record.ttl().as_secs() == 0)
     }
 }

@@ -27,7 +27,7 @@ use rs_matter_transport::network::mdns::{
 };
 use rs_matter_transport::network::NetworkMulticast;
 use rs_matter_transport::TransportHost;
-use rs_matter_utils::error::Error;
+use rs_matter_utils::error::{Error, ErrorCode};
 use rs_matter_utils::storage::String;
 use rs_matter_utils::sync::MaybeSend;
 
@@ -174,8 +174,9 @@ impl<const N: usize> Mdns for SharedMdns<'_, '_, N> {
         C: Crypto,
         S: NetStack,
     {
+        // Serving another node would leave the one of this stack unserved
         if !core::ptr::addr_eq(self.node, matter) {
-            warn!("The shared mDNS responder serves a node other than the one of this stack");
+            return Err(ErrorCode::InvalidArgument.into());
         }
 
         // Bind only once it is this node's turn: an idle socket on the same port
