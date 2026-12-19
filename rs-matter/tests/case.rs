@@ -40,7 +40,7 @@ use rs_matter::transport::network::{Address, NetworkSend, NoNetwork};
 use rs_matter::transport::packet::PacketHdr;
 use rs_matter::transport::session::{PeerMrpParams, MAX_SESSIONS};
 
-use rs_matter::utils::futures::{select, Coalesce, Either};
+use rs_matter::utils::futures::{join_array, select, Coalesce, Either};
 use rs_matter::utils::storage::ParseBuf;
 use rs_matter::utils::timers::{Duration, Timer};
 use rs_matter::Matter;
@@ -131,7 +131,7 @@ fn is_sigma2(data: &[u8]) -> bool {
 /// not advertise is inherited from that hint.
 #[test]
 fn test_case_handshake() {
-    run_case_handshake_test(false, 0, 1);
+    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(false, 0, 1);
 }
 
 /// Test that retransmitting Sigma2 produces the same packet and still completes CASE.
@@ -140,13 +140,13 @@ fn test_case_handshake() {
 /// Dropping the responder's first Sigma2 forces that path.
 #[test]
 fn test_case_handshake_with_sigma2_retransmission() {
-    run_case_handshake_test(true, 0, 1);
+    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(true, 0, 1);
 }
 
 /// Test that one-shot CASE sessions do not cause BUSY when they fill the session table of the device.
 #[test]
 fn test_case_one_shot_sessions_on_full_session_table() {
-    run_case_handshake_test(false, 0, MAX_SESSIONS);
+    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(false, 0, MAX_SESSIONS);
 }
 
 /// Test that a Sigma1 for a node the device is not gets `NoSharedTrustRoots`, and that the
@@ -156,10 +156,23 @@ fn test_case_one_shot_sessions_on_full_session_table() {
 /// handshake after them only completes if no handler is left waiting for a Sigma3.
 #[test]
 fn test_case_no_shared_trust_roots() {
-    run_case_handshake_test(false, RESPONDER_HANDLERS + 1, 1);
+    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(false, RESPONDER_HANDLERS + 1, 1);
 }
 
-fn run_case_handshake_test(drop_first_sigma2: bool, rejected: usize, handshakes: usize) {
+/// Test that handshakes started together, more than the device has handlers, all complete.
+///
+/// A handler waits for the Sigma3 of its handshake, while the Sigma1s of the others find
+/// no handler. Those must not keep the Sigma3s from being read.
+#[test]
+fn test_case_handshakes_beyond_the_handlers() {
+    run_case_handshake_test::<1, 6>(false, 0, 1);
+}
+
+fn run_case_handshake_test<const HANDLERS: usize, const PARALLEL: usize>(
+    drop_first_sigma2: bool,
+    rejected: usize,
+    handshakes: usize,
+) {
     init_env_logger();
 
     futures_lite::future::block_on(async {
@@ -288,7 +301,7 @@ fn run_case_handshake_test(drop_first_sigma2: bool, rejected: usize, handshakes:
                     &device_socket,
                     NoNetwork,
                 ),
-                responder.run::<RESPONDER_HANDLERS>(),
+                responder.run::<HANDLERS>(),
             )
             .coalesce()
             .await
@@ -322,14 +335,24 @@ fn run_case_handshake_test(drop_first_sigma2: bool, rejected: usize, handshakes:
                 for handshake in 1..=handshakes {
                     info!("CASE handshake {handshake} of {handshakes}");
 
-                    run_case_handshake(
-                        &controller_matter,
-                        &crypto,
-                        peer_addr,
-                        controller_fab_idx,
-                        DEVICE_NODE_ID,
-                    )
-                    .await?;
+                    let start = std::time::Instant::now();
+
+                    let results = join_array(core::array::from_fn::<_, PARALLEL, _>(|_| {
+                        run_case_handshake(
+                            &controller_matter,
+                            &crypto,
+                            peer_addr,
+                            controller_fab_idx,
+                            DEVICE_NODE_ID,
+                        )
+                    }))
+                    .await;
+
+                    info!("{PARALLEL} handshake(s) took {:?}", start.elapsed());
+
+                    for result in results {
+                        result?;
+                    }
                 }
 
                 Ok(())
