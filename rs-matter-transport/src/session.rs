@@ -33,7 +33,7 @@ use crate::exchange::ExchangeId;
 use crate::fabric::Fabrics;
 #[cfg(feature = "groups")]
 use crate::group_keys::KeySet;
-use crate::mrp::{self, ReliableMessage};
+use crate::mrp::{self, AckEntry, ReliableMessage};
 #[cfg(feature = "groups")]
 use crate::persist::{
     KvBlobStore, KvBlobStoreAccess, Persist, PersistError, PersistErrorCode, GROUP_DATA_COUNTER_KEY,
@@ -49,7 +49,7 @@ pub use rs_matter_node_core::session::*;
 #[cfg(feature = "groups")]
 use super::dedup::GroupCtrStore;
 use super::dedup::RxCtrState;
-use super::exchange::{ExchangeState, MessageMeta, Role};
+use super::exchange::{ExchangeState, MessageMeta, ResponderState, Role};
 use super::mrp::mrp_log;
 use super::network::Address;
 use super::packet::PacketHdr;
@@ -145,6 +145,15 @@ impl SessionState {
             Self::Active
         }
     }
+}
+
+/// What the reception of a message changed in its session, so that
+/// [`Session::unreceive`] can take it back.
+pub(crate) struct RxUndo {
+    rx_ctr_state: RxCtrState,
+    /// The `ack` and `received_at` to give back to the message's exchange, or `None`
+    /// if the message opened the exchange
+    exchange: Option<(Option<AckEntry>, Option<Instant>)>,
 }
 
 pub struct Session {
@@ -760,6 +769,75 @@ impl Session {
                 Err(ErrorCode::NoSpaceExchanges)?
             }
         }
+    }
+
+    /// Record what `post_recv` is about to change for the message `rx_header`, so that
+    /// `unreceive` can take it back.
+    ///
+    /// Only for a reliable message, as its sender retransmits it if it is dropped.
+    /// Over TCP and BTP no message is reliable in this sense.
+    pub(crate) fn rx_undo(&self, rx_header: &PacketHdr) -> Option<RxUndo> {
+        if !rx_header.proto.is_reliable() {
+            return None;
+        }
+
+        let exchange = self.get_exch_for_rx(&rx_header.proto).map(|index| {
+            let mrp = &unwrap!(self.exchanges[index].as_ref()).mrp;
+
+            // The ACK of our message stays processed, and it ends our ack entry too
+            let ack = if rx_header.proto.get_ack().is_some() && mrp.is_retrans_pending() {
+                None
+            } else {
+                mrp.ack.clone()
+            };
+
+            (ack, mrp.received_at)
+        });
+
+        Some(RxUndo {
+            rx_ctr_state: self.rx_ctr_state.clone(),
+            exchange,
+        })
+    }
+
+    /// Take back the reception of the message `rx_header`, as if the network had lost
+    /// it, so that its retransmission is received as a new message.
+    ///
+    /// Not possible once the message was acknowledged, or once the exchange it opened
+    /// was accepted. The ACK the message carried stays processed.
+    ///
+    /// Only valid while no other message was received since `rx_undo`.
+    pub(crate) fn unreceive(&mut self, undo: &RxUndo, rx_header: &PacketHdr) -> bool {
+        let Some(index) = self.get_exch_for_rx(&rx_header.proto) else {
+            return false;
+        };
+
+        let exch = unwrap!(self.exchanges[index].as_mut());
+
+        let unacknowledged = exch
+            .mrp
+            .ack
+            .as_ref()
+            .is_some_and(|ack| ack.msg_ctr == rx_header.plain.ctr && !ack.acknowledged);
+
+        if !unacknowledged || exch.role.is_dropped_state() {
+            return false;
+        }
+
+        match &undo.exchange {
+            Some((ack, received_at)) => {
+                exch.mrp.ack = ack.clone();
+                exch.mrp.received_at = *received_at;
+            }
+            None if exch.role == Role::Responder(ResponderState::AcceptPending) => {
+                self.exchanges[index] = None;
+            }
+            None => return false,
+        }
+
+        self.rx_ctr_state = undo.rx_ctr_state.clone();
+
+        true
     }
 
     /// Whether the session's peer address is a multicast address — true only

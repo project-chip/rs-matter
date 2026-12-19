@@ -34,6 +34,8 @@
 //! - a reliable message which the peer receives but never answers is still
 //!   acknowledged with a standalone ack, so the sender stops retransmitting
 //!   without ever receiving an application message;
+//! - requests beyond the device's handlers are dropped without an ack and
+//!   retransmitted, so they do not hold up the acks the busy handlers wait for;
 //! - a peer which acknowledges, calls `Exchange::flush` and then blocks the
 //!   executor (as slow PASE / CASE crypto does) gets no retransmission;
 //! - a reliable message that is never delivered fails at the sender with
@@ -76,10 +78,10 @@ use rs_matter::transport::network::{
 use rs_matter::transport::packet::PacketHdr;
 use rs_matter::transport::session::{NocCatIds, PeerMrpParams, ReservedSession, SessionMode};
 use rs_matter::transport::MatterBuffers;
-use rs_matter::utils::futures::{select, select3, Coalesce, Either, Either3};
+use rs_matter::utils::futures::{join_array, select, select3, Coalesce, Either, Either3};
 use rs_matter::utils::storage::{self, ParseBuf};
 use rs_matter::utils::sync::blocking::raw::MatterRawMutex;
-use rs_matter::utils::timers::{Duration, Timer};
+use rs_matter::utils::timers::{Duration, Instant, Timer};
 use rs_matter::{Matter, MATTER_PORT};
 
 use crate::common::e2e::im::attributes::TestAttrData;
@@ -1115,6 +1117,96 @@ fn test_standalone_ack_for_unanswered_message() {
             client_after.im_received - client_before.im_received,
             0,
             "no application message should have reached the client"
+        );
+    });
+}
+
+/// An exchange handler which answers the request with a reliable message, and so
+/// stays busy until the peer acknowledges the answer.
+struct AnsweringHandler;
+
+impl ExchangeHandler for AnsweringHandler {
+    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+        exchange.recv().await?;
+
+        exchange
+            .send(
+                MessageMeta::new(
+                    PROTO_ID_INTERACTION_MODEL,
+                    OpCode::StatusResponse as u8,
+                    true,
+                ),
+                &[0x15, 0x18], // An empty TLV structure
+            )
+            .await
+    }
+}
+
+/// More concurrent requests than the device has handlers. A request which no handler
+/// waits for is dropped without an ack, and the client retransmits it. It does not hold
+/// up the client's acks, which the busy handler waits for, so every request is answered
+/// well before the device's accept timeout of one second.
+#[test]
+fn test_requests_beyond_the_handlers_are_retransmitted() {
+    const REQUESTS: usize = 4;
+
+    init_env_logger();
+
+    spawn_with_large_stack(|| {
+        let device = new_matter();
+        let client = new_matter();
+
+        install_session(&device, DEVICE_NODE_ID, CLIENT_NODE_ID);
+        install_session(&client, CLIENT_NODE_ID, DEVICE_NODE_ID);
+
+        let responder = Responder::new("answering", AnsweringHandler, &device, 0);
+
+        let device_stats = LinkStats::new(DEVICE_NODE_ID);
+        let client_stats = LinkStats::new(CLIENT_NODE_ID);
+
+        let request = || async {
+            let mut exchange = initiate_exchange(&client).await?;
+
+            exchange
+                .send(
+                    MessageMeta::new(PROTO_ID_INTERACTION_MODEL, OpCode::ReadRequest as u8, true),
+                    &[0x15, 0x18], // An empty TLV structure
+                )
+                .await?;
+
+            let opcode = exchange.recv().await?.meta().proto_opcode;
+            assert_eq!(opcode, OpCode::StatusResponse as u8);
+
+            exchange.acknowledge().await
+        };
+
+        let start = Instant::now();
+
+        futures_lite::future::block_on(run_link(
+            &device,
+            &client,
+            (LossMode::Reliable, &device_stats),
+            (LossMode::Reliable, &client_stats),
+            responder.run::<1>(),
+            async {
+                let results =
+                    join_array(core::array::from_fn::<_, REQUESTS, _>(|_| request())).await;
+
+                results.into_iter().collect::<Result<(), Error>>()
+            },
+        ))
+        .unwrap();
+
+        let elapsed = start.elapsed();
+        info!("All requests answered after {} ms", elapsed.as_millis());
+
+        assert!(
+            elapsed < Duration::from_millis(1000),
+            "a request waited for the accept timeout"
+        );
+        assert!(
+            client_stats.retransmissions.get() > 0,
+            "the requests beyond the handler should have been retransmitted"
         );
     });
 }
