@@ -40,7 +40,7 @@ use super::packet::PacketHdr;
 use super::plain_hdr::PlainHdr;
 use super::proto_hdr::ProtoHdr;
 use super::session::{Session, SessionMode};
-use super::{PacketAccess, MAX_RX_BUF_SIZE, MAX_TX_BUF_SIZE};
+use super::{Acceptor, PacketAccess, MAX_RX_BUF_SIZE, MAX_TX_BUF_SIZE};
 
 /// Minimum buffer which should be allocated by user code that wants to pull RX messages via `Exchange::recv_into`
 ///
@@ -1281,6 +1281,10 @@ impl<'a> Exchange<'a> {
                 }
             }
         } else {
+            // While no handler waits here, a new exchange which its peer can retransmit
+            // is dropped at once
+            let _acceptor = Acceptor::new(transport);
+
             transport.accept_if(|_, _, _| true).await
         }
     }

@@ -378,6 +378,10 @@ impl<'a> Responder<'a, BusyExchangeHandler> {
     ///
     /// Exchanges which are not accepted after the specified milliseconds are answered by this responder,
     /// as the assumption is that the main responder is busy and cannot answer these right now.
+    ///
+    /// Note that a reliable message over UDP which opens an exchange is dropped instead, if no handler
+    /// of the main responder waits for it, so that its sender retransmits it. So this responder answers
+    /// mainly exchanges over TCP and BTP.
     #[inline(always)]
     pub const fn new_busy(matter: &'a Matter<'a>, respond_after_ms: u32) -> Self {
         Self::new(
