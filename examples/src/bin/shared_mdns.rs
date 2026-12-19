@@ -19,9 +19,10 @@
 //! built-in mDNS responder for both.
 //!
 //! Each node is an On/Off Light over Ethernet with its own port, discriminator
-//! and storage. The first stack runs the shared responder, which answers for
-//! both nodes; the second runs none. Once both are commissioned, each resolves
-//! the other every 10 s, through the same responder.
+//! and storage. Each node is served by the shared responder while it runs, and
+//! one of them at a time runs it for both. The second node starts 5 s after the
+//! first. Once both are commissioned, each resolves the other every 10 s,
+//! through the same responder.
 
 use core::pin::pin;
 
@@ -44,9 +45,10 @@ use rs_matter::error::Error;
 use rs_matter::pairing::{Spake2pVerifierPassword, Spake2pVerifierPasswordRef};
 use rs_matter::persist::DirKvBlobStore;
 use rs_matter::stack::eth::PreexistingEthernet;
-use rs_matter::stack::mdns::{NoMdns, SharedMdns};
+use rs_matter::stack::mdns::SharedMdns;
 use rs_matter::stack::net::std::StdNetStack;
 use rs_matter::stack::MatterStack;
+use rs_matter::transport::network::mdns::builtin::SharedBuiltinMdns;
 use rs_matter::transport::TransportHost;
 use rs_matter::utils::futures::{select3, Coalesce};
 use rs_matter::utils::init::InitMaybeUninit;
@@ -125,13 +127,16 @@ fn main() -> Result<(), Error> {
     );
     on_off_2.init(None);
 
-    // The first stack answers mDNS for both nodes...
+    // One mDNS responder for both nodes. Each stack is served while it runs,
+    // and one of them at a time runs the responder for both
+    let mdns = SharedBuiltinMdns::<2>::new();
+
     let node_1 = pin!(stack_1.run_eth(
         PreexistingEthernet::new(
             StdNetStack::new(),
             SysNetifs,
             &(),
-            SharedMdns::new([stack_1.matter(), stack_2.matter()]),
+            SharedMdns::new(&mdns, stack_1.matter()),
         ),
         &crypto,
         data_model(stack_1.matter(), rand, &on_off_1),
@@ -139,14 +144,24 @@ fn main() -> Result<(), Error> {
         (),
     ));
 
-    // ...so the second runs no responder of its own
-    let node_2 = pin!(stack_2.run_eth(
-        PreexistingEthernet::new(StdNetStack::new(), SysNetifs, &(), NoMdns),
+    let node_2 = stack_2.run_eth(
+        PreexistingEthernet::new(
+            StdNetStack::new(),
+            SysNetifs,
+            &(),
+            SharedMdns::new(&mdns, stack_2.matter()),
+        ),
         &crypto,
         data_model(stack_2.matter(), rand, &on_off_2),
         kv_2,
         (),
-    ));
+    );
+
+    // The second node starts later, as one added while the device runs
+    let node_2 = pin!(async {
+        Timer::after(Duration::from_secs(5)).await;
+        node_2.await
+    });
 
     let probe = pin!(probe([stack_1.matter(), stack_2.matter()]));
 

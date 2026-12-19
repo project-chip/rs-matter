@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
-* New: several nodes on the same host can share one built-in mDNS responder: `SharedBuiltinMdns`, and in the stack `SharedMdns`, which one of the stacks runs for all of them, with `NoMdns` for the others (#721)
+* New: several nodes on the same host can share one built-in mDNS responder, `SharedBuiltinMdns`. Each node is served while it runs, and one of them at a time runs the responder for all; in the stack, each stack gets a `SharedMdns` with its own node (#721)
 * Breaking: embassy-sync 0.9. The sync primitives take a raw mutex that implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, rather than embassy-sync's `RawMutex` (#718)
   * Breaking: locking a blocking `Mutex` again from within its `lock` panics with embassy-sync's raw mutexes and with rs-matter's `NoopRawMutex`
   * Breaking: the blocking `Mutex::lock` hands out `&mut T`, so the `Cell`s and `RefCell`s inside rs-matter's mutexes are gone: `AttrDetails::cluster_status` and `CmdDetails::cluster_status` are `CellMutex<Option<NonZeroU8>>`, `NetCtlStateMutex` is `Mutex<NetCtlState>`, and `SharedKvBlobStore::new` and `UnitTestingHandler::new` take a mutex of the data itself

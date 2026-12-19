@@ -20,7 +20,7 @@
 //! Can be used on any OS / platform, as long as the platform-specific mDNS implementation
 //! (if there is one) is stopped and not running on the mDNS port 5353.
 
-use core::future::Future;
+use core::future::{pending, Future};
 use core::net::IpAddr;
 use core::pin::pin;
 
@@ -39,7 +39,7 @@ use crate::utils::futures::{select, select4, select_array, Coalesce, Either};
 use crate::utils::init::{init, init_array_from_fn, Init};
 use crate::utils::storage::pooled::Buffers;
 use crate::utils::storage::{String, Vec};
-use crate::utils::sync::IfMutex;
+use crate::utils::sync::{IfMultiMutex, IfMultiMutexGuard, IfMutex, Signal};
 use crate::utils::timers::{Duration, Timer};
 use crate::MdnsResponder;
 use crate::TransportHost;
@@ -448,47 +448,137 @@ impl Default for BuiltinMdns {
     }
 }
 
-/// A built-in mDNS responder for `N` Matter nodes on the same host, such as
-/// several bridges of one device.
+/// A built-in mDNS responder for up to `N` Matter nodes on the same host, such
+/// as several bridges of one device.
 ///
 /// The same as [`BuiltinMdns`], for all nodes, under the same host name and
 /// addresses, on one socket. The nodes listen on different ports.
-pub struct SharedBuiltinMdns<const N: usize> {
-    services_cur: [Services; N],
-    services_new: [Services; N],
+///
+/// Each node calls [`Self::run`] with the same socket, and is served for as
+/// long as it runs. One of them at a time operates the socket for all of them;
+/// when it stops, another one takes over. As that one may still use a node
+/// which has just left, the nodes outlive the responder (`'a`).
+pub struct SharedBuiltinMdns<'a, const N: usize> {
+    // Its only waiter is the node whose turn it is
+    registry: Signal<Registry<'a, N>>,
+    // Its waiters are the nodes, which may run in different tasks
+    turn: IfMultiMutex<SlotServices<N>>,
 }
 
-impl<const N: usize> SharedBuiltinMdns<N> {
+impl<'a, const N: usize> SharedBuiltinMdns<'a, N> {
     /// Create a new instance of the shared built-in mDNS responder.
     pub const fn new() -> Self {
         Self {
-            services_cur: [const { Vec::new() }; N],
-            services_new: [const { Vec::new() }; N],
+            registry: Signal::new(Registry::new()),
+            turn: IfMultiMutex::new(SlotServices::new()),
         }
     }
 
     /// Return an in-place initializer for the shared built-in mDNS responder.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            services_cur <- init_array_from_fn(|_| Vec::init()),
-            services_new <- init_array_from_fn(|_| Vec::init()),
+            registry: Signal::new(Registry::new()),
+            turn <- IfMultiMutex::init(SlotServices::init()),
         })
     }
 
-    /// Run the built-in mDNS responder + querier for all `nodes`.
+    /// Run the built-in mDNS responder + querier for `node`, and when it is its
+    /// turn, for all nodes.
     ///
-    /// The same as [`BuiltinMdns::run`], for each of the nodes. The mDNS
-    /// packets are received into the RX buffer of the first node, and each
-    /// node's own TX buffer sends what is about it.
+    /// The same as [`BuiltinMdns::run`], with the same `send` and `recv` for all
+    /// nodes. `node` is served for as long as this future runs.
     #[allow(clippy::too_many_arguments)]
     pub async fn run<S, R, C>(
-        &mut self,
+        &self,
         send: S,
         recv: R,
         host: &Host<'_>,
         ipv4_interface: Option<Ipv4Addr>,
         ipv6_interface: Option<u32>,
-        nodes: [&dyn TransportHost; N],
+        node: &'a dyn TransportHost,
+        crypto: C,
+    ) -> Result<(), Error>
+    where
+        S: NetworkSend,
+        R: NetworkReceive,
+        C: Crypto,
+    {
+        let mut turn = self.wait_turn(node).await?;
+
+        turn.run(send, recv, host, ipv4_interface, ipv6_interface, crypto)
+            .await
+    }
+
+    /// Register `node`, and wait until it is its turn to run the responder for
+    /// all nodes.
+    ///
+    /// For callers that bind the socket only once it is their turn; the others
+    /// use [`Self::run`]. `node` is served for as long as this future or the
+    /// returned turn lives.
+    pub async fn wait_turn(
+        &self,
+        node: &'a dyn TransportHost,
+    ) -> Result<SharedBuiltinMdnsTurn<'_, 'a, N>, Error> {
+        let registration = self.register(node)?;
+        let services = self.turn.lock().await;
+
+        Ok(SharedBuiltinMdnsTurn {
+            registration,
+            services,
+            node,
+        })
+    }
+
+    /// Register `node` in a free slot, until the returned registration is dropped
+    fn register(&self, node: &'a dyn TransportHost) -> Result<Registration<'_, 'a, N>, Error> {
+        let slot = self.registry.modify(|registry| {
+            let slot = registry.nodes.iter().position(Option::is_none);
+
+            if let Some(slot) = slot {
+                registry.nodes[slot] = Some(node);
+                registry.changed = true;
+            }
+
+            (slot.is_some(), slot)
+        });
+
+        let slot = slot.ok_or(ErrorCode::ResourceExhausted)?;
+
+        Ok(Registration {
+            registry: &self.registry,
+            slot,
+        })
+    }
+}
+
+impl<const N: usize> Default for SharedBuiltinMdns<'_, N> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// The turn of a node to run a [`SharedBuiltinMdns`] responder for all nodes,
+/// from [`SharedBuiltinMdns::wait_turn`].
+pub struct SharedBuiltinMdnsTurn<'r, 'a, const N: usize> {
+    // Dropped before `services`, so that the next turn does not find the node
+    registration: Registration<'r, 'a, N>,
+    services: IfMultiMutexGuard<'r, SlotServices<N>>,
+    node: &'a dyn TransportHost,
+}
+
+impl<const N: usize> SharedBuiltinMdnsTurn<'_, '_, N> {
+    /// Run the responder + querier for all registered nodes.
+    ///
+    /// The same as [`BuiltinMdns::run`], for each of the nodes. The mDNS
+    /// packets are received into the RX buffer of the node of this turn, and
+    /// each node's own TX buffer sends what is about it.
+    pub async fn run<S, R, C>(
+        &mut self,
+        mut send: S,
+        mut recv: R,
+        host: &Host<'_>,
+        ipv4_interface: Option<Ipv4Addr>,
+        ipv6_interface: Option<u32>,
         crypto: C,
     ) -> Result<(), Error>
     where
@@ -498,28 +588,78 @@ impl<const N: usize> SharedBuiltinMdns<N> {
     {
         const { core::assert!(N > 0, "No nodes") };
 
-        for (node, services) in nodes.iter().zip(&mut self.services_cur) {
-            load_services(*node, services)?;
-        }
+        let registry = self.registration.registry;
 
-        for services in &mut self.services_new {
-            services.clear();
+        loop {
+            // Serve the nodes registered now, until they change
+            let nodes = registry.modify(|registry| {
+                registry.changed = false;
+                (false, registry.nodes)
+            });
+
+            let changed = registry.wait(|registry| registry.changed.then_some(()));
+
+            let serve = Self::serve(
+                &mut self.services,
+                &mut send,
+                &mut recv,
+                host,
+                ipv4_interface,
+                ipv6_interface,
+                self.node,
+                &nodes,
+                &crypto,
+            );
+
+            if let Either::Second(result) = select(changed, serve).await {
+                break result;
+            }
+        }
+    }
+
+    /// Serve the `nodes` of the slots, receiving into the RX buffer of `rx_node`
+    #[allow(clippy::too_many_arguments)]
+    async fn serve<S, R, C>(
+        services: &mut SlotServices<N>,
+        send: S,
+        recv: R,
+        host: &Host<'_>,
+        ipv4_interface: Option<Ipv4Addr>,
+        ipv6_interface: Option<u32>,
+        rx_node: &dyn TransportHost,
+        nodes: &[Option<&dyn TransportHost>; N],
+        crypto: &C,
+    ) -> Result<(), Error>
+    where
+        S: NetworkSend,
+        R: NetworkReceive,
+        C: Crypto,
+    {
+        for ((node, cur), new) in nodes.iter().zip(&mut services.cur).zip(&mut services.new) {
+            new.clear();
+
+            if let Some(node) = node {
+                load_services(*node, cur)?;
+            } else {
+                cur.clear();
+            }
         }
 
         // Its waiters are the branches of the `select4` below, so they share one waker.
-        let send = IfMutex::new((send, &mut self.services_new));
+        let send = IfMutex::new((send, &mut services.new));
 
-        let responders: [_; N] =
-            core::array::from_fn(|index| nodes[index].transport().mdns_responder());
+        let responders: [_; N] = core::array::from_fn(|index| {
+            nodes[index].map(|node| node.transport().mdns_responder())
+        });
 
         let mut broadcast = pin!(Self::broadcast(
             &send,
-            &mut self.services_cur,
+            &mut services.cur,
             host,
             ipv4_interface,
             ipv6_interface,
-            &nodes,
-            &crypto
+            nodes,
+            crypto
         ));
         let mut respond = pin!(Self::respond(
             &send,
@@ -527,24 +667,25 @@ impl<const N: usize> SharedBuiltinMdns<N> {
             host,
             ipv4_interface,
             ipv6_interface,
-            &nodes,
-            &crypto,
+            rx_node,
+            nodes,
+            crypto,
         ));
         let mut resolve = pin!(Self::resolve(
             &send,
             ipv4_interface,
             ipv6_interface,
             &responders,
-            &nodes,
-            &crypto,
+            nodes,
+            crypto,
         ));
         let mut browse = pin!(Self::browse(
             &send,
             ipv4_interface,
             ipv6_interface,
             &responders,
-            &nodes,
-            &crypto,
+            nodes,
+            crypto,
         ));
 
         select4(&mut broadcast, &mut respond, &mut resolve, &mut browse)
@@ -552,14 +693,13 @@ impl<const N: usize> SharedBuiltinMdns<N> {
             .await
     }
 
-    /// MdnsLocalService `Transport::resolve` requests: pick up a pending resolve request
-    /// and emit the corresponding mDNS query on the shared socket.
+    /// Serve the resolve requests of all nodes, as [`BuiltinMdns`] does.
     async fn resolve<S, C>(
         send: &IfMutex<(S, &mut [Services; N])>,
         ipv4_interface: Option<Ipv4Addr>,
         ipv6_interface: Option<u32>,
-        responders: &[MdnsResponder<'_>; N],
-        nodes: &[&dyn TransportHost; N],
+        responders: &[Option<MdnsResponder<'_>>; N],
+        nodes: &[Option<&dyn TransportHost>; N],
         crypto: &C,
     ) -> Result<(), Error>
     where
@@ -567,8 +707,15 @@ impl<const N: usize> SharedBuiltinMdns<N> {
         C: Crypto,
     {
         loop {
-            let (service, index) = select_array(core::array::from_fn::<_, N, _>(|index| {
-                responders[index].wait_resolve_request()
+            let ((service, node), _) = select_array(core::array::from_fn::<_, N, _>(|index| {
+                let slot = nodes[index].zip(responders[index].as_ref());
+
+                async move {
+                    match slot {
+                        Some((node, responder)) => (responder.wait_resolve_request().await, node),
+                        None => pending().await,
+                    }
+                }
             }))
             .await;
 
@@ -586,7 +733,7 @@ impl<const N: usize> SharedBuiltinMdns<N> {
 
             // Acquire the Matter transport TX buffer only for the duration of
             // this one query, so as not to starve the Matter send loop.
-            let tx_buf = nodes[index].transport().tx_buffer();
+            let tx_buf = node.transport().tx_buffer();
             let mut tx_buf = tx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
             let buf = &mut *tx_buf;
 
@@ -602,16 +749,13 @@ impl<const N: usize> SharedBuiltinMdns<N> {
         }
     }
 
-    /// Serve browse requests: pick up a pending one and emit the corresponding
-    /// mDNS query on the shared socket, narrowed to the most selective subtype
-    /// (see [`MdnsBrowseQuery::service_type`](super::MdnsBrowseQuery::service_type));
-    /// the responder then deposits the answers.
+    /// Serve the browse requests of all nodes, as [`BuiltinMdns`] does.
     async fn browse<S, C>(
         send: &IfMutex<(S, &mut [Services; N])>,
         ipv4_interface: Option<Ipv4Addr>,
         ipv6_interface: Option<u32>,
-        responders: &[MdnsResponder<'_>; N],
-        nodes: &[&dyn TransportHost; N],
+        responders: &[Option<MdnsResponder<'_>>; N],
+        nodes: &[Option<&dyn TransportHost>; N],
         crypto: &C,
     ) -> Result<(), Error>
     where
@@ -619,8 +763,15 @@ impl<const N: usize> SharedBuiltinMdns<N> {
         C: Crypto,
     {
         loop {
-            let (query, index) = select_array(core::array::from_fn::<_, N, _>(|index| {
-                responders[index].wait_browse_request()
+            let ((query, node), _) = select_array(core::array::from_fn::<_, N, _>(|index| {
+                let slot = nodes[index].zip(responders[index].as_ref());
+
+                async move {
+                    match slot {
+                        Some((node, responder)) => (responder.wait_browse_request().await, node),
+                        None => pending().await,
+                    }
+                }
             }))
             .await;
 
@@ -630,7 +781,7 @@ impl<const N: usize> SharedBuiltinMdns<N> {
             let mut send_guard = send.lock().await;
             let send = &mut send_guard.0;
 
-            let tx_buf = nodes[index].transport().tx_buffer();
+            let tx_buf = node.transport().tx_buffer();
             let mut tx_buf = tx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
             let buf = &mut *tx_buf;
 
@@ -665,7 +816,7 @@ impl<const N: usize> SharedBuiltinMdns<N> {
         host: &Host<'_>,
         ipv4_interface: Option<Ipv4Addr>,
         ipv6_interface: Option<u32>,
-        nodes: &[&dyn TransportHost; N],
+        nodes: &[Option<&dyn TransportHost>; N],
         crypto: &C,
     ) -> Result<(), Error>
     where
@@ -688,7 +839,10 @@ impl<const N: usize> SharedBuiltinMdns<N> {
                 // An index, as zipped iterators would take more room in the
                 // future across the awaits below
                 for index in 0..N {
-                    let node = nodes[index];
+                    let Some(node) = nodes[index] else {
+                        continue;
+                    };
+
                     let services_cur = &mut services_cur[index];
                     let services_new = &mut services_new[index];
 
@@ -755,11 +909,18 @@ impl<const N: usize> SharedBuiltinMdns<N> {
     }
 
     /// Wait until the services of any of the nodes might have changed
-    fn wait_changed<'a>(
-        nodes: &[&'a dyn TransportHost; N],
-    ) -> impl Future<Output = ((), usize)> + 'a {
+    fn wait_changed<'n>(
+        nodes: &[Option<&'n dyn TransportHost>; N],
+    ) -> impl Future<Output = ((), usize)> + 'n {
         select_array(core::array::from_fn::<_, N, _>(|index| {
-            nodes[index].transport().wait_mdns()
+            let node = nodes[index];
+
+            async move {
+                match node {
+                    Some(node) => node.transport().wait_mdns().await,
+                    None => pending().await,
+                }
+            }
         }))
     }
 
@@ -770,7 +931,8 @@ impl<const N: usize> SharedBuiltinMdns<N> {
         host: &Host<'_>,
         ipv4_interface: Option<Ipv4Addr>,
         ipv6_interface: Option<u32>,
-        nodes: &[&dyn TransportHost; N],
+        rx_node: &dyn TransportHost,
+        nodes: &[Option<&dyn TransportHost>; N],
         crypto: &C,
     ) -> Result<(), Error>
     where
@@ -778,24 +940,22 @@ impl<const N: usize> SharedBuiltinMdns<N> {
         R: NetworkReceive,
         C: Crypto,
     {
+        // The nodes to deposit the answers to their queries into
+        let deposit_nodes = nodes.iter().flatten().copied().collect::<Vec<_, N>>();
+
         loop {
             recv.wait_available().await?;
 
             {
-                // NOTE: We only hold the Matter transport RX buffer for the
-                // duration of the `recv_from` + `services_new` snapshot +
-                // per-service response dispatch — the TX buffer is taken
-                // per-send by `respond_one` so the Matter IM responder can
-                // interleave with us. See the matching change in
-                // `broadcast_one` for why this matters (TC_IDM_1_2 flake).
-                let rx_buf = nodes[0].transport().rx_buffer();
+                // The RX buffer is held as in `BuiltinMdns::respond`
+                let rx_buf = rx_node.transport().rx_buffer();
                 let mut rx_buf = rx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
                 let rx_buf = &mut *rx_buf;
 
                 let (len, addr) = recv.recv_from(rx_buf).await?;
                 let packet = &rx_buf[..len];
 
-                if deposit(packet, host, ipv6_interface, nodes) {
+                if deposit(packet, host, ipv6_interface, &deposit_nodes) {
                     continue;
                 }
 
@@ -804,10 +964,12 @@ impl<const N: usize> SharedBuiltinMdns<N> {
                 let send_guard = &mut *send_guard;
                 let (send, services_new) = (&mut send_guard.0, &mut *send_guard.1);
 
-                // An index, as zipped iterators would take more room in the
-                // future across the awaits below
+                // An index, as in `broadcast`
                 for index in 0..N {
-                    let node = nodes[index];
+                    let Some(node) = nodes[index] else {
+                        continue;
+                    };
+
                     let services_new = &mut services_new[index];
 
                     load_services(node, services_new)?;
@@ -838,14 +1000,64 @@ impl<const N: usize> SharedBuiltinMdns<N> {
     }
 }
 
-impl<const N: usize> Default for SharedBuiltinMdns<N> {
-    fn default() -> Self {
-        Self::new()
+/// The live services of one node
+type Services = Vec<MatterLocalService, MAX_SERVICES>;
+
+/// The nodes registered with a [`SharedBuiltinMdns`], by slot
+struct Registry<'a, const N: usize> {
+    nodes: [Option<&'a dyn TransportHost>; N],
+    /// Whether `nodes` changed since the node whose turn it is took them
+    changed: bool,
+}
+
+impl<const N: usize> Registry<'_, N> {
+    const fn new() -> Self {
+        Self {
+            nodes: [None; N],
+            changed: false,
+        }
     }
 }
 
-/// The live services of one node
-type Services = Vec<MatterLocalService, MAX_SERVICES>;
+/// The slot of a node registered with a [`SharedBuiltinMdns`], freed when dropped
+struct Registration<'r, 'a, const N: usize> {
+    registry: &'r Signal<Registry<'a, N>>,
+    slot: usize,
+}
+
+impl<const N: usize> Drop for Registration<'_, '_, N> {
+    fn drop(&mut self) {
+        self.registry.modify(|registry| {
+            registry.nodes[self.slot] = None;
+            registry.changed = true;
+
+            (true, ())
+        });
+    }
+}
+
+/// The services of the nodes of a [`SharedBuiltinMdns`] by slot, last announced
+/// and live
+struct SlotServices<const N: usize> {
+    cur: [Services; N],
+    new: [Services; N],
+}
+
+impl<const N: usize> SlotServices<N> {
+    const fn new() -> Self {
+        Self {
+            cur: [const { Vec::new() }; N],
+            new: [const { Vec::new() }; N],
+        }
+    }
+
+    fn init() -> impl Init<Self> {
+        init!(Self {
+            cur <- init_array_from_fn(|_| Vec::init()),
+            new <- init_array_from_fn(|_| Vec::init()),
+        })
+    }
+}
 
 /// Replace `services` with the live services of `node`
 fn load_services(node: &dyn TransportHost, services: &mut Services) -> Result<(), Error> {
@@ -1073,6 +1285,7 @@ mod tests {
 
     use core::pin::pin;
 
+    use std::boxed::Box;
     use std::collections::VecDeque;
     use std::vec::Vec;
 
@@ -1086,10 +1299,10 @@ mod tests {
         SocketAddrV4,
     };
     use crate::session::Sessions;
-    use crate::utils::futures::{block_on, select, Either};
+    use crate::utils::futures::{block_on, select, select3, Either, Either3};
     use crate::utils::sync::blocking::Mutex;
     use crate::utils::sync::Notification;
-    use crate::utils::timers::{with_timeout, Duration};
+    use crate::utils::timers::{with_timeout, Duration, Timer};
     use crate::{Transport, TransportHost};
 
     use super::{parse_into_answer, Host, SharedBuiltinMdns};
@@ -1166,6 +1379,16 @@ mod tests {
         available: Notification,
     }
 
+    impl Loopback {
+        fn new() -> Self {
+            Self {
+                queue: Mutex::new(VecDeque::new()),
+                sent: Mutex::new(Vec::new()),
+                available: Notification::new(),
+            }
+        }
+    }
+
     impl NetworkSend for &Loopback {
         async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
             self.sent.lock(|sent| sent.push(data.to_vec()));
@@ -1197,17 +1420,13 @@ mod tests {
         }
     }
 
-    /// One responder for two nodes announces both, each with its own port, and
-    /// serves each node's resolve of the other.
+    /// Two nodes on one responder are both announced, each with its own port,
+    /// and each resolves the other.
     #[test]
     fn one_responder_serves_two_nodes() {
         let nodes = [TestNode::new(1, 5540), TestNode::new(2, 5541)];
-        let net = Loopback {
-            queue: Mutex::new(VecDeque::new()),
-            sent: Mutex::new(Vec::new()),
-            available: Notification::new(),
-        };
-        let mut mdns = SharedBuiltinMdns::<2>::new();
+        let net = Loopback::new();
+        let mdns = SharedBuiltinMdns::<2>::new();
 
         let host = Host {
             hostname: "TESTHOST",
@@ -1216,38 +1435,36 @@ mod tests {
         };
 
         block_on(async {
-            let run = pin!(mdns.run(
+            // Both nodes run on the same socket; one of them operates it for both
+            let run_1 = pin!(mdns.run(
                 &net,
                 &net,
                 &host,
                 Some(HOST_IPV4),
                 None,
-                [&nodes[0], &nodes[1]],
+                &nodes[0],
+                test_only_crypto(),
+            ));
+            let run_2 = pin!(mdns.run(
+                &net,
+                &net,
+                &host,
+                Some(HOST_IPV4),
+                None,
+                &nodes[1],
                 test_only_crypto(),
             ));
 
             let test = pin!(async {
-                for (from, to) in [(1, 0), (0, 1)] {
-                    let resolve = nodes[from]
-                        .transport()
-                        .resolve_commissionable_addrs(nodes[to].id);
-                    let addrs = with_timeout(Duration::from_secs(5), resolve)
-                        .await
-                        .expect("The resolve timed out")
-                        .expect("The resolve failed");
-
-                    assert!(
-                        addrs
-                            .iter()
-                            .any(|addr| addr.udp().map(|addr| addr.port()) == Some(nodes[to].port)),
-                        "Node {from} resolved node {to} as {addrs:?}"
-                    );
-                }
+                assert_resolves(&nodes[1], &nodes[0]).await;
+                assert_resolves(&nodes[0], &nodes[1]).await;
             });
 
-            match select(run, test).await {
-                Either::First(result) => panic!("The responder quit: {result:?}"),
-                Either::Second(()) => (),
+            match select3(run_1, run_2, test).await {
+                Either3::First(result) | Either3::Second(result) => {
+                    panic!("A responder quit: {result:?}")
+                }
+                Either3::Third(()) => (),
             }
         });
 
@@ -1259,5 +1476,88 @@ mod tests {
         });
 
         assert!(ports.contains(&5540) && ports.contains(&5541), "{ports:?}");
+    }
+
+    /// A node that starts later is served by the node running the responder,
+    /// and takes over when that one stops.
+    #[test]
+    fn nodes_come_and_go() {
+        let nodes = [TestNode::new(1, 5540), TestNode::new(2, 5541)];
+        let net = Loopback::new();
+        let mdns = SharedBuiltinMdns::<2>::new();
+
+        let host = Host {
+            hostname: "TESTHOST",
+            ip: HOST_IPV4,
+            ipv6: &[],
+        };
+
+        block_on(async {
+            let mut run_1 = Box::pin(mdns.run(
+                &net,
+                &net,
+                &host,
+                Some(HOST_IPV4),
+                None,
+                &nodes[0],
+                test_only_crypto(),
+            ));
+
+            // Node 1 runs the responder, and node 2 starts later
+            let mut run_2 = pin!(async {
+                Timer::after(Duration::from_millis(500)).await;
+
+                mdns.run(
+                    &net,
+                    &net,
+                    &host,
+                    Some(HOST_IPV4),
+                    None,
+                    &nodes[1],
+                    test_only_crypto(),
+                )
+                .await
+            });
+
+            let joined = pin!(async {
+                assert_resolves(&nodes[1], &nodes[0]).await;
+                assert_resolves(&nodes[0], &nodes[1]).await;
+            });
+
+            match select3(&mut run_1, &mut run_2, joined).await {
+                Either3::First(result) | Either3::Second(result) => {
+                    panic!("A responder quit: {result:?}")
+                }
+                Either3::Third(()) => (),
+            }
+
+            // Node 1 stops, so node 2 runs the responder from now on
+            drop(run_1);
+
+            let took_over = pin!(assert_resolves(&nodes[1], &nodes[1]));
+
+            match select(&mut run_2, took_over).await {
+                Either::First(result) => panic!("The responder quit: {result:?}"),
+                Either::Second(()) => (),
+            }
+        });
+    }
+
+    /// Assert that node `from` resolves node `to` within 5 s
+    async fn assert_resolves(from: &TestNode, to: &TestNode) {
+        let resolve = from.transport().resolve_commissionable_addrs(to.id);
+        let addrs = with_timeout(Duration::from_secs(5), resolve)
+            .await
+            .expect("The resolve timed out")
+            .expect("The resolve failed");
+
+        assert!(
+            addrs
+                .iter()
+                .any(|addr| addr.udp().map(|addr| addr.port()) == Some(to.port)),
+            "Node {} resolved node {} as {addrs:?}",
+            from.id,
+            to.id
+        );
     }
 }

@@ -143,28 +143,23 @@ impl Mdns for BuiltinMdns {
     }
 }
 
-/// The built-in mDNS responder of several nodes on the same host, such as the
-/// stacks of several bridges of one device.
+/// The [`Mdns`] of one stack on a [`SharedBuiltinMdns`] responder, shared with
+/// the stacks of other nodes on the same host.
 ///
-/// Give it to one of the stacks as its [`Mdns`]: with that stack's socket and
-/// addresses, it answers for all its nodes, that stack's own among them. Give
-/// the other stacks [`NoMdns`].
-pub struct SharedMdns<'a, const N: usize> {
-    mdns: SharedBuiltinMdns<N>,
-    nodes: [&'a dyn TransportHost; N],
+/// Give each stack one, made with its own node, all on the same responder.
+pub struct SharedMdns<'r, 'a, const N: usize> {
+    mdns: &'r SharedBuiltinMdns<'a, N>,
+    node: &'a dyn TransportHost,
 }
 
-impl<'a, const N: usize> SharedMdns<'a, N> {
-    /// Create the responder of the given nodes, each listening on its own port.
-    pub const fn new(nodes: [&'a dyn TransportHost; N]) -> Self {
-        Self {
-            mdns: SharedBuiltinMdns::new(),
-            nodes,
-        }
+impl<'r, 'a, const N: usize> SharedMdns<'r, 'a, N> {
+    /// Create the [`Mdns`] of the stack of `node`, on the shared responder `mdns`.
+    pub const fn new(mdns: &'r SharedBuiltinMdns<'a, N>, node: &'a dyn TransportHost) -> Self {
+        Self { mdns, node }
     }
 }
 
-impl<const N: usize> Mdns for SharedMdns<'_, N> {
+impl<const N: usize> Mdns for SharedMdns<'_, '_, N> {
     async fn run<C, S>(
         &mut self,
         matter: &Matter<'_>,
@@ -179,13 +174,13 @@ impl<const N: usize> Mdns for SharedMdns<'_, N> {
         C: Crypto,
         S: NetStack,
     {
-        if !self
-            .nodes
-            .iter()
-            .any(|node| core::ptr::addr_eq(*node, matter))
-        {
-            warn!("The shared mDNS responder does not answer for the node of the stack running it");
+        if !core::ptr::addr_eq(self.node, matter) {
+            warn!("The shared mDNS responder serves a node other than the one of this stack");
         }
+
+        // Bind only once it is this node's turn: an idle socket on the same port
+        // could take the packets of the one in use
+        let mut turn = self.mdns.wait_turn(self.node).await?;
 
         let mut socket = net_stack
             .bind(
@@ -202,44 +197,19 @@ impl<const N: usize> Mdns for SharedMdns<'_, N> {
 
         let hostname = hostname(mac);
 
-        self.mdns
-            .run(
-                send,
-                recv,
-                &Host {
-                    hostname: &hostname,
-                    ip: ipv4,
-                    ipv6,
-                },
-                Some(ipv4),
-                Some(interface),
-                self.nodes,
-                crypto,
-            )
-            .await
-    }
-}
-
-/// No mDNS responder, for a stack whose node the [`SharedMdns`] of another
-/// stack answers for.
-pub struct NoMdns;
-
-impl Mdns for NoMdns {
-    fn run<C, S>(
-        &mut self,
-        _matter: &Matter<'_>,
-        _crypto: &C,
-        _net_stack: &S,
-        _mac: &[u8],
-        _ipv4: Ipv4Addr,
-        _ipv6: &[Ipv6Addr],
-        _interface: u32,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
-    where
-        C: Crypto,
-        S: NetStack,
-    {
-        core::future::pending()
+        turn.run(
+            send,
+            recv,
+            &Host {
+                hostname: &hostname,
+                ip: ipv4,
+                ipv6,
+            },
+            Some(ipv4),
+            Some(interface),
+            crypto,
+        )
+        .await
     }
 }
 
