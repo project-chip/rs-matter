@@ -33,7 +33,7 @@ use crate::exchange::ExchangeId;
 use crate::fabric::Fabrics;
 #[cfg(feature = "groups")]
 use crate::group_keys::KeySet;
-use crate::mrp::{self, AckEntry, ReliableMessage};
+use crate::mrp::{self, ReliableMessage};
 #[cfg(feature = "groups")]
 use crate::persist::{
     KvBlobStore, KvBlobStoreAccess, Persist, PersistError, PersistErrorCode, GROUP_DATA_COUNTER_KEY,
@@ -145,15 +145,6 @@ impl SessionState {
             Self::Active
         }
     }
-}
-
-/// What the reception of a message changed in its session, so that
-/// [`Session::unreceive`] can take it back.
-pub(crate) struct RxUndo {
-    rx_ctr_state: RxCtrState,
-    /// The `ack` and `received_at` to give back to the message's exchange, or `None`
-    /// if the message opened the exchange
-    exchange: Option<(Option<AckEntry>, Option<Instant>)>,
 }
 
 pub struct Session {
@@ -447,6 +438,14 @@ impl Session {
         }
     }
 
+    /// A random value for the jitter of a retransmission which is scheduled at `now`.
+    ///
+    /// The message counter of the session starts at a random value. Mixed with the
+    /// time, it gives different delays to nodes which retransmit at the same moment.
+    pub(crate) fn jitter_rand(&self, now: Instant) -> u8 {
+        ((self.msg_ctr ^ now.as_ticks() as u32).wrapping_mul(0x9E37_79B9) >> 24) as u8
+    }
+
     /// Allocate the counter for an outgoing message (see `assign_msg_ctr`).
     fn get_msg_ctr(&mut self) -> u32 {
         let ctr = self.msg_ctr;
@@ -693,11 +692,31 @@ impl Session {
     /// Update the session state with the data in the received packet headers.
     ///
     /// Return `true` if a new exchange was created, and `false` otherwise.
+    #[cfg(any(feature = "groups", test))]
     pub(crate) fn post_recv(
         &mut self,
         rx_peer: &Address,
         rx_header: &PacketHdr,
     ) -> Result<bool, Error> {
+        self.post_recv_undoable(rx_peer, rx_header, &mut None)
+    }
+
+    /// As `post_recv`, and set `undo` to the counter state to give back with `unreceive`,
+    /// should the message be dropped.
+    ///
+    /// Only for a reliable message, as its sender retransmits it if it is dropped.
+    /// Over TCP and BTP no message is reliable in this sense.
+    pub(crate) fn post_recv_undoable(
+        &mut self,
+        rx_peer: &Address,
+        rx_header: &PacketHdr,
+        undo: &mut Option<RxCtrState>,
+    ) -> Result<bool, Error> {
+        *undo = rx_header
+            .proto
+            .is_reliable()
+            .then(|| self.rx_ctr_state.clone());
+
         if !self
             .rx_ctr_state
             .post_recv(rx_header.plain.ctr, self.is_encrypted(), false)
@@ -771,71 +790,48 @@ impl Session {
         }
     }
 
-    /// Record what `post_recv` is about to change for the message `rx_header`, so that
-    /// `unreceive` can take it back.
+    /// Take back the reception of the message with counter `rx_ctr` on the exchange
+    /// `exch_index`, as if the network had lost it, so that its retransmission is
+    /// received as a new message. `rx_ctr_state` is from `post_recv_undoable`.
     ///
-    /// Only for a reliable message, as its sender retransmits it if it is dropped.
-    /// Over TCP and BTP no message is reliable in this sense.
-    pub(crate) fn rx_undo(&self, rx_header: &PacketHdr) -> Option<RxUndo> {
-        if !rx_header.proto.is_reliable() {
-            return None;
-        }
-
-        let exchange = self.get_exch_for_rx(&rx_header.proto).map(|index| {
-            let mrp = &unwrap!(self.exchanges[index].as_ref()).mrp;
-
-            // The ACK of our message stays processed, and it ends our ack entry too
-            let ack = if rx_header.proto.get_ack().is_some() && mrp.is_retrans_pending() {
-                None
-            } else {
-                mrp.ack.clone()
-            };
-
-            (ack, mrp.received_at)
-        });
-
-        Some(RxUndo {
-            rx_ctr_state: self.rx_ctr_state.clone(),
-            exchange,
-        })
-    }
-
-    /// Take back the reception of the message `rx_header`, as if the network had lost
-    /// it, so that its retransmission is received as a new message.
+    /// Not possible once the message was acknowledged. The ACK the message carried
+    /// stays processed. An exchange which still waits to be accepted was opened by
+    /// the message and is removed.
     ///
-    /// Not possible once the message was acknowledged, or once the exchange it opened
-    /// was accepted. The ACK the message carried stays processed.
-    ///
-    /// Only valid while no other message was received since `rx_undo`.
-    pub(crate) fn unreceive(&mut self, undo: &RxUndo, rx_header: &PacketHdr) -> bool {
-        let Some(index) = self.get_exch_for_rx(&rx_header.proto) else {
+    /// Only valid while no other message was received since.
+    pub(crate) fn unreceive(
+        &mut self,
+        exch_index: usize,
+        rx_ctr_state: &RxCtrState,
+        rx_ctr: u32,
+    ) -> bool {
+        let Some(slot) = self.exchanges.get_mut(exch_index) else {
             return false;
         };
 
-        let exch = unwrap!(self.exchanges[index].as_mut());
+        let Some(exch) = slot.as_mut() else {
+            return false;
+        };
 
         let unacknowledged = exch
             .mrp
             .ack
             .as_ref()
-            .is_some_and(|ack| ack.msg_ctr == rx_header.plain.ctr && !ack.acknowledged);
+            .is_some_and(|ack| ack.msg_ctr == rx_ctr && !ack.acknowledged);
 
         if !unacknowledged || exch.role.is_dropped_state() {
             return false;
         }
 
-        match &undo.exchange {
-            Some((ack, received_at)) => {
-                exch.mrp.ack = ack.clone();
-                exch.mrp.received_at = *received_at;
-            }
-            None if exch.role == Role::Responder(ResponderState::AcceptPending) => {
-                self.exchanges[index] = None;
-            }
-            None => return false,
+        if exch.role == Role::Responder(ResponderState::AcceptPending) {
+            *slot = None;
+        } else {
+            // Any earlier ack entry was ended by the message's ACK, or was for a message
+            // we acknowledged already
+            exch.mrp.ack = None;
         }
 
-        self.rx_ctr_state = undo.rx_ctr_state.clone();
+        self.rx_ctr_state = rx_ctr_state.clone();
 
         true
     }
@@ -4023,5 +4019,29 @@ mod tests {
 
         assert_eq!(exch.retrans_delay_ms(0, 0), Some(330));
         assert_eq!(exch.retrans_delay_ms(0, 300), Some(630));
+    }
+
+    /// Sessions whose counters start at different random values pick different
+    /// jitters at the same moment, and one session picks different jitters over time.
+    #[test]
+    fn jitter_rand_differs_between_sessions_and_over_time() {
+        let now = Instant::from_ticks(1_000_000);
+
+        let sess = |msg_ctr| Session::new(1, msg_ctr, false, udp(5540), None, 300, 5000, 4000);
+
+        let mut seen = [false; 256];
+        for msg_ctr in 0..64 {
+            seen[sess(0x0123_4567 + msg_ctr * 0x9_1357).jitter_rand(now) as usize] = true;
+        }
+        assert!(seen.iter().filter(|seen| **seen).count() > 48);
+
+        let sess = sess(0x0123_4567);
+
+        let mut seen = [false; 256];
+        for tick in 0..64 {
+            let now = Instant::from_ticks(1_000_000 + tick * 37);
+            seen[sess.jitter_rand(now) as usize] = true;
+        }
+        assert!(seen.iter().filter(|seen| **seen).count() > 48);
     }
 }

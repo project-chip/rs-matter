@@ -36,6 +36,8 @@
 //!   without ever receiving an application message;
 //! - requests beyond the device's handlers are dropped without an ack and
 //!   retransmitted, so they do not hold up the acks the busy handlers wait for;
+//! - so are the reports of many devices which arrive all at once at a controller
+//!   with the default number of handlers, and every report is answered;
 //! - a peer which acknowledges, calls `Exchange::flush` and then blocks the
 //!   executor (as slow PASE / CASE crypto does) gets no retransmission;
 //! - a reliable message that is never delivered fails at the sender with
@@ -52,6 +54,7 @@ use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use core::num::NonZeroU8;
 use core::pin::pin;
 
+use embassy_sync::channel::Channel as ChannelQueue;
 use embassy_sync::zerocopy_channel::{Channel, Receiver, Sender};
 
 use log::info;
@@ -63,14 +66,17 @@ use rs_matter::dm::clusters::basic_info::BasicInfoConfig;
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::{Dataver, Privilege};
 use rs_matter::error::{Error, ErrorCode};
+use rs_matter::im::encoding::ReportDataResp;
 use rs_matter::im::{
-    AttrPath, AttrStatus, GenericPath, ImStatusCode, InteractionModel, InteractionModelState,
-    OpCode, StatusResp, SubscribeResp, PROTO_ID_INTERACTION_MODEL,
+    AttrPath, AttrStatus, GenericPath, ImStatusCode, ImStatusErrorCode, InteractionModel,
+    InteractionModelState, OpCode, ReportContext, ReportDataHandler, StatusResp, SubscribeResp,
+    PROTO_ID_INTERACTION_MODEL,
 };
 use rs_matter::persist::DummyKvBlobStore;
-use rs_matter::respond::{ExchangeHandler, Responder};
+use rs_matter::respond::{DefaultResponder, ExchangeHandler, Responder};
 use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::sc::{OpCode as ScOpCode, PROTO_ID_SECURE_CHANNEL};
+use rs_matter::tlv::{FromTLV, TLVElement, TLVTag};
 use rs_matter::transport::exchange::{Exchange, MessageMeta};
 use rs_matter::transport::network::{
     Address, NetworkReceive, NetworkSend, NoNetwork, MAX_RX_PACKET_SIZE, MAX_TX_PACKET_SIZE,
@@ -79,7 +85,7 @@ use rs_matter::transport::packet::PacketHdr;
 use rs_matter::transport::session::{NocCatIds, PeerMrpParams, ReservedSession, SessionMode};
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::futures::{join_array, select, select3, Coalesce, Either, Either3};
-use rs_matter::utils::storage::{self, ParseBuf};
+use rs_matter::utils::storage::{self, ParseBuf, WriteBuf};
 use rs_matter::utils::sync::blocking::raw::MatterRawMutex;
 use rs_matter::utils::timers::{Duration, Instant, Timer};
 use rs_matter::{Matter, MATTER_PORT};
@@ -89,7 +95,7 @@ use crate::common::e2e::im::echo_cluster;
 use crate::common::e2e::im::handler::E2eTestHandler;
 use crate::common::e2e::im::{ReplyProcessor, TestReportDataMsg, TestSubscribeReq};
 use crate::common::e2e::test::E2eTest;
-use crate::common::e2e::tlv::TLVTest;
+use crate::common::e2e::tlv::{TLVTest, TestToTLV};
 use crate::common::init_env_logger;
 
 #[allow(dead_code)]
@@ -335,15 +341,27 @@ fn new_matter() -> Matter<'static> {
 fn install_session(matter: &Matter<'_>, local_nodeid: u64, remote_nodeid: u64) {
     matter.reset_transport().unwrap();
 
+    add_session(matter, local_nodeid, remote_nodeid, 1, SESSION_ADDR);
+}
+
+/// Add a keyless CASE-shaped session towards `remote_nodeid` at `peer_addr`, with
+/// `sess_id` as its ID on both ends.
+fn add_session(
+    matter: &Matter<'_>,
+    local_nodeid: u64,
+    remote_nodeid: u64,
+    sess_id: u16,
+    peer_addr: Address,
+) {
     let mut session = ReservedSession::reserve_now(matter.transport(), test_only_crypto()).unwrap();
 
     session
         .update(
             local_nodeid,
             remote_nodeid,
-            1,
-            1,
-            SESSION_ADDR,
+            sess_id,
+            sess_id,
+            peer_addr,
             SessionMode::Case {
                 fab_idx: NonZeroU8::new(1).unwrap(),
                 cat_ids: NocCatIds::default(),
@@ -1207,6 +1225,270 @@ fn test_requests_beyond_the_handlers_are_retransmitted() {
         assert!(
             client_stats.retransmissions.get() > 0,
             "the requests beyond the handler should have been retransmitted"
+        );
+    });
+}
+
+/// The devices of `test_simultaneous_reports_of_many_devices`: as many as the
+/// controller's default session table holds.
+const DEVICES: usize = 16;
+
+/// The exchange handlers of the controller: the defaults of `rs-matter-stack`.
+const HANDLERS: usize = 4;
+/// The busy exchange handlers of the controller: the defaults of `rs-matter-stack`.
+const BUSY_HANDLERS: usize = 2;
+
+/// How long the devices may take to get all their reports answered.
+const REPORTS_TIMEOUT_SECS: u64 = 5;
+
+/// The datagrams which a node's network holds before it drops more, as a full UDP
+/// socket buffer does.
+const INBOX_SIZE: usize = 32;
+
+/// The address of the controller of `test_simultaneous_reports_of_many_devices`.
+const CONTROLLER_ADDR: Address = Address::Udp(SocketAddr::V4(SocketAddrV4::new(
+    Ipv4Addr::new(10, 0, 0, 100),
+    MATTER_PORT,
+)));
+
+/// A datagram and its sender.
+type Datagram = (Address, storage::Vec<u8, MAX_RX_PACKET_SIZE>);
+
+/// The datagrams a node has received and not read yet.
+type Inbox = ChannelQueue<MatterRawMutex, Datagram, INBOX_SIZE>;
+
+/// The address of device `index`.
+fn device_addr(index: usize) -> Address {
+    Address::Udp(SocketAddr::V4(SocketAddrV4::new(
+        Ipv4Addr::new(10, 0, 0, index as u8 + 1),
+        MATTER_PORT,
+    )))
+}
+
+/// Deliver `data` from `from` to `inbox`, unless the inbox is full.
+fn post(inbox: &Inbox, from: Address, data: &[u8]) {
+    let mut datagram = storage::Vec::new();
+    datagram.extend_from_slice(data).unwrap();
+
+    // Dropped if the inbox is full
+    let _ = inbox.try_send((from, datagram));
+}
+
+/// The receiving end of a node: its inbox.
+struct InboxRecv<'a>(&'a Inbox);
+
+impl NetworkReceive for InboxRecv<'_> {
+    async fn wait_available(&mut self) -> Result<(), Error> {
+        self.0.ready_to_receive().await;
+
+        Ok(())
+    }
+
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+        let (from, datagram) = self.0.receive().await;
+
+        buffer[..datagram.len()].copy_from_slice(&datagram);
+
+        Ok((datagram.len(), from))
+    }
+}
+
+/// The sending end of the controller: into the inbox of the device at the address.
+struct ToDevices<'a>(&'a [Inbox; DEVICES]);
+
+impl NetworkSend for ToDevices<'_> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+        let index = (0..DEVICES)
+            .find(|&index| device_addr(index) == addr)
+            .unwrap();
+
+        post(&self.0[index], CONTROLLER_ADDR, data);
+
+        Ok(())
+    }
+}
+
+/// The sending end of a device: into the inbox of the controller.
+struct ToController<'a> {
+    inbox: &'a Inbox,
+    from: Address,
+}
+
+impl NetworkSend for ToController<'_> {
+    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
+        post(self.inbox, self.from, data);
+
+        Ok(())
+    }
+}
+
+/// A report handler which takes every report.
+struct AcceptReports;
+
+impl ReportDataHandler for AcceptReports {
+    async fn handle_report(
+        &self,
+        _ctx: impl ReportContext,
+        _report: &ReportDataResp<'_>,
+    ) -> Result<(), ImStatusErrorCode> {
+        Ok(())
+    }
+}
+
+/// Send an empty report of `subscription_id`, as a keep-alive, from `device` to the
+/// controller, and return the status the controller answers it with.
+async fn report(device: &Matter<'_>, subscription_id: u32) -> Result<ImStatusCode, Error> {
+    let mut exchange = Exchange::initiate(
+        device,
+        test_only_crypto(),
+        NonZeroU8::new(1).unwrap(),
+        CLIENT_NODE_ID,
+    )
+    .await?;
+
+    let mut buf = [0; 64];
+    let mut wb = WriteBuf::new(&mut buf);
+
+    TestReportDataMsg {
+        subscription_id: Some(subscription_id),
+        ..TestReportDataMsg::new()
+    }
+    .test_to_tlv(&TLVTag::Anonymous, &mut wb)?;
+
+    exchange
+        .send(
+            MessageMeta::new(PROTO_ID_INTERACTION_MODEL, OpCode::ReportData as u8, true),
+            wb.as_slice(),
+        )
+        .await?;
+
+    let status = {
+        let rx = exchange.recv().await?;
+        assert_eq!(rx.meta().proto_opcode, OpCode::StatusResponse as u8);
+
+        StatusResp::from_tlv(&TLVElement::new(rx.payload()))?.status
+    };
+
+    exchange.acknowledge().await?;
+
+    Ok(status)
+}
+
+/// The devices of a controller report all at once, as their keep-alives do when their
+/// subscriptions were made together (#721). The controller has the default number of
+/// handlers, fewer than the devices. A busy handler waits for the ack of its
+/// StatusResponse, and the reports beyond the handlers must not hold up these acks: they
+/// are dropped without an ack, and the devices retransmit them. Every report is then
+/// answered with Success before its device gives up.
+#[test]
+fn test_simultaneous_reports_of_many_devices() {
+    init_env_logger();
+
+    spawn_with_large_stack(|| {
+        let controller = new_matter();
+        let devices: Vec<Matter<'static>> = (0..DEVICES).map(|_| new_matter()).collect();
+
+        controller.reset_transport().unwrap();
+
+        for (index, device) in devices.iter().enumerate() {
+            let sess_id = index as u16 + 1;
+            let device_nodeid = DEVICE_NODE_ID + index as u64;
+
+            add_session(
+                &controller,
+                CLIENT_NODE_ID,
+                device_nodeid,
+                sess_id,
+                device_addr(index),
+            );
+
+            device.reset_transport().unwrap();
+            add_session(
+                device,
+                device_nodeid,
+                CLIENT_NODE_ID,
+                sess_id,
+                CONTROLLER_ADDR,
+            );
+        }
+
+        let crypto = test_only_crypto();
+        let buffers: MatterBuffers = MatterBuffers::new();
+        let state = InteractionModelState::<3, 0>::new();
+
+        let mut rand = crypto.rand().unwrap();
+        let on_off_handler = on_off::OnOffHandler::new_standalone(
+            Dataver::new_rand(&mut rand),
+            1,
+            rs_matter::persist::VENDOR_KEYS_START + 0x10,
+            TestOnOffDeviceLogic::new(false),
+        );
+        let handler = E2eTestHandler::new(&controller, rand, on_off_handler);
+
+        let kv = controller.kv(DummyKvBlobStore);
+        let im = InteractionModel::new_with_reports(
+            &controller,
+            &crypto,
+            &buffers,
+            &handler,
+            &kv,
+            AcceptReports,
+            &state,
+        );
+        let responder = DefaultResponder::new(&im);
+
+        let controller_inbox = Inbox::new();
+        let device_inboxes: [Inbox; DEVICES] = [const { Inbox::new() }; DEVICES];
+
+        let start = Instant::now();
+
+        let statuses = futures_lite::future::block_on(async {
+            let controller_run = controller.run(
+                &crypto,
+                ToDevices(&device_inboxes),
+                InboxRecv(&controller_inbox),
+                NoNetwork,
+            );
+            let devices_run = join_array(core::array::from_fn::<_, DEVICES, _>(|index| {
+                devices[index].run(
+                    &crypto,
+                    ToController {
+                        inbox: &controller_inbox,
+                        from: device_addr(index),
+                    },
+                    InboxRecv(&device_inboxes[index]),
+                    NoNetwork,
+                )
+            }));
+            let respond = select(responder.run::<HANDLERS, BUSY_HANDLERS>(), im.run()).coalesce();
+
+            let mut nodes = pin!(select3(controller_run, devices_run, respond));
+            let mut reports = pin!(join_array(core::array::from_fn::<_, DEVICES, _>(|index| {
+                report(&devices[index], index as u32)
+            })));
+            let mut timeout = pin!(Timer::after(Duration::from_secs(REPORTS_TIMEOUT_SECS)));
+
+            match select3(&mut nodes, &mut reports, &mut timeout).await {
+                Either3::First(_) => panic!("A node or the responder exited prematurely"),
+                Either3::Second(statuses) => statuses,
+                Either3::Third(_) => {
+                    panic!("Not every report was answered within {REPORTS_TIMEOUT_SECS}s")
+                }
+            }
+        });
+
+        info!("The reports ended after {} ms", start.elapsed().as_millis());
+
+        let failed = statuses
+            .iter()
+            .enumerate()
+            .filter(|(_, status)| !matches!(status, Ok(ImStatusCode::Success)))
+            .collect::<Vec<_>>();
+
+        assert!(
+            failed.is_empty(),
+            "{} of {DEVICES} reports failed: {failed:?}",
+            failed.len()
         );
     });
 }

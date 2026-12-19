@@ -7,6 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 * Fix: a reliable message over UDP which nobody takes in time is dropped without an ACK, so that its sender retransmits it, rather than holding up all other messages (#723)
+* Fix: MRP retransmissions use a random jitter, so that nodes which send at the same moment do not retransmit in lockstep (#723)
 * New: several nodes on the same host can share one built-in mDNS responder, `SharedBuiltinMdns`. Each node is served while it runs, and one of them at a time runs the responder for all; in the stack, each stack gets a `SharedMdns` with its own node (#722)
 * Breaking: embassy-sync 0.9. The sync primitives take a raw mutex that implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, rather than embassy-sync's `RawMutex` (#718)
   * Breaking: locking a blocking `Mutex` again from within its `lock` panics with embassy-sync's raw mutexes and with rs-matter's `NoopRawMutex`

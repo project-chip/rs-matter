@@ -74,12 +74,13 @@ use crate::utils::sync::{
 };
 use rs_matter_node_core::MATTER_PORT;
 
+use dedup::RxCtrState;
 use exchange::{Exchange, ExchangeId, ExchangeState, MessageMeta, ResponderState, Role};
 use network::{Address, IpAddr, Ipv6Addr, NetworkReceive, NetworkSend, SocketAddr, SocketAddrV6};
 use packet::PacketHdr;
 use proto_hdr::ProtoHdr;
 use session::{
-    RxUndo, Session, SessionMode, SessionState, Sessions, CASE_SESSIONS_PER_FABRIC, MAX_SESSIONS,
+    Session, SessionMode, SessionState, Sessions, CASE_SESSIONS_PER_FABRIC, MAX_SESSIONS,
 };
 
 pub use self::case_setup::{CaseSetupTurn, CaseSetups};
@@ -2241,28 +2242,22 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
             return false;
         };
 
-        let acceptors = self.transport.acceptors.lock(|acceptors| *acceptors);
+        let no_acceptors = self.transport.acceptors.lock(|acceptors| *acceptors == 0);
 
         let outcome = self.transport.with_sessions(|sessions| {
             let session = sessions.get_for_rx(&packet.peer, &packet.header.plain)?;
             let exch_index = session.get_exch_for_rx(&packet.header.proto)?;
+            let exchange = session.exchanges.get(exch_index)?.as_ref()?;
 
-            // `unwrap` is safe because we know we have a session and an exchange
-            let exchange = unwrap!(session.exchanges[exch_index].as_ref());
-
-            let timeout_ms = if acceptors == 0
+            let unclaimed = no_acceptors
                 && exchange.role == Role::Responder(ResponderState::AcceptPending)
-            {
-                0
-            } else {
-                RX_DROP_TIMEOUT_MS
-            };
+                || exchange.mrp.has_rx_timed_out(RX_DROP_TIMEOUT_MS);
 
-            if !exchange.mrp.has_rx_timed_out(timeout_ms) {
+            if !unclaimed {
                 return None;
             }
 
-            if !session.unreceive(undo, &packet.header) {
+            if !session.unreceive(exch_index, undo, packet.header.plain.ctr) {
                 return Some(None);
             }
 
@@ -2290,7 +2285,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                 true
             }
             Some(None) => {
-                // Acknowledged, or accepted meanwhile
+                // Acknowledged meanwhile
                 packet.rx_undo = None;
 
                 false
@@ -2471,11 +2466,11 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                     Err(ErrorCode::InvalidProto)?;
                 }
 
-                let undo = session.rx_undo(&packet.header);
-                let new_exchange = session.post_recv(&packet.peer, &packet.header)?;
-                packet.rx_undo = undo;
-
-                return Ok(new_exchange);
+                return session.post_recv_undoable(
+                    &packet.peer,
+                    &packet.header,
+                    &mut packet.rx_undo,
+                );
             }
 
             // No existing session: we either have to create one, or return an error
@@ -2506,11 +2501,11 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                     )?;
 
                     // Session created successfully: decode, indicate packet payload slice and process further
-                    let undo = session.rx_undo(&packet.header);
-                    let new_exchange = session.post_recv(&packet.peer, &packet.header)?;
-                    packet.rx_undo = undo;
-
-                    return Ok(new_exchange);
+                    return session.post_recv_undoable(
+                        &packet.peer,
+                        &packet.header,
+                        &mut packet.rx_undo,
+                    );
                 }
             } else {
                 #[cfg(feature = "groups")]
@@ -2697,8 +2692,8 @@ pub(crate) struct Packet<const N: usize> {
     pub(crate) payload_start: usize,
     pub(crate) tx_info: TxInfo,
     /// For a received packet which can still be dropped as if the network had lost it:
-    /// what its reception changed in its session
-    pub(crate) rx_undo: Option<RxUndo>,
+    /// the counter state of its session from before it (see `Session::unreceive`)
+    pub(crate) rx_undo: Option<RxCtrState>,
 }
 
 impl<const N: usize> Packet<N> {
@@ -3348,7 +3343,6 @@ mod tests {
         with_exchange(&mut |exch| {
             assert!(exch.mrp.retrans.is_none());
             assert!(exch.mrp.ack.is_none());
-            assert!(exch.mrp.received_at.is_none());
         });
 
         let mut packet = pake1(2);

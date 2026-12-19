@@ -264,9 +264,7 @@ impl ExchangeId {
     /// Note also that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
     pub(crate) async fn wait_tx(&self, transport: &Transport) -> Result<TxOutcome, Error> {
-        if let Some(delay) = self.retrans_delay_ms(transport)? {
-            let expired = unwrap!(Instant::now().checked_add(Duration::from_millis(delay)));
-
+        if let Some(expired) = self.retrans_at(transport)? {
             loop {
                 let mut notification = pin!(self.internal_wait_ack(transport));
                 let mut session_removed = pin!(transport.wait_session_removed());
@@ -283,7 +281,7 @@ impl ExchangeId {
                 self.check_session(transport)?;
             }
 
-            if self.retrans_delay_ms(transport)?.is_some() {
+            if self.pending_retrans(transport)? {
                 Ok(TxOutcome::Retransmit)
             } else {
                 Ok(TxOutcome::Done)
@@ -295,28 +293,27 @@ impl ExchangeId {
 
     pub(crate) async fn internal_wait_ack(&self, transport: &Transport) -> Result<(), Error> {
         transport
-            .get_if_rx(|_| {
-                self.retrans_delay_ms(transport)
-                    .map(|retrans| retrans.is_none())
-                    .unwrap_or(true)
-            })
+            .get_if_rx(|_| !self.pending_retrans(transport).unwrap_or(false))
             .await;
 
         self.check_session(transport)
     }
 
-    pub(crate) fn retrans_delay_ms(&self, transport: &Transport) -> Result<Option<u64>, Error> {
+    /// When the last message sent on this exchange is to be retransmitted, if a
+    /// retransmission is pending.
+    pub(crate) fn retrans_at(&self, transport: &Transport) -> Result<Option<Instant>, Error> {
+        let now = Instant::now();
+
         self.with_sessions(transport, |sessions| {
             let own_active_poll_ms = sessions.icd_fast_poll_ms;
 
             let sess = self.session(sessions);
+            let jitter_rand = sess.jitter_rand(now);
             let exch = self.exch(sess);
 
-            let mut jitter_rand = [0; 1];
-            // TODO XXX FIXME matter.rand()(&mut jitter_rand);
-            jitter_rand[0] = 100;
-
-            Ok(exch.retrans_delay_ms(jitter_rand[0], own_active_poll_ms))
+            Ok(exch
+                .retrans_delay_ms(jitter_rand, own_active_poll_ms)
+                .map(|delay| unwrap!(now.checked_add(Duration::from_millis(delay)))))
         })
     }
 
@@ -335,7 +332,11 @@ impl ExchangeId {
     }
 
     pub(crate) fn pending_retrans(&self, transport: &Transport) -> Result<bool, Error> {
-        Ok(self.retrans_delay_ms(transport)?.is_some())
+        self.with_sessions(transport, |sessions| {
+            let sess = self.session(sessions);
+
+            Ok(self.exch(sess).mrp.is_retrans_pending())
+        })
     }
 
     pub(crate) fn pending_ack(&self, transport: &Transport) -> Result<bool, Error> {
