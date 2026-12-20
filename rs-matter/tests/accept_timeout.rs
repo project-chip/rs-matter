@@ -32,26 +32,29 @@ use rs_matter::sc::{OpCode, PROTO_ID_SECURE_CHANNEL};
 use rs_matter::tlv::{OctetStr, TLVTag, TLVWrite, ToTLV};
 use rs_matter::transport::exchange::{Exchange, MessageMeta};
 use rs_matter::transport::network::{Address, NoNetwork};
-use rs_matter::utils::futures::{select, Either};
+use rs_matter::utils::futures::{select, select3, Either, Either3};
 use rs_matter::utils::timers::{Duration, Instant, Timer};
 use rs_matter::Matter;
 
 use crate::common::{create_localhost_socket_pair, init_env_logger, run_with_transport};
 
-/// Test that a received message whose exchange nobody accepts is dropped after the
-/// accept timeout (1 second).
+/// Test that a reliable request over UDP which nobody accepts is dropped without an ACK,
+/// so that the controller retransmits it, and that its retransmission is received as a
+/// new message once a handler waits to accept it.
 ///
-/// The device runs its transport with no responder, on its own thread so that only its
-/// own events wake it. It acknowledges the controller's request only when it drops the
-/// exchange, so the controller's send completes at the accept timeout.
+/// The device runs its transport on its own thread, so that only its own events wake it,
+/// and starts to accept exchanges only after `ACCEPT_AFTER_MS`.
 #[test]
-fn test_unaccepted_exchange_dropped_after_accept_timeout() {
+fn test_unaccepted_exchange_dropped_for_a_retransmission() {
+    const ACCEPT_AFTER_MS: u64 = 1000;
+
     init_env_logger();
 
     let (device_socket, controller_socket) = create_localhost_socket_pair();
     let peer_addr = Address::Udp(device_socket.get_ref().local_addr().unwrap());
 
     let (stop_tx, stop_rx) = async_channel::bounded::<()>(1);
+    let (received_tx, received_rx) = async_channel::bounded::<()>(1);
 
     let device = std::thread::spawn(move || {
         futures_lite::future::block_on(async {
@@ -62,10 +65,25 @@ fn test_unaccepted_exchange_dropped_after_accept_timeout() {
                 .open_basic_comm_window(MAX_COMM_WINDOW_TIMEOUT_SECS, &crypto, &())
                 .unwrap();
 
-            // Transport only: nothing accepts the exchange
             let transport = matter.run(&crypto, &device_socket, &device_socket, NoNetwork);
 
-            if let Either::First(r) = select(transport, stop_rx.recv()).await {
+            let accept = async {
+                Timer::after(Duration::from_millis(ACCEPT_AFTER_MS)).await;
+
+                let mut exchange = Exchange::accept(matter.transport()).await.unwrap();
+
+                let meta = exchange.recv().await.unwrap().meta();
+                assert_eq!(meta.proto_id, PROTO_ID_SECURE_CHANNEL);
+                assert_eq!(meta.proto_opcode, OpCode::PBKDFParamRequest as u8);
+
+                exchange.acknowledge().await.unwrap();
+
+                received_tx.send(()).await.unwrap();
+
+                core::future::pending::<()>().await
+            };
+
+            if let Either3::First(r) = select3(transport, accept, stop_rx.recv()).await {
                 panic!("Device exited: {r:?}");
             }
         });
@@ -102,20 +120,27 @@ fn test_unaccepted_exchange_dropped_after_accept_timeout() {
 
                 match select(pin!(send), pin!(Timer::after(Duration::from_secs(5)))).await {
                     Either::First(r) => r?,
-                    Either::Second(()) => panic!("the unaccepted request was never dropped"),
+                    Either::Second(()) => panic!("the request was never acknowledged"),
                 }
 
                 let elapsed = start.elapsed();
                 info!("Request acknowledged after {} ms", elapsed.as_millis());
 
                 assert!(
-                    elapsed >= Duration::from_millis(1000),
-                    "acknowledged before the accept timeout"
+                    elapsed >= Duration::from_millis(ACCEPT_AFTER_MS),
+                    "acknowledged before a handler waited to accept it"
                 );
-                assert!(
-                    elapsed < Duration::from_millis(1200),
-                    "dropped late: the accept timeout isn't being polled"
-                );
+
+                // The handler got the request, rather than the transport acknowledging a duplicate
+                match select(
+                    pin!(received_rx.recv()),
+                    pin!(Timer::after(Duration::from_secs(1))),
+                )
+                .await
+                {
+                    Either::First(r) => r.unwrap(),
+                    Either::Second(()) => panic!("the handler never got the request"),
+                }
 
                 Ok::<(), Error>(())
             },
