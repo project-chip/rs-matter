@@ -1696,18 +1696,43 @@ mod tests {
     }
 
     #[test]
+    fn thread_dataset_that_cannot_be_joined_is_refused() {
+        use super::thread::{Thread, ThreadNetworks};
+
+        // Just the Extended PAN ID TLV
+        const DATASET: &[u8] = &[0x02, 0x08, 1, 2, 3, 4, 5, 6, 7, 8];
+
+        let creds = WirelessCreds::Thread {
+            dataset_tlv: DATASET,
+        };
+
+        let mut thread = ThreadNetworks::<4>::new();
+        let err = thread
+            .add_or_update(&DATASET[2..], Thread::init_from(&creds), |_| Ok(()))
+            .unwrap_err();
+
+        assert_eq!(err.code(), NetworksErrorCode::InvalidValue);
+        assert!(thread.networks.is_empty());
+    }
+
+    #[test]
     fn load_ignores_another_network_type() {
         use super::thread::{Thread, ThreadNetworks};
 
-        // A Thread dataset with just the Extended PAN ID TLV
-        const DATASET: &[u8] = &[0x02, 0x08, 1, 2, 3, 4, 5, 6, 7, 8];
+        // A Thread dataset: Extended PAN ID, Channel, PAN ID, Network Key
+        const DATASET: &[u8] = &[
+            0x02, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, //
+            0x00, 0x03, 0x00, 0x00, 0x0f, //
+            0x01, 0x02, 0x12, 0x34, //
+            0x05, 0x10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+        ];
 
         let mut buf = [0u8; 512];
 
         let mut thread = ThreadNetworks::<4>::new();
         thread
             .add_or_update(
-                &DATASET[2..],
+                &DATASET[2..10],
                 Thread::init_from(&WirelessCreds::Thread {
                     dataset_tlv: DATASET,
                 }),

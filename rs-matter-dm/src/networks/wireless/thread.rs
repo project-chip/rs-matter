@@ -98,8 +98,10 @@ impl WirelessNetwork for Thread {
     fn init_from<'a>(creds: &'a WirelessCreds<'a>) -> impl Init<Self, NetworksError> + 'a {
         Self::init().into_fallible().chain(move |network| {
             let WirelessCreds::Thread { dataset_tlv } = creds else {
-                return Err(NetworksErrorCode::WrongNetworkType.into());
+                return Err(NetworksErrorCode::Unsupported.into());
             };
+
+            ThreadTLV::new(dataset_tlv).check_dataset()?;
 
             network
                 .dataset
@@ -113,8 +115,10 @@ impl WirelessNetwork for Thread {
 
     fn update(&mut self, creds: &WirelessCreds<'_>) -> Result<(), NetworksError> {
         let WirelessCreds::Thread { dataset_tlv } = creds else {
-            return Err(NetworksErrorCode::WrongNetworkType.into());
+            return Err(NetworksErrorCode::Unsupported.into());
         };
+
+        ThreadTLV::new(dataset_tlv).check_dataset()?;
 
         if dataset_tlv.len() > self.dataset.vec.capacity() {
             return Err(NetworksErrorCode::InvalidValue.into());

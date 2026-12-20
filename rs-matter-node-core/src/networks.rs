@@ -41,12 +41,12 @@ pub enum NetworkType {
 impl NetworkType {
     /// Check if the given credentials match the network type
     ///
-    /// Fails with `WrongNetworkType` if they do not.
+    /// Fails with `Unsupported` if they do not.
     pub fn check_creds(&self, creds: &WirelessCreds<'_>) -> Result<(), NetworksError> {
         match creds {
             WirelessCreds::Wifi { .. } if matches!(self, NetworkType::Wifi) => Ok(()),
             WirelessCreds::Thread { .. } if matches!(self, NetworkType::Thread) => Ok(()),
-            _ => Err(NetworksErrorCode::WrongNetworkType.into()),
+            _ => Err(NetworksErrorCode::Unsupported.into()),
         }
     }
 }
@@ -126,15 +126,16 @@ pub enum NetworksErrorCode {
     OutOfRange,
     /// The list of networks is full.
     BoundsExceeded,
-    /// The credentials are not of the network type of the store, or the store
-    /// cannot change, e.g. the one of an Ethernet node.
-    WrongNetworkType,
-    /// A Thread dataset has no extended PAN ID, or the stored networks cannot
-    /// be decoded.
+    /// The store does not support the operation: the credentials are of
+    /// another network type, or the store cannot change, e.g. the one of an
+    /// Ethernet node.
+    Unsupported,
+    /// The credentials are too long, a Thread dataset cannot be joined with
+    /// (see `ThreadTLV::check_dataset`), or the stored networks cannot be
+    /// decoded.
     InvalidValue,
-    /// The networks do not fit in the buffer they are saved into.
-    BufferTooSmall,
-    /// Loading, storing or removing the networks failed.
+    /// Loading, storing or removing the networks failed, or they do not fit in
+    /// the buffer they are saved into (`PersistErrorCode::BufferTooSmall`).
     Persist(PersistErrorCode),
 }
 
@@ -151,8 +152,7 @@ impl From<NetworksErrorCode> for ErrorCode {
             | NetworksErrorCode::OutOfRange
             | NetworksErrorCode::BoundsExceeded
             | NetworksErrorCode::InvalidValue => ErrorCode::InvalidData,
-            NetworksErrorCode::WrongNetworkType => ErrorCode::InvalidAction,
-            NetworksErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
+            NetworksErrorCode::Unsupported => ErrorCode::InvalidAction,
             NetworksErrorCode::Persist(code) => code.into(),
         }
     }
@@ -168,11 +168,12 @@ impl From<PersistErrorCode> for NetworksErrorCode {
 rs_matter_utils::error_from!(PersistError => NetworksError);
 
 // The networks are encoded as TLV when they are saved, and decoded when they
-// are loaded. With `alloc` and `backtrace`, the `TlvError` is kept as the
-// source.
+// are loaded. A save that does not fit in the buffer fails with the code that
+// `Persist::store_tlv` uses for that. With `alloc` and `backtrace`, the
+// `TlvError` is kept as the source.
 rs_matter_utils::error_from!(TlvError => NetworksError, |err| {
     let code = match err.code() {
-        TlvErrorCode::NoSpace => NetworksErrorCode::BufferTooSmall,
+        TlvErrorCode::NoSpace => NetworksErrorCode::Persist(PersistErrorCode::BufferTooSmall),
         _ => NetworksErrorCode::InvalidValue,
     };
 
@@ -190,7 +191,7 @@ impl From<NetworksErrorCode> for DmErrorCode {
     fn from(value: NetworksErrorCode) -> Self {
         let status = match value {
             NetworksErrorCode::NetworkIdNotFound => ImStatusErrorCode::NotFound,
-            NetworksErrorCode::WrongNetworkType => ImStatusErrorCode::InvalidAction,
+            NetworksErrorCode::Unsupported => ImStatusErrorCode::InvalidAction,
             NetworksErrorCode::Persist(PersistErrorCode::NoSpace) => {
                 ImStatusErrorCode::ResourceExhausted
             }
@@ -198,7 +199,6 @@ impl From<NetworksErrorCode> for DmErrorCode {
             | NetworksErrorCode::OutOfRange
             | NetworksErrorCode::BoundsExceeded
             | NetworksErrorCode::InvalidValue
-            | NetworksErrorCode::BufferTooSmall
             | NetworksErrorCode::Persist(_) => ImStatusErrorCode::Failure,
         };
 
@@ -515,15 +515,15 @@ impl Networks for DummyNetworks {
     }
 
     fn add_or_update(&mut self, _creds: &WirelessCreds<'_>) -> Result<u8, NetworksError> {
-        Err(NetworksErrorCode::WrongNetworkType.into())
+        Err(NetworksErrorCode::Unsupported.into())
     }
 
     fn reorder(&mut self, _index: u8, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksErrorCode::WrongNetworkType.into())
+        Err(NetworksErrorCode::Unsupported.into())
     }
 
     fn remove(&mut self, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksErrorCode::WrongNetworkType.into())
+        Err(NetworksErrorCode::Unsupported.into())
     }
 
     fn managed(&self) -> Result<bool, NetworksError> {
@@ -620,6 +620,53 @@ impl<'a> ThreadTLV<'a> {
         Ok(ext_pan_id)
     }
 
+    /// Check that the data is an operational dataset a node can join with:
+    /// its TLVs are complete, and it has a channel, a PAN ID, an extended PAN
+    /// ID and a network key, each of the length Thread defines.
+    ///
+    /// Fails with `InvalidValue` if it is not.
+    pub fn check_dataset(&self) -> Result<(), NetworksError> {
+        const CHANNEL: u8 = 0;
+        const PAN_ID: u8 = 1;
+        const EXT_PAN_ID: u8 = 2;
+        const NETWORK_KEY: u8 = 5;
+        // Starts a TLV with a longer length, which a dataset does not use
+        const LONG_VALUE_ID: u8 = 255;
+
+        const ALL_FOUND: u8 = 0b1111;
+
+        let invalid = || NetworksError::from(NetworksErrorCode::InvalidValue);
+
+        let mut found = 0;
+        let mut data = self.0;
+
+        while let [tlv_type, tlv_len, rest @ ..] = data {
+            let tlv_len = *tlv_len;
+
+            if tlv_len == LONG_VALUE_ID || rest.len() < tlv_len as usize {
+                return Err(invalid());
+            }
+
+            found |= match (*tlv_type, tlv_len) {
+                (CHANNEL, 3) => 0b0001,
+                (PAN_ID, 2) => 0b0010,
+                (EXT_PAN_ID, 8) => 0b0100,
+                (NETWORK_KEY, 16) => 0b1000,
+                (CHANNEL | PAN_ID | EXT_PAN_ID | NETWORK_KEY, _) => return Err(invalid()),
+                _ => 0,
+            };
+
+            data = &rest[tlv_len as usize..];
+        }
+
+        // A byte left over is a TLV cut short
+        if data.is_empty() && found == ALL_FOUND {
+            Ok(())
+        } else {
+            Err(invalid())
+        }
+    }
+
     /// Get the next TLV from the data
     ///
     /// Returns `Some` with the TLV type and value if there is a TLV available,
@@ -699,9 +746,8 @@ mod tests {
                 NetworksErrorCode::DuplicateNetworkId,
                 NetworksErrorCode::OutOfRange,
                 NetworksErrorCode::BoundsExceeded,
-                NetworksErrorCode::WrongNetworkType,
+                NetworksErrorCode::Unsupported,
                 NetworksErrorCode::InvalidValue,
-                NetworksErrorCode::BufferTooSmall,
                 NetworksErrorCode::Persist(PersistErrorCode::NoSpace),
                 NetworksErrorCode::Persist(PersistErrorCode::BufferTooSmall),
                 NetworksErrorCode::Persist(PersistErrorCode::Io),
@@ -728,12 +774,73 @@ mod tests {
             );
             assert_eq!(
                 code(TlvError::new(TlvErrorCode::NoSpace).into()),
-                NetworksErrorCode::BufferTooSmall
+                NetworksErrorCode::Persist(PersistErrorCode::BufferTooSmall)
             );
             assert_eq!(
                 code(TlvError::new(TlvErrorCode::TypeMismatch).into()),
                 NetworksErrorCode::InvalidValue
             );
+        }
+    }
+
+    mod thread_tlv {
+        use super::super::{NetworksErrorCode, ThreadTLV};
+
+        // Channel, PAN ID, Extended PAN ID, Network Name, Network Key
+        const DATASET: &[u8] = &[
+            0x00, 0x03, 0x00, 0x00, 0x0f, //
+            0x01, 0x02, 0x12, 0x34, //
+            0x02, 0x08, 0x12, 0x34, 0x56, 0x78, 0x9a, 0xbc, 0xde, 0xf0, //
+            0x03, 0x04, b'T', b'e', b's', b't', //
+            0x05, 0x10, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb,
+            0xcc, 0xdd, 0xee, 0xff,
+        ];
+
+        fn check(dataset: &[u8]) -> Result<(), NetworksErrorCode> {
+            ThreadTLV::new(dataset)
+                .check_dataset()
+                .map_err(|err| err.code())
+        }
+
+        #[test]
+        fn complete_dataset_is_valid() {
+            assert_eq!(check(DATASET), Ok(()));
+        }
+
+        #[test]
+        fn dataset_without_a_required_tlv_is_invalid() {
+            // Without the Network Key
+            assert_eq!(check(&DATASET[..25]), Err(NetworksErrorCode::InvalidValue));
+            // Just the Extended PAN ID
+            assert_eq!(check(&DATASET[9..19]), Err(NetworksErrorCode::InvalidValue));
+            assert_eq!(check(&[]), Err(NetworksErrorCode::InvalidValue));
+        }
+
+        #[test]
+        fn dataset_cut_short_is_invalid() {
+            assert_eq!(
+                check(&DATASET[..DATASET.len() - 1]),
+                Err(NetworksErrorCode::InvalidValue)
+            );
+
+            let mut dataset = DATASET.to_vec();
+            dataset.push(0x07);
+            assert_eq!(check(&dataset), Err(NetworksErrorCode::InvalidValue));
+        }
+
+        #[test]
+        fn dataset_with_a_required_tlv_of_another_length_is_invalid() {
+            let mut dataset = DATASET.to_vec();
+            // The PAN ID with three bytes
+            dataset.splice(5..9, [0x01, 0x03, 0x12, 0x34, 0x56]);
+            assert_eq!(check(&dataset), Err(NetworksErrorCode::InvalidValue));
+        }
+
+        #[test]
+        fn dataset_with_a_long_tlv_is_invalid() {
+            let mut dataset = DATASET.to_vec();
+            dataset.extend_from_slice(&[0x03, 0xff, 0x00, 0x00, 0x01, b'T']);
+            assert_eq!(check(&dataset), Err(NetworksErrorCode::InvalidValue));
         }
     }
 }

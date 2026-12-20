@@ -117,21 +117,22 @@ pub const MOCK_THREAD_EXT_PAN_ID: [u8; 8] = MOCK_THREAD_NETWORKS[0].ext_pan_id.t
 /// accepts whatever it is handed.
 pub const MOCK_WIFI_PASS: &[u8] = b"MatterAPPassword";
 
-/// A minimal Thread operational dataset for the provisioned network: just the
-/// Extended PAN ID TLV (type 2, length 8), which is all `Thread` needs in order
-/// to derive the network ID.
-pub const MOCK_THREAD_DATASET: [u8; 10] = [
-    2,
-    8,
-    MOCK_THREAD_EXT_PAN_ID[0],
-    MOCK_THREAD_EXT_PAN_ID[1],
-    MOCK_THREAD_EXT_PAN_ID[2],
-    MOCK_THREAD_EXT_PAN_ID[3],
-    MOCK_THREAD_EXT_PAN_ID[4],
-    MOCK_THREAD_EXT_PAN_ID[5],
-    MOCK_THREAD_EXT_PAN_ID[6],
-    MOCK_THREAD_EXT_PAN_ID[7],
-];
+/// A Thread operational dataset for the provisioned network, with the TLVs
+/// that a dataset must have: Extended PAN ID, Channel, PAN ID and Network Key.
+/// `--thread-dataset-hex` of the Thread `TC_CNET_*` itests is the same.
+pub const MOCK_THREAD_DATASET: [u8; 37] = {
+    let ext = MOCK_THREAD_EXT_PAN_ID;
+    let channel = MOCK_THREAD_NETWORKS[0].channel.to_be_bytes();
+    let pan_id = MOCK_THREAD_NETWORKS[0].pan_id.to_be_bytes();
+
+    [
+        2, 8, ext[0], ext[1], ext[2], ext[3], ext[4], ext[5], ext[6], ext[7], //
+        0, 3, 0, channel[0], channel[1], //
+        1, 2, pan_id[0], pan_id[1], //
+        5, 16, 0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+        0xee, 0xff,
+    ]
+};
 
 /// A `NetCtl` serving [`MOCK_WIFI_NETWORKS`] / [`MOCK_THREAD_NETWORKS`].
 pub struct MockNetCtl {

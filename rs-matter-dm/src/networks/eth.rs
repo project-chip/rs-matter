@@ -71,7 +71,7 @@ impl net_comm::Networks for EthNetwork<'_> {
         _network_id: &[u8],
         _f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
-        Err(NetworksErrorCode::WrongNetworkType.into())
+        Err(NetworksErrorCode::Unsupported.into())
     }
 
     fn next_creds(
@@ -79,7 +79,7 @@ impl net_comm::Networks for EthNetwork<'_> {
         _last_network_id: Option<&[u8]>,
         _f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<bool, NetworksError> {
-        Err(NetworksErrorCode::WrongNetworkType.into())
+        Err(NetworksErrorCode::Unsupported.into())
     }
 
     fn enabled(&self) -> Result<bool, NetworksError> {
@@ -90,20 +90,20 @@ impl net_comm::Networks for EthNetwork<'_> {
         if enabled {
             Ok(())
         } else {
-            Err(NetworksErrorCode::WrongNetworkType.into())
+            Err(NetworksErrorCode::Unsupported.into())
         }
     }
 
     fn add_or_update(&mut self, _creds: &WirelessCreds<'_>) -> Result<u8, NetworksError> {
-        Err(NetworksErrorCode::WrongNetworkType.into())
+        Err(NetworksErrorCode::Unsupported.into())
     }
 
     fn reorder(&mut self, _index: u8, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksErrorCode::WrongNetworkType.into())
+        Err(NetworksErrorCode::Unsupported.into())
     }
 
     fn remove(&mut self, _network_id: &[u8]) -> Result<u8, NetworksError> {
-        Err(NetworksErrorCode::WrongNetworkType.into())
+        Err(NetworksErrorCode::Unsupported.into())
     }
 
     fn managed(&self) -> Result<bool, NetworksError> {
