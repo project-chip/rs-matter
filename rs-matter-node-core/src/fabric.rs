@@ -1695,7 +1695,7 @@ where
 
     /// Call at the end when finished with everything else
     /// No-op for now
-    pub fn run(self) -> Result<(), crate::error::Error> {
+    pub fn run(self) -> Result<(), PersistError> {
         self.0.run()
     }
 }

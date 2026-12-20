@@ -20,7 +20,7 @@
 use cfg_if::cfg_if;
 
 use crate::tlv::{FromTLV, TLVElement, TLVTag, TlvError, TlvErrorCode, ToTLV};
-use crate::utils::error::{Error, ErrorCode};
+use crate::utils::error::ErrorCode;
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
@@ -569,7 +569,7 @@ where
 
     /// Call at the end when finished with everything else
     /// No-op for now
-    pub fn run(self) -> Result<(), Error> {
+    pub fn run(self) -> Result<(), PersistError> {
         // No-op for now
 
         Ok(())

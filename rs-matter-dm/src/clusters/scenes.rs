@@ -663,7 +663,7 @@ impl<const N: usize, const M: usize> ScenesState<N, M> {
         self.inner
             .lock(|inner| persist.store_tlv(SCENES_KEY, &*inner))?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 }
 

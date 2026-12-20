@@ -20,11 +20,12 @@
 
 use core::fmt::{self, Debug};
 use core::marker::PhantomData;
+use core::ops::ControlFlow;
 
 use crate::acl::AclEntry;
 use crate::basic_info::RegulatoryLocationType;
 use crate::crypto::{CanonAeadKey, CanonPkcSecretKey};
-use crate::error::{Error, ErrorCode};
+use crate::error::ErrorCode;
 use crate::fabric::Fabric;
 use crate::networks::{Networks, NetworksError, WirelessCreds};
 use crate::tlv::{
@@ -179,48 +180,68 @@ where
         }
     }
 
-    /// Call `f` with each network's credentials, in order.
+    /// Call `f` with each network's credentials, in order, until it returns
+    /// `ControlFlow::Break`.
+    ///
+    /// `f` does not return an error. If the work in `f` can fail, keep the
+    /// error in a variable outside `f`, return `ControlFlow::Break`, and handle
+    /// the error after this call returns.
     pub fn for_each(
         &self,
-        f: &mut dyn FnMut(&WirelessCreds<'_>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(&WirelessCreds<'_>) -> ControlFlow<()>,
+    ) -> Result<(), NetworksError> {
         match &self.source {
             NetworksSource::Tlv(element) => {
                 for network in TLVArray::<T::Borrowed<'a>>::new(element.clone())?.iter() {
-                    f(&network?.creds())?;
+                    if f(&network?.creds()).is_break() {
+                        break;
+                    }
                 }
 
                 Ok(())
             }
             NetworksSource::Slice(slice) => {
                 for network in *slice {
-                    f(&network.creds())?;
+                    if f(&network.creds()).is_break() {
+                        break;
+                    }
                 }
 
                 Ok(())
             }
-            NetworksSource::Store(networks) => networks.networks(&mut |network_id| {
-                networks
-                    .creds(network_id, &mut |creds| {
-                        if T::from_creds(creds).is_some() {
-                            f(creds)?;
-                        }
+            NetworksSource::Store(networks) => {
+                // The error of `creds`, which is an error of `for_each` itself
+                let mut result = Ok(());
+                let mut flow = ControlFlow::Continue(());
 
-                        Ok(())
-                    })
-                    .map(|_| ())
-                    .map_err(networks_error)
-            }),
+                networks.networks(&mut |network_id| {
+                    result = networks
+                        .creds(network_id, &mut |creds| {
+                            if T::from_creds(creds).is_some() {
+                                flow = f(creds);
+                            }
+                        })
+                        .map(|_| ());
+
+                    if result.is_ok() {
+                        flow
+                    } else {
+                        ControlFlow::Break(())
+                    }
+                })?;
+
+                result
+            }
         }
     }
 
     /// Whether there are no networks.
-    pub fn is_empty(&self) -> Result<bool, Error> {
+    pub fn is_empty(&self) -> Result<bool, NetworksError> {
         let mut empty = true;
 
         self.for_each(&mut |_| {
             empty = false;
-            Ok(())
+            ControlFlow::Break(())
         })?;
 
         Ok(empty)
@@ -250,30 +271,30 @@ where
     fn to_tlv<W: TLVWrite>(&self, tag: &TLVTag, mut tw: W) -> Result<(), TlvError> {
         tw.start_array(tag)?;
 
-        // `for_each` reports the shared `Error`, so the `TlvError` of the inner
-        // `to_tlv` is carried out of the closure rather than flattened - it can be
-        // `NoSpace`, which the caller needs in order to chunk.
-        let mut tlv_err = None;
+        // The error of the inner `to_tlv`. It can be `NoSpace`, which the caller
+        // needs in order to chunk.
+        let mut result = Ok(());
 
         self.for_each(&mut |creds| {
             // `for_each` only yields networks of kind `T`
             let network = unwrap!(T::from_creds(creds));
 
-            if let Err(err) = network.to_tlv(&TLVTag::Anonymous, &mut tw) {
-                tlv_err = Some(err.code());
-                Err(err)?;
-            }
+            result = network.to_tlv(&TLVTag::Anonymous, &mut tw);
 
-            Ok(())
+            if result.is_ok() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
         })
         .map_err(|err| {
-            TlvError::new(tlv_err.unwrap_or_else(|| {
-                // Reading the networks out of the store failed. There is no TLV
-                // code for that, so log the cause before flattening it away.
-                error!("Cannot read the networks to serialize: {}", err);
-                TlvErrorCode::NotFound
-            }))
+            // Reading the networks out of the store failed. There is no TLV
+            // code for that, so log the cause before flattening it away.
+            error!("Cannot read the networks to serialize: {}", err);
+            TlvError::new(TlvErrorCode::NotFound)
         })?;
+
+        result?;
 
         tw.end_container()
     }
@@ -425,21 +446,17 @@ impl CommissioningHandover<'_> {
 
 /// Stage the networks of `handover` into `networks`, as `AddOrUpdate*Network`
 /// would.
-pub fn stage_networks<N>(handover: &CommissioningHandover<'_>, mut networks: N) -> Result<(), Error>
+pub fn stage_networks<N>(
+    handover: &CommissioningHandover<'_>,
+    mut networks: N,
+) -> Result<(), NetworksError>
 where
     N: Networks,
 {
     let mut staged = false;
 
-    let mut stage = |creds: &WirelessCreds<'_>| {
-        networks.add_or_update(creds).map_err(networks_error)?;
-        staged = true;
-
-        Ok(())
-    };
-
-    handover.wifi_networks.for_each(&mut stage)?;
-    handover.thread_networks.for_each(&mut stage)?;
+    stage(&handover.wifi_networks, &mut networks, &mut staged)?;
+    stage(&handover.thread_networks, &mut networks, &mut staged)?;
 
     // No `ConnectNetwork` will follow: the node must connect by itself,
     // so hand the store to the connectivity manager right away
@@ -450,14 +467,31 @@ where
     Ok(())
 }
 
-fn networks_error(err: NetworksError) -> Error {
-    match err {
-        NetworksError::Other(err) => err,
-        NetworksError::NetworkIdNotFound => ErrorCode::NotFound.into(),
-        NetworksError::DuplicateNetworkId
-        | NetworksError::OutOfRange
-        | NetworksError::BoundsExceeded => ErrorCode::InvalidData.into(),
-    }
+/// Add or update each network of `handover_networks` in `networks`, and set
+/// `staged` if there was one.
+fn stage<T, N>(
+    handover_networks: &HandoverNetworks<'_, T>,
+    networks: &mut N,
+    staged: &mut bool,
+) -> Result<(), NetworksError>
+where
+    T: HandoverNetwork,
+    N: Networks,
+{
+    let mut result = Ok(());
+
+    handover_networks.for_each(&mut |creds| match networks.add_or_update(creds) {
+        Ok(_) => {
+            *staged = true;
+            ControlFlow::Continue(())
+        }
+        Err(err) => {
+            result = Err(err);
+            ControlFlow::Break(())
+        }
+    })?;
+
+    result
 }
 
 #[cfg(test)]
@@ -483,9 +517,9 @@ mod tests {
         networks
             .for_each(&mut |creds| {
                 collected
-                    .push(Vec::from_slice(creds.id()?).unwrap())
-                    .map_err(|_| ErrorCode::ResourceExhausted)?;
-                Ok(())
+                    .push(Vec::from_slice(creds.id().unwrap()).unwrap())
+                    .unwrap();
+                ControlFlow::Continue(())
             })
             .unwrap();
 

@@ -242,12 +242,10 @@ async fn run_unreadable_persistence_boots() {
     net_comm::load_networks(&mut networks, NETWORKS_KEY, &kv).unwrap();
 
     let mut count = 0;
-    networks
-        .networks(|_| {
-            count += 1;
-            Ok(())
-        })
-        .unwrap();
+    networks.networks(|_| {
+        count += 1;
+        core::ops::ControlFlow::Continue(())
+    });
     assert_eq!(count, 0);
 
     // The unreadable record does not stick: the next boot counts from this one.
