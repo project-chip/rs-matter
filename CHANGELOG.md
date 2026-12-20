@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* New: the IPK (group key set ID 0) holds up to 3 epoch keys, set with `KeySetWrite`; CASE responder accepts any of them and initiator sends Sigma1 with the second newest (#719)
 * Breaking: `rs-matter-node-core` reports an error for each of its modules, rather than the legacy `Error`. `fabric.rs` and `acl.rs` report `FabricError`, `failsafe.rs` reports `FailSafeError`, and `CommissioningHandover::validate` reports `HandoverError`. Each converts to `Error`, so `?` into a `Result<_, Error>` still compiles (#716)
   * Breaking: the functions that only load or store report `PersistError`
   * Breaking: `Fabric::acl_add_init`, `Fabric::acl_update_init`, `FailSafe::disarm_with` and `CommissioningHandover::with_pending` return the error of the closure they are given.

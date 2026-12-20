@@ -28,7 +28,7 @@ use crate::crypto::{
 };
 use crate::dm::{DmError, DmErrorCode, Privilege};
 use crate::error::ErrorCode;
-use crate::group_keys::{IpkKeySets, KeySet, GROUP_MAX_EPOCH_KEYS};
+use crate::group_keys::{GroupEpochKeyEntry, IpkKeySets, KeySet, GROUP_MAX_EPOCH_KEYS};
 use crate::im::ImStatusErrorCode;
 use crate::persist::{
     load_logged, KvBlobStore, KvBlobStoreAccess, Persist, PersistError, PersistErrorCode,
@@ -80,10 +80,6 @@ pub enum FabricErrorCode {
     Crypto,
     /// A value cannot be decoded as TLV, e.g. an ACL entry.
     Malformed,
-    /// The fields of a command are inconsistent with each other, e.g.
-    /// KeySetWrite epoch keys whose start times are not increasing. The
-    /// spec requires the `INVALID_COMMAND` status for these.
-    InvalidCommand,
 }
 
 // TODO: Remove this bridge once all dependent crates have been refactored to
@@ -102,7 +98,6 @@ impl From<FabricErrorCode> for ErrorCode {
             FabricErrorCode::LabelConflict => ErrorCode::NocLabelConflict,
             FabricErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
             FabricErrorCode::NoFabric => ErrorCode::UnsupportedAccess,
-            FabricErrorCode::InvalidCommand => ErrorCode::InvalidCommand,
             FabricErrorCode::InvalidCert | FabricErrorCode::Crypto | FabricErrorCode::Malformed => {
                 ErrorCode::InvalidData
             }
@@ -132,7 +127,6 @@ impl From<FabricErrorCode> for DmErrorCode {
             FabricErrorCode::TableFull => ImStatusErrorCode::ResourceExhausted,
             FabricErrorCode::InvalidValue => ImStatusErrorCode::ConstraintError,
             FabricErrorCode::NoFabric => ImStatusErrorCode::UnsupportedAccess,
-            FabricErrorCode::InvalidCommand => ImStatusErrorCode::InvalidCommand,
             FabricErrorCode::FabricTableFull
             | FabricErrorCode::LabelConflict
             | FabricErrorCode::BufferTooSmall
@@ -150,7 +144,7 @@ rs_matter_utils::error_from!(FabricError => DmError);
 
 /// All the codes, for the tests of the conversions.
 #[cfg(test)]
-pub(crate) const FABRIC_ERROR_CODES: [FabricErrorCode; 11] = [
+pub(crate) const FABRIC_ERROR_CODES: [FabricErrorCode; 10] = [
     FabricErrorCode::NotFound,
     FabricErrorCode::TableFull,
     FabricErrorCode::FabricTableFull,
@@ -161,7 +155,6 @@ pub(crate) const FABRIC_ERROR_CODES: [FabricErrorCode; 11] = [
     FabricErrorCode::InvalidCert,
     FabricErrorCode::Crypto,
     FabricErrorCode::Malformed,
-    FabricErrorCode::InvalidCommand,
 ];
 
 /// The group fabric state: the group key sets, the group→keyset mapping, and the
@@ -731,12 +724,8 @@ pub struct Fabric {
     vvsc_set: bool,
     /// Node Operational Certificate
     noc: Vec<u8, { MAX_CERT_TLV_LEN }>,
-    /// Identity Protection Key: the permanent (EpochKey0) key set.
-    ///
-    /// Kept at this position (TLV tag 10) with the plain `KeySet` shape so
-    /// that fabrics persisted before multiple IPK epoch keys were supported
-    /// still load. The remaining epoch keys are in `ipk_additional`; use
-    /// [`Fabric::ipks`] to access all of them.
+    /// The oldest IPK epoch key set; see [`Fabric::ipks`] for all of them.
+    /// Its TLV tag and shape are unchanged, so older fabrics still load.
     ipk: KeySet,
     /// Fabric label; unique accross all fabrics on the device
     label: String<32>,
@@ -751,8 +740,7 @@ pub struct Fabric {
     /// level (`length="85" minLength="85"`).
     #[tagval(14)]
     vid_verification_statement: Vec<u8, VID_VERIFICATION_STATEMENT_LEN>,
-    /// IPK epoch key sets after `ipk` (EpochKey1, EpochKey2), oldest first.
-    /// `Skippable` so that fabrics persisted without it load with none.
+    /// The newer IPK epoch key sets, oldest first.
     #[tagval(15)]
     ipk_additional: Skippable<Vec<KeySet, { GROUP_MAX_EPOCH_KEYS - 1 }>>,
 }
@@ -876,35 +864,22 @@ impl Fabric {
         Ok(())
     }
 
-    /// Whether the destination ID `target`, computed with `random`, is the one
-    /// of this fabric
-    pub fn is_dest_id<C: Crypto>(
-        &self,
-        crypto: C,
-        random: &[u8],
-        target: &[u8],
-    ) -> Result<bool, FabricError> {
-        Ok(self
-            .get_keyset_by_dest_id(crypto, random, target)?
-            .is_some())
-    }
-
-    /// Return the index (into [`Fabric::ipks`]) of the IPK key set with which
-    /// the provided destination ID was generated, if any.
-    ///
-    /// Every key set is tried, as the initiator may be using any of the
-    /// fabric's IPK epoch keys.
+    /// The index (into [`Fabric::ipks`]) of the IPK key set the destination
+    /// ID `target`, computed with `random`, was made with, if any.
     pub fn get_keyset_by_dest_id<C: Crypto>(
         &self,
         crypto: C,
         random: &[u8],
         target: &[u8],
-    ) -> Result<Option<usize>, FabricError> {
+    ) -> Result<Option<u8>, FabricError> {
+        let root_ca = CertRef::new(TLVElement::new(self.root_ca()));
+        let root_pubkey = root_ca.pubkey()?;
+
         for (idx, keyset) in self.ipks().iter().enumerate() {
             let mut mac = crypto.hmac(keyset.op_key())?;
 
             mac.update(random)?;
-            mac.update(CertRef::new(TLVElement::new(self.root_ca())).pubkey()?)?;
+            mac.update(root_pubkey)?;
 
             mac.update(&self.fabric_id.to_le_bytes())?;
             mac.update(&self.node_id.to_le_bytes())?;
@@ -914,7 +889,7 @@ impl Fabric {
             mac.finish(id)?;
 
             if id.access() == target {
-                return Ok(Some(idx));
+                return Ok(Some(idx as u8));
             }
         }
 
@@ -1015,49 +990,30 @@ impl Fabric {
         IpkKeySets::new(&self.ipk, &self.ipk_additional)
     }
 
-    /// Replace the fabric's IPK (group key set 0) epoch keys, e.g. on a
-    /// KeySetWrite.
-    ///
-    /// `epoch_keys` are `(EpochKey, EpochStartTime)` pairs, oldest first: 1 to
-    /// `GROUP_MAX_EPOCH_KEYS` of them with strictly increasing start times
-    /// (KeySetWrite rejects anything else, so EpochKey0..N map onto the
-    /// slots with no gaps). The operational key of each is derived from it
-    /// and the fabric's compressed fabric ID.
-    ///
-    /// Fails with [`FabricErrorCode::InvalidCommand`] if `epoch_keys` breaks
-    /// these rules: the spec requires KeySetWrite to answer with the
-    /// `INVALID_COMMAND` status, which this code maps to, so a handler can
-    /// pass it on with `?`.
-    /// The fabric is left unchanged on any error.
+    /// Replace the IPK epoch keys with `epoch_keys`, oldest first, as
+    /// validated by KeySetWrite. On a crypto error the IPK may be partly updated.
     pub fn set_ipk_epoch_keys<C: Crypto>(
         &mut self,
         crypto: C,
-        epoch_keys: &[(CanonAeadKeyRef<'_>, u64)],
+        epoch_keys: &[GroupEpochKeyEntry],
     ) -> Result<(), FabricError> {
-        if epoch_keys.is_empty()
-            || epoch_keys.len() > GROUP_MAX_EPOCH_KEYS
-            || epoch_keys.windows(2).any(|w| w[0].1 >= w[1].1)
-        {
-            return Err(FabricErrorCode::InvalidCommand.into());
-        }
+        let Some((first, rest)) = epoch_keys.split_first() else {
+            return Ok(());
+        };
 
-        // Derive everything first so a failure leaves the fabric unchanged
-        let mut derived = Vec::<KeySet, GROUP_MAX_EPOCH_KEYS>::new();
-        for (epoch_key, start_time) in epoch_keys {
-            let mut ks = KeySet::new();
-            ks.update(&crypto, *epoch_key, &self.compressed_fabric_id)?;
-            ks.epoch_start_time = Some(*start_time);
+        let cfid = self.compressed_fabric_id;
 
-            // Cannot fail: at most `GROUP_MAX_EPOCH_KEYS` entries
-            unwrap!(derived.push(ks).map_err(|_| ()));
-        }
+        self.ipk
+            .update(&crypto, first.epoch_key.reference(), &cfid)?;
+        *self.ipk.epoch_start_time = first.epoch_start_time;
 
-        let mut derived = derived.into_iter();
-        self.ipk = unwrap!(derived.next());
         self.ipk_additional.clear();
-        for ks in derived {
-            // Cannot fail: at most `GROUP_MAX_EPOCH_KEYS - 1` entries left
-            unwrap!(self.ipk_additional.push(ks).map_err(|_| ()));
+        for key in rest.iter().take(GROUP_MAX_EPOCH_KEYS - 1) {
+            // Cannot fail: `take` keeps it within the capacity
+            unwrap!(self.ipk_additional.push(KeySet::new()).map_err(|_| ()));
+            let ks = unwrap!(self.ipk_additional.last_mut());
+            ks.update(&crypto, key.epoch_key.reference(), &cfid)?;
+            *ks.epoch_start_time = key.epoch_start_time;
         }
 
         Ok(())
@@ -1653,24 +1609,14 @@ impl Fabrics {
         Ok(())
     }
 
-    /// Get a fabric that matches the provided destination ID
-    pub fn get_by_dest_id<C: Crypto>(
-        &self,
-        crypto: C,
-        random: &[u8],
-        target: &[u8],
-    ) -> Option<&Fabric> {
-        self.iter()
-            .find(|fabric| matches!(fabric.is_dest_id(&crypto, random, target), Ok(true)))
-    }
-
-    /// Get a fabric and KeySet that matches the provided destination ID
+    /// The fabric, and the index of its IPK key set, that the destination ID
+    /// `target`, computed with `random`, matches
     pub fn get_keyset_by_dest_id<C: Crypto>(
         &self,
         crypto: C,
         random: &[u8],
         target: &[u8],
-    ) -> Option<(&Fabric, usize)> {
+    ) -> Option<(&Fabric, u8)> {
         self.iter().find_map(
             |fabric| match fabric.get_keyset_by_dest_id(&crypto, random, target) {
                 Ok(Some(keyset_idx)) => Some((fabric, keyset_idx)),
@@ -2141,14 +2087,13 @@ pub(crate) mod tests {
         );
     }
 
-    /// Verify that `compute_dest_id` and `is_dest_id` agree: the hash output by
-    /// `compute_dest_id` must be accepted by `is_dest_id` on the same fabric with
-    /// the same random nonce.
+    /// The destination ID from `compute_dest_id` is matched by
+    /// `get_keyset_by_dest_id` on the same fabric with the same random.
     ///
     /// Uses runtime-generated certs (via `CertGenerator`) with a real keypair
     /// so the fabric is in a valid state — the secret key matches the NOC's public key.
     #[test]
-    fn test_compute_dest_id_matches_is_dest_id() {
+    fn test_compute_dest_id_matches_get_keyset_by_dest_id() {
         let crypto = test_only_crypto();
 
         let fabric_id: u64 = 1;
@@ -2261,10 +2206,12 @@ pub(crate) mod tests {
             .compute_dest_id(&crypto, &random, fabric.node_id(), dest_id)
             .expect("compute_dest_id should not fail");
 
-        // is_dest_id must accept the computed value.
-        assert!(fabric
-            .is_dest_id(&crypto, &random, dest_id.access())
-            .expect("is_dest_id should not fail"));
+        assert_eq!(
+            fabric
+                .get_keyset_by_dest_id(&crypto, &random, dest_id.access())
+                .unwrap(),
+            Some(0)
+        );
     }
 
     #[test]
@@ -2326,7 +2273,6 @@ pub(crate) mod tests {
         );
 
         // The IPK epoch key is stored and an operational key derived from it
-        // Only Key Used for Destination_Id (Test for Other two keys needed)
         assert_eq!(
             fabric.ipks().dest_id_keyset().epoch_key().access(),
             &TEST_IPK
@@ -2613,7 +2559,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn get_by_dest_id_finds_only_the_matching_fabric() {
+    fn get_keyset_by_dest_id_finds_only_the_matching_fabric() {
         let crypto = test_only_crypto();
         let mut fabrics = Fabrics::new();
 
@@ -2628,15 +2574,16 @@ pub(crate) mod tests {
             .compute_dest_id(&crypto, &random, 0x1b, &mut dest_id)
             .unwrap();
 
-        let found = fabrics
-            .get_by_dest_id(&crypto, &random, dest_id.access())
+        let (found, keyset_idx) = fabrics
+            .get_keyset_by_dest_id(&crypto, &random, dest_id.access())
             .unwrap();
         assert_eq!(found.fab_idx(), idx(2));
+        assert_eq!(keyset_idx, 0);
 
         // A different initiator random yields a different destination ID
         let other_random = [0x43u8; 32];
         assert!(fabrics
-            .get_by_dest_id(&crypto, &other_random, dest_id.access())
+            .get_keyset_by_dest_id(&crypto, &other_random, dest_id.access())
             .is_none());
 
         // ...and so does a destination ID computed for some other node
@@ -2647,7 +2594,7 @@ pub(crate) mod tests {
             .compute_dest_id(&crypto, &random, 0x1c, &mut other_dest_id)
             .unwrap();
         assert!(fabrics
-            .get_by_dest_id(&crypto, &random, other_dest_id.access())
+            .get_keyset_by_dest_id(&crypto, &random, other_dest_id.access())
             .is_none());
     }
 
@@ -3017,7 +2964,7 @@ pub(crate) mod tests {
         for (ka, kb) in a.ipks().iter().zip(b.ipks().iter()) {
             assert_eq!(ka.epoch_key().access(), kb.epoch_key().access());
             assert_eq!(ka.op_key().access(), kb.op_key().access());
-            assert_eq!(ka.epoch_start_time, kb.epoch_start_time);
+            assert_eq!(*ka.epoch_start_time, *kb.epoch_start_time);
         }
         assert_eq!(a.label(), b.label());
         assert_eq!(a.acl(), b.acl());
@@ -3199,8 +3146,9 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(
             loaded
-                .get_by_dest_id(&crypto, &random, dest_id.access())
+                .get_keyset_by_dest_id(&crypto, &random, dest_id.access())
                 .unwrap()
+                .0
                 .fab_idx(),
             idx(1)
         );
@@ -3210,9 +3158,14 @@ pub(crate) mod tests {
     const TEST_IPK_EPOCH_KEYS: [[u8; AEAD_CANON_KEY_LEN]; 2] =
         [[0x6b; AEAD_CANON_KEY_LEN], [0x7c; AEAD_CANON_KEY_LEN]];
 
-    /// Give the fabric `fab_idx` two more IPK epoch keys (3 in total), with
-    /// sequential start times, as a KeySetWrite for group key set 0 would.
-    /// The existing IPK (`TEST_IPK`) stays the oldest.
+    fn epoch_key(key: &[u8; AEAD_CANON_KEY_LEN], start: u64) -> super::GroupEpochKeyEntry {
+        super::GroupEpochKeyEntry {
+            epoch_key: CanonAeadKey::new_from_ref(CanonAeadKeyRef::new(key)),
+            epoch_start_time: start,
+        }
+    }
+
+    /// Give the fabric `fab_idx` 3 IPK epoch keys, `TEST_IPK` the oldest.
     fn add_ipk_epoch_keys<C: Crypto>(crypto: &C, fabrics: &mut Fabrics, fab_idx: NonZeroU8) {
         fabrics
             .get_mut(fab_idx)
@@ -3220,62 +3173,47 @@ pub(crate) mod tests {
             .set_ipk_epoch_keys(
                 crypto,
                 &[
-                    (CanonAeadKeyRef::new(&TEST_IPK), 1000),
-                    (CanonAeadKeyRef::new(&TEST_IPK_EPOCH_KEYS[0]), 2000),
-                    (CanonAeadKeyRef::new(&TEST_IPK_EPOCH_KEYS[1]), 3000),
+                    epoch_key(&TEST_IPK, 1000),
+                    epoch_key(&TEST_IPK_EPOCH_KEYS[0], 2000),
+                    epoch_key(&TEST_IPK_EPOCH_KEYS[1], 3000),
                 ],
             )
             .unwrap();
     }
 
-    /// `set_ipk_epoch_keys` enforces the KeySetWrite rules (1 to 3 keys,
-    /// strictly increasing start times), leaving the fabric unchanged if
-    /// they are broken.
+    /// `set_ipk_epoch_keys` replaces the whole set; the op keys are derived
+    /// as for a single IPK.
     #[test]
-    fn set_ipk_epoch_keys_validates_and_is_atomic() {
+    fn set_ipk_epoch_keys_replaces_the_whole_set() {
         let crypto = test_only_crypto();
         let mut fabrics = Fabrics::new();
         add_fabric(&crypto, &mut fabrics, 0xa, 0x1a);
         let fabric = fabrics.get_mut(idx(1)).unwrap();
 
-        let k0 = CanonAeadKeyRef::new(&TEST_IPK);
-        let k1 = CanonAeadKeyRef::new(&TEST_IPK_EPOCH_KEYS[0]);
-        let k2 = CanonAeadKeyRef::new(&TEST_IPK_EPOCH_KEYS[1]);
-
-        let invalid: [&[(CanonAeadKeyRef<'_>, u64)]; 4] = [
-            // No keys
-            &[],
-            // More than 3
-            &[(k0, 1), (k1, 2), (k2, 3), (k0, 4)],
-            // Start times not increasing
-            &[(k0, 2), (k1, 1)],
-            // Equal start times
-            &[(k0, 1), (k1, 2), (k2, 2)],
+        let op_key0 = CanonAeadKey::new_from_ref(fabric.ipks().get(0).unwrap().op_key());
+        let keys = [
+            epoch_key(&TEST_IPK, 10),
+            epoch_key(&TEST_IPK_EPOCH_KEYS[0], 20),
+            epoch_key(&TEST_IPK_EPOCH_KEYS[1], 30),
         ];
 
-        for keys in invalid {
-            let err = fabric.set_ipk_epoch_keys(&crypto, keys).unwrap_err();
-            assert_eq!(err.code(), super::FabricErrorCode::InvalidCommand);
-
-            // Unchanged
-            assert_eq!(fabric.ipks().len(), 1);
-            assert_eq!(fabric.ipks()[0].epoch_key().access(), &TEST_IPK);
-        }
-
-        // 1, 2 and 3 keys are accepted, each replacing the whole set
-        let op_key0 = CanonAeadKey::new_from_ref(fabric.ipks()[0].op_key());
-        for len in 1..=3 {
-            let keys = [(k0, 10), (k1, 20), (k2, 30)];
+        for len in [3, 1, 2] {
             fabric.set_ipk_epoch_keys(&crypto, &keys[..len]).unwrap();
 
             assert_eq!(fabric.ipks().len(), len);
-            for (ks, (epoch_key, start)) in fabric.ipks().iter().zip(&keys[..len]) {
-                assert_eq!(ks.epoch_key().access(), epoch_key.access());
-                assert_eq!(ks.epoch_start_time, Some(*start));
+            for (ks, key) in fabric.ipks().iter().zip(&keys[..len]) {
+                assert_eq!(ks.epoch_key().access(), key.epoch_key.access());
+                assert_eq!(*ks.epoch_start_time, key.epoch_start_time);
             }
-            // The op key is derived as for a single IPK
-            assert_eq!(fabric.ipks()[0].op_key().access(), op_key0.access());
+            assert_eq!(
+                fabric.ipks().get(0).unwrap().op_key().access(),
+                op_key0.access()
+            );
         }
+
+        // No keys: nothing changes
+        fabric.set_ipk_epoch_keys(&crypto, &[]).unwrap();
+        assert_eq!(fabric.ipks().len(), 2);
     }
 
     /// The destination ID for `node_id` on `fabric`, generated with the IPK
@@ -3283,11 +3221,13 @@ pub(crate) mod tests {
     fn dest_id_with_keyset<C: Crypto>(
         crypto: &C,
         fabric: &Fabric,
-        keyset_idx: usize,
+        keyset_idx: u8,
         random: &[u8],
         node_id: u64,
     ) -> Hash {
-        let mut mac = crypto.hmac(fabric.ipks()[keyset_idx].op_key()).unwrap();
+        let mut mac = crypto
+            .hmac(fabric.ipks().get(keyset_idx).unwrap().op_key())
+            .unwrap();
         mac.update(random).unwrap();
         mac.update(
             CertRef::new(TLVElement::new(fabric.root_ca()))
@@ -3314,7 +3254,10 @@ pub(crate) mod tests {
 
         assert_eq!(fabric.ipks().len(), 1);
         assert_eq!(fabric.ipks().dest_id_keysetidx(), 0);
-        assert_eq!(fabric.ipks()[0].epoch_key().access(), &TEST_IPK);
+        assert_eq!(
+            fabric.ipks().get(0).unwrap().epoch_key().access(),
+            &TEST_IPK
+        );
     }
 
     /// The responder must recognize a destination ID made with any of the
@@ -3347,9 +3290,6 @@ pub(crate) mod tests {
                 .unwrap();
             assert_eq!(found.fab_idx(), idx(2));
             assert_eq!(found_idx, keyset_idx);
-            assert!(fabrics
-                .get_by_dest_id(&crypto, &random, dest_id.access())
-                .is_some());
         }
 
         // A destination ID made for a different initiator random matches nothing
@@ -3360,16 +3300,12 @@ pub(crate) mod tests {
                 .unwrap(),
             None
         );
-        assert!(!fabric
-            .is_dest_id(&crypto, &random, dest_id.access())
-            .unwrap());
         assert!(fabrics
             .get_keyset_by_dest_id(&crypto, &random, dest_id.access())
             .is_none());
     }
 
-    /// Spec 4.14.2.6: with 3 IPK epoch keys, the initiator generates the
-    /// destination ID with the second newest one.
+    /// With 3 IPK epoch keys, the destination ID is made with the second newest.
     #[test]
     fn compute_dest_id_uses_the_second_newest_ipk_epoch_key() {
         let crypto = test_only_crypto();
@@ -3427,7 +3363,7 @@ pub(crate) mod tests {
             .unwrap();
 
         assert_eq!(fabric.ipks().len(), 1);
-        assert_eq!(fabric.ipks()[0].epoch_key().access(), &new_ipk);
+        assert_eq!(fabric.ipks().get(0).unwrap().epoch_key().access(), &new_ipk);
     }
 
     /// All IPK epoch keys, with their start times, survive a store / load.
@@ -3448,9 +3384,7 @@ pub(crate) mod tests {
         assert_same_fabric(fabrics.get(idx(1)).unwrap(), fabric);
     }
 
-    /// A fabric persisted before multiple IPK epoch keys were supported (the
-    /// IPK at tag 10 as a plain `{0: epoch_key, 1: op_key}`, no tag 15) must
-    /// still load, with that IPK as its single key set.
+    /// A fabric stored with a single IPK (tag 10 as `{0, 1}`, no tag 15) still loads.
     #[test]
     fn fabric_persisted_with_a_single_ipk_loads() {
         use crate::tlv::{TLVTag, TLVWrite, ToTLV};
@@ -3459,7 +3393,7 @@ pub(crate) mod tests {
         let crypto = test_only_crypto();
         let mut fabrics = Fabrics::new();
         add_fabric(&crypto, &mut fabrics, 0xa, 0x1a);
-        fabrics.get_mut(idx(1)).unwrap().ipk.epoch_start_time = Some(1000);
+        fabrics.get_mut(idx(1)).unwrap().ipk.epoch_start_time = crate::tlv::Skippable::new(1000);
         let fabric = fabrics.get(idx(1)).unwrap();
 
         // Encode the fabric as it is today...
@@ -3525,12 +3459,15 @@ pub(crate) mod tests {
             .expect("a fabric with a single IPK must still load");
 
         assert_eq!(loaded.ipks().len(), 1);
-        assert_eq!(loaded.ipks()[0].epoch_key().access(), &TEST_IPK);
         assert_eq!(
-            loaded.ipks()[0].op_key().access(),
-            fabric.ipks()[0].op_key().access()
+            loaded.ipks().get(0).unwrap().epoch_key().access(),
+            &TEST_IPK
         );
-        assert_eq!(loaded.ipks()[0].epoch_start_time, None);
+        assert_eq!(
+            loaded.ipks().get(0).unwrap().op_key().access(),
+            fabric.ipks().get(0).unwrap().op_key().access()
+        );
+        assert_eq!(*loaded.ipks().get(0).unwrap().epoch_start_time, 0);
         assert_eq!(loaded.node_id(), fabric.node_id());
         assert_eq!(loaded.noc(), fabric.noc());
         assert_eq!(loaded.acl(), fabric.acl());
@@ -4142,7 +4079,6 @@ pub(crate) mod tests {
                 (FabricErrorCode::InvalidCert, ErrorCode::InvalidData),
                 (FabricErrorCode::Crypto, ErrorCode::InvalidData),
                 (FabricErrorCode::Malformed, ErrorCode::InvalidData),
-                (FabricErrorCode::InvalidCommand, ErrorCode::InvalidCommand),
             ] {
                 assert_eq!(Error::from(FabricError::from(code)).code(), legacy);
             }

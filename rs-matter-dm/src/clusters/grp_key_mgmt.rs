@@ -20,7 +20,7 @@
 use core::num::NonZeroU8;
 
 use crate::acl::Accessor;
-use crate::crypto::{CanonAeadKeyRef, AEAD_CANON_KEY_LEN};
+use crate::crypto::AEAD_CANON_KEY_LEN;
 use crate::dm::{
     ArrayAttributeRead, ArrayAttributeWrite, Cluster, Dataver, InvokeContext, ReadContext,
     WriteContext,
@@ -65,10 +65,8 @@ impl<'a> GrpKeyMgmtHandler<'a> {
 /// and one group→keyset map entry per fabric (see [`MAX_GROUP_KEYS_PER_FABRIC`] and
 /// [`MAX_GROUPS_PER_FABRIC`]).
 ///
-/// Key set ID 0 is the fabric's IPK (Identity Protection Key). It is not kept in the
-/// generic key set list but on the fabric itself (see `Fabric::ipks`): `KeySetWrite`
-/// of ID 0 replaces the IPK epoch keys used by CASE, `KeySetRead` of ID 0 reports
-/// their start times, and `KeySetRemove` of ID 0 is rejected.
+/// Key set ID 0 is the fabric's IPK, kept on the fabric (see `Fabric::ipks`).
+/// It can be written and read, but not removed.
 impl ClusterHandler for GrpKeyMgmtHandler<'_> {
     const CLUSTER: Cluster<'static> = FULL_CLUSTER.with_attrs(with!(required));
 
@@ -309,8 +307,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         let group_key_set_id = key_set.group_key_set_id()?;
         let group_key_security_policy = key_set.group_key_security_policy()?;
 
-        // GroupKeySetID 0 is the IPK. The fabric keeps no security policy for it,
-        // and `KeySetRead` always reports `TrustFirst`, so accept only that
+        // The IPK has no stored policy and reads back as `TrustFirst`
         if group_key_set_id == 0
             && group_key_security_policy != GroupKeySecurityPolicyEnum::TrustFirst
         {
@@ -448,17 +445,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
             let fabric = state.fabrics.fabric_mut(fab_idx)?;
 
             if group_key_set_id == 0 {
-                // The IPK: replace the fabric's IPK epoch keys. The keys were
-                // validated above; `set_ipk_epoch_keys` checks them again and
-                // leaves the fabric unchanged on error
-                let mut keys =
-                    heapless::Vec::<(CanonAeadKeyRef<'_>, u64), GROUP_MAX_EPOCH_KEYS>::new();
-                for key in &entry.epoch_keys {
-                    keys.push((key.epoch_key.reference(), key.epoch_start_time))
-                        .map_err(|_| ErrorCode::ConstraintError)?;
-                }
-
-                fabric.set_ipk_epoch_keys(ctx.crypto(), &keys)?;
+                fabric.set_ipk_epoch_keys(ctx.crypto(), &entry.epoch_keys)?;
             } else {
                 fabric.groups_mut().key_set_add(entry)?;
             }
@@ -496,18 +483,13 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
             ctx.transaction_id().with_state(self.matter, |state| {
                 let fabric = state.fabrics.fabric(fab_idx)?;
 
-                // KeySet ID 0 is the IPK (Identity Protection Key); per Matter
-                // Core spec it is always present once the
-                // fabric has been added (`AddNOC`) and is reported here with
-                // its epoch keys redacted to null. The IPK isn't kept in the
-                // generic `key_sets` list — it lives on the fabric directly.
-                // An IPK set by `AddNOC` has no start time and reports 0.
-                // Any other ID is looked up in the per-fabric `key_sets` map.
+                // ID 0 is the IPK, kept on the fabric; an IPK from `AddNOC` reads
+                // with start time 0
                 if group_key_set_id == 0 {
                     let mut epoch_start_times = [None; GROUP_MAX_EPOCH_KEYS];
                     for (start_time, key) in epoch_start_times.iter_mut().zip(fabric.ipks().iter())
                     {
-                        *start_time = Some(key.epoch_start_time());
+                        *start_time = Some(*key.epoch_start_time);
                     }
 
                     return Ok((GroupKeySecurityPolicyEnum::TrustFirst, epoch_start_times));

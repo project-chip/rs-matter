@@ -30,6 +30,7 @@ use rs_matter::crypto::{
 };
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM};
 use rs_matter::error::{Error, ErrorCode};
+use rs_matter::group_keys::GroupEpochKeyEntry;
 use rs_matter::onboard::cac::RcacGenerator;
 use rs_matter::onboard::noc::NocGenerator;
 use rs_matter::respond::Responder;
@@ -159,12 +160,9 @@ fn test_case_no_shared_trust_roots() {
     run_case_handshake_test(false, RESPONDER_HANDLERS + 1, 1, false);
 }
 
-/// Test CASE when the fabric has 3 IPK epoch keys.
-///
-/// The initiator generates the Sigma1 destination ID with the second newest
-/// key (spec 4.14.2.6), i.e. key set 1 rather than 0, and the responder has
-/// to find it among its key sets and then use that same one for the Sigma2
-/// and Sigma3 keys and the session keys, or the handshake fails.
+/// Test CASE with different IPK epoch keys on each side: the initiator has
+/// only the newest, which the responder must find (its key set 2, not the
+/// key set 1 it would use itself) and use for the rest of the handshake.
 #[test]
 fn test_case_handshake_with_multiple_ipk_epoch_keys() {
     run_case_handshake_test(false, 0, 1, true);
@@ -282,23 +280,27 @@ fn run_case_handshake_test(
         });
 
         if ipk_epoch_keys {
-            // The same 3 IPK epoch keys on both sides, the original IPK the oldest
+            // The device has 3 IPK epoch keys, the controller only the newest
+            let epoch_key = |key: CanonAeadKeyRef<'_>, start| GroupEpochKeyEntry {
+                epoch_key: CanonAeadKey::new_from_ref(key),
+                epoch_start_time: start,
+            };
             let ipk1 = [0x6bu8; AEAD_CANON_KEY_LEN];
             let ipk2 = [0x7cu8; AEAD_CANON_KEY_LEN];
             let epoch_keys = [
-                (ipk_ref, 1000),
-                (CanonAeadKeyRef::new(&ipk1), 2000),
-                (CanonAeadKeyRef::new(&ipk2), 3000),
+                epoch_key(ipk_ref, 1000),
+                epoch_key(CanonAeadKeyRef::new(&ipk1), 2000),
+                epoch_key(CanonAeadKeyRef::new(&ipk2), 3000),
             ];
 
-            for (matter, fab_idx) in [
-                (&controller_matter, controller_fab_idx),
-                (&device_matter, device_fab_idx),
+            for (matter, fab_idx, keys, dest_id_keysetidx) in [
+                (&controller_matter, controller_fab_idx, &epoch_keys[2..], 0),
+                (&device_matter, device_fab_idx, &epoch_keys[..], 1),
             ] {
                 matter.with_state(|state| {
                     let fabric = state.fabrics.get_mut(fab_idx).unwrap();
-                    fabric.set_ipk_epoch_keys(&crypto, &epoch_keys).unwrap();
-                    assert_eq!(fabric.ipks().dest_id_keysetidx(), 1);
+                    fabric.set_ipk_epoch_keys(&crypto, keys).unwrap();
+                    assert_eq!(fabric.ipks().dest_id_keysetidx(), dest_id_keysetidx);
                 });
             }
         }

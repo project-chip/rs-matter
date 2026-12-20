@@ -82,8 +82,8 @@ pub struct CaseP<'a, C: Crypto + 'a> {
     our_pub_key: CanonPkcPublicKey,
     /// The peer's ephemeral public key
     peer_pub_key: CanonPkcPublicKey,
-    /// IPK Keyset index
-    ipk_keysetidx: usize,
+    /// Index of the IPK key set in use
+    ipk_keysetidx: u8,
 
     /// The `ResumptionID` in effect for this session — minted by the
     /// responder in [`Self::start`] and left zeroed on the initiator
@@ -122,7 +122,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
             shared_secret <- CanonPkcSharedSecret::init(),
             our_pub_key <- CanonPkcPublicKey::init(),
             peer_pub_key <- CanonPkcPublicKey::init(),
-            ipk_keysetidx <- 0,
+            ipk_keysetidx: 0,
             resumption_id <- CaseResumptionId::init(),
             tt <- Optional::init_none(),
         })
@@ -135,7 +135,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         peer_sessid: u16,
         local_sessid: u16,
         local_fabric_idx: u8,
-        ipk_keysetidx: usize,
+        ipk_keysetidx: u8,
         peer_pub_key: CanonPkcPublicKeyRef<'_>,
         request: &[u8],
         our_random_out: &mut CaseRandom,
@@ -416,12 +416,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         Ok(())
     }
 
-    /// The IPK key set this handshake uses: the one the initiator picked for
-    /// the Sigma1 destination ID (`Self::start_initiator`), or the one the
-    /// responder matched it against (`Self::start`).
-    ///
-    /// Fails rather than panics if the fabric's IPK key sets have shrunk
-    /// since (e.g. a KeySetWrite in the middle of the handshake).
+    /// The IPK key set of this handshake; an error if it is gone since.
     fn ipk<'k>(&self, ipks: IpkKeySets<'k>) -> Result<&'k KeySet, Error> {
         ipks.get(self.ipk_keysetidx)
             .ok_or(ErrorCode::InvalidData.into())
