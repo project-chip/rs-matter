@@ -3291,11 +3291,12 @@ impl ITests {
                 "--endpoint 0 --in-test-commissioning-method ble-wifi \
                  --wifi-ssid MatterAP --wifi-passphrase MatterAPPassword"
             }
-            // `0208` is the Extended PAN ID TLV header (type 2, length 8),
-            // followed by the mock network's Extended PAN ID.
+            // `MOCK_THREAD_DATASET`: the mock network's Extended PAN ID,
+            // Channel and PAN ID, and a Network Key, each as a TLV
             "TC_CNET_4_10" | "TC_CNET_4_16" => {
                 "--endpoint 0 --in-test-commissioning-method ble-thread \
-                 --thread-dataset-hex 0208123456789abcdef0"
+                 --thread-dataset-hex 0208123456789abcdef0000300000f010212340510\
+                 00112233445566778899aabbccddeeff"
             }
             // Gates on `MCORE.ROLE.COMMISSIONEE` + `G.S`; `--endpoint 1` is
             // `PIXIT.G.ENDPOINT` (the default script args already carry it).

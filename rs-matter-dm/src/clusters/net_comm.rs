@@ -56,6 +56,9 @@ pub use rs_matter_node_core::networks::{
 /// the `ScanNetworksResponse` and of the invoke response around it
 const SCAN_RESPONSE_TLV_RESERVE_SIZE: usize = 16;
 
+/// The longest operational dataset that `AddOrUpdateThreadNetwork` takes
+const MAX_DATASET_LEN: usize = 254;
+
 /// Return an instance of the Network Commissioning cluster meta-data for the given network type.
 pub const fn cluster(net_type: NetworkType) -> Cluster<'static> {
     match net_type {
@@ -259,8 +262,32 @@ fn networks_status(code: NetworksErrorCode) -> Option<NetworkCommissioningStatus
             Some(NetworkCommissioningStatusEnum::DuplicateNetworkID)
         }
         NetworksErrorCode::OutOfRange => Some(NetworkCommissioningStatusEnum::OutOfRange),
+        // Credentials that `AddOrUpdate*Network` cannot take, e.g. a Thread
+        // dataset without a network key
+        NetworksErrorCode::InvalidValue => Some(NetworkCommissioningStatusEnum::OutOfRange),
         NetworksErrorCode::BoundsExceeded => Some(NetworkCommissioningStatusEnum::BoundsExceeded),
         _ => None,
+    }
+}
+
+/// Check the fields of `AddOrUpdateWiFiNetwork`: an SSID of 1 to 32 bytes, and
+/// credentials of a length that a Wi-Fi security type uses.
+///
+/// Fails with `ConstraintError` if they are not.
+fn check_wifi_creds(ssid: &[u8], pass: &[u8]) -> Result<(), Error> {
+    let pass_valid = match pass.len() {
+        // Open, a WEP-64 passphrase, or a WPA passphrase. The latter covers the
+        // lengths of the other WEP passphrases and keys too
+        0 | 5 | 8..=63 => true,
+        // A WPA key in hexadecimal
+        64 => pass.iter().all(u8::is_ascii_hexdigit),
+        _ => false,
+    };
+
+    if (1..=32).contains(&ssid.len()) && pass_valid {
+        Ok(())
+    } else {
+        Err(ErrorCode::ConstraintError.into())
     }
 }
 
@@ -1408,10 +1435,12 @@ where
         response: NetworkConfigResponseBuilder<P>,
     ) -> Result<P, Error> {
         let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
-            let creds = WirelessCreds::Wifi {
-                ssid: request.ssid()?.0,
-                pass: request.credentials()?.0,
-            };
+            let ssid = request.ssid()?.0;
+            let pass = request.credentials()?.0;
+
+            check_wifi_creds(ssid, pass)?;
+
+            let creds = WirelessCreds::Wifi { ssid, pass };
 
             Ok::<_, Error>(
                 self.networks
@@ -1436,9 +1465,13 @@ where
         response: NetworkConfigResponseBuilder<P>,
     ) -> Result<P, Error> {
         let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
-            let creds = WirelessCreds::Thread {
-                dataset_tlv: request.operational_dataset()?.0,
-            };
+            let dataset_tlv = request.operational_dataset()?.0;
+
+            if dataset_tlv.len() > MAX_DATASET_LEN {
+                return Err(ErrorCode::ConstraintError.into());
+            }
+
+            let creds = WirelessCreds::Thread { dataset_tlv };
 
             Ok::<_, Error>(
                 self.networks
@@ -1813,5 +1846,45 @@ mod tests {
         assert_eq!(scan_results(fits(4) - 1).0, 3);
         // The third result takes some of the reserved space
         assert_eq!(scan_results(fits(3) - 1).0, 2);
+    }
+
+    #[test]
+    fn wifi_creds_of_valid_lengths_are_taken() {
+        let hex_key = [b'a'; 64];
+
+        for pass in [&b""[..], b"12345", b"12345678", &[b'p'; 63], &hex_key] {
+            assert!(check_wifi_creds(b"S", pass).is_ok());
+        }
+
+        assert!(check_wifi_creds(&[b's'; 32], b"").is_ok());
+    }
+
+    #[test]
+    fn wifi_creds_of_invalid_lengths_are_constraint_errors() {
+        let key = [b'g'; 64];
+
+        for (ssid, pass) in [
+            (&b""[..], &b"12345678"[..]),
+            (&[b's'; 33], b"12345678"),
+            (b"S", b"1"),
+            (b"S", b"1234"),
+            (b"S", b"123456"),
+            (b"S", b"1234567"),
+            (b"S", &key),
+            (b"S", &[b'a'; 65]),
+        ] {
+            assert_eq!(
+                check_wifi_creds(ssid, pass).unwrap_err().code(),
+                ErrorCode::ConstraintError
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_credentials_are_out_of_range() {
+        assert_eq!(
+            networks_status(NetworksErrorCode::InvalidValue),
+            Some(NetworkCommissioningStatusEnum::OutOfRange)
+        );
     }
 }

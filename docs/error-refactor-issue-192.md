@@ -2119,19 +2119,22 @@ return `ControlFlow::Continue(())`, or nothing.
 | `DuplicateNetworkId` | `InvalidData` | a network with that ID exists already |
 | `OutOfRange` | `InvalidData` | `reorder` to an index past the end of the list |
 | `BoundsExceeded` | `InvalidData` | the list is full |
-| `WrongNetworkType` | `InvalidAction` | the credentials are not of the network type of the store, or the store cannot change, e.g. `EthNetwork` |
-| `InvalidValue` | `InvalidData` | the credentials are too long, a Thread dataset has no extended PAN ID, or the stored networks cannot be decoded |
-| `BufferTooSmall` | `BufferTooSmall` | the networks do not fit in the buffer they are saved into |
-| `Persist(PersistErrorCode)` | that of the `PersistErrorCode` | loading, storing or removing the networks failed |
+| `Unsupported` | `InvalidAction` | the store does not support the operation: the credentials are of another network type, or the store cannot change, e.g. `EthNetwork` |
+| `InvalidValue` | `InvalidData` | the credentials are too long, a Thread dataset cannot be joined with (malformed, or without a channel, PAN ID, extended PAN ID or network key), or the stored networks cannot be decoded |
+| `Persist(PersistErrorCode)` | that of the `PersistErrorCode` | loading, storing or removing the networks failed, or they do not fit in the buffer they are saved into |
 
 The Network Commissioning cluster answers the first four with a status code of
-its own. The function that does this, `networks_failure` in `net_comm.rs`, is
+its own, and `InvalidValue` with `OutOfRange`. The function that does this, `networks_failure` in `net_comm.rs`, is
 marked `#[inline(never)]`. It is called from a generic function, and would
 otherwise be copied once for each command.
 
 `Persist` keeps the storage code, like `FailSafeErrorCode::Fabric` keeps the
 fabric code. It is the only variant with data, so the code stays one byte. A
 test checks the size.
+
+Networks that do not fit in the buffer they are saved into have no code of
+their own. The TLV `NoSpace` of the save becomes `Persist(BufferTooSmall)`,
+the code that `Persist::store_tlv` uses for the same failure.
 
 ### Statuses that change
 
@@ -2151,7 +2154,7 @@ full, so the command got no answer.
 
 `From<NetworksError> for DmError` is in `node-core`. Nothing uses it yet. Each
 code becomes the status of its legacy code: `NOT_FOUND` for
-`NetworkIdNotFound`, `INVALID_ACTION` for `WrongNetworkType`,
+`NetworkIdNotFound`, `INVALID_ACTION` for `Unsupported`,
 `RESOURCE_EXHAUSTED` for a full storage, and `FAILURE` for the rest.
 
 ### Other changes

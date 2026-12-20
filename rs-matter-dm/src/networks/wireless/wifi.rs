@@ -87,7 +87,7 @@ impl WirelessNetwork for Wifi {
     fn init_from<'a>(creds: &'a WirelessCreds<'a>) -> impl Init<Self, NetworksError> + 'a {
         Self::init().into_fallible().chain(move |network| {
             let WirelessCreds::Wifi { ssid, pass } = creds else {
-                return Err(NetworksErrorCode::WrongNetworkType.into());
+                return Err(NetworksErrorCode::Unsupported.into());
             };
 
             network
@@ -107,7 +107,7 @@ impl WirelessNetwork for Wifi {
 
     fn update(&mut self, creds: &WirelessCreds<'_>) -> Result<(), NetworksError> {
         let WirelessCreds::Wifi { ssid, pass } = creds else {
-            return Err(NetworksErrorCode::WrongNetworkType.into());
+            return Err(NetworksErrorCode::Unsupported.into());
         };
 
         if ssid.len() > self.ssid.vec.capacity() {

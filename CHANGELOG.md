@@ -6,12 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
-* Breaking: the methods of `Networks` return `NetworksError`, which is now an error type with a `NetworksErrorCode`, rather than an enum with `Other(Error)`. `NetworksError` converts to `Error`, so `?` into a `Result<_, Error>` still compiles (#720)
-  * Breaking: the closures given to `Networks::networks`, `creds`, `next_creds` and `HandoverNetworks::for_each` no longer fail. The closures of `networks` and `for_each` return `ControlFlow<()>`, the others return nothing
-  * Breaking: `Persist::run` and `FabricPersist::run` return `PersistError`, rather than the legacy `Error`
-  * New: `NetworksError` converts to `DmError`
-  * `AddOrUpdateWiFiNetwork` and `AddOrUpdateThreadNetwork` answer credentials of the other network type with `INVALID_ACTION`, rather than `FAILURE`
-  * `CommissioningComplete` answers `FAILURE` when the networks do not fit in the buffer they are stored from, rather than no status
+* Fix: `AddOrUpdateWiFiNetwork` answers `CONSTRAINT_ERROR` for an SSID or credentials of an invalid length (#724)
+* Fix: `AddOrUpdateThreadNetwork` answers `OutOfRange` for a dataset that is malformed or lacks the channel, PAN ID, extended PAN ID or network key, and `CONSTRAINT_ERROR` for one over 254 bytes. The `Thread` store refuses such a dataset too (#724)
+* Breaking: `Networks`, `WirelessNetwork` and their helpers return `NetworksError`, now an error type with a `NetworksErrorCode` (#720)
+  * Breaking: the closures given to `Networks` and `HandoverNetworks::for_each` no longer fail; those that iterate return `ControlFlow<()>`
+  * Breaking: `Persist::run` and `FabricPersist::run` return `PersistError`
+  * Fix: `CommissioningComplete` answers `FAILURE` when the networks do not fit in their storage buffer, rather than no status
 * Fix: a reliable message over UDP which nobody takes in time is dropped without an ACK, so that its sender retransmits it, rather than holding up all other messages (#723)
 * Fix: MRP retransmissions use a random jitter, so that nodes which send at the same moment do not retransmit in lockstep (#723)
 * New: several nodes on the same host can share one built-in mDNS responder, `SharedBuiltinMdns`. Each node is served while it runs, and one of them at a time runs the responder for all; in the stack, each stack gets a `SharedMdns` with its own node (#722)
