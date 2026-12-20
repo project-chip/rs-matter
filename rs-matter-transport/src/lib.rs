@@ -74,6 +74,7 @@ use crate::utils::sync::{
 };
 use rs_matter_node_core::MATTER_PORT;
 
+use dedup::RxCtrState;
 use exchange::{Exchange, ExchangeId, ExchangeState, MessageMeta, ResponderState, Role};
 use network::{Address, IpAddr, Ipv6Addr, NetworkReceive, NetworkSend, SocketAddr, SocketAddrV6};
 use packet::PacketHdr;
@@ -132,6 +133,11 @@ const MAX_GROUP_ADDRS: usize = 0;
 
 const ACCEPT_TIMEOUT_MS: u64 = 1000;
 
+/// How long a reliable message received over UDP may wait to be taken by its exchange
+/// before it is dropped, so that its sender retransmits it. As long as the time MRP gives
+/// a receiver to acknowledge a message.
+const RX_DROP_TIMEOUT_MS: u64 = 200;
+
 pub const MAX_RX_BUF_SIZE: usize = crate::dm::IM_BUFFER_SIZE;
 
 pub const MAX_TX_BUF_SIZE: usize = if crate::dm::IM_BUFFER_SIZE > network::MAX_RX_PACKET_SIZE {
@@ -157,11 +163,29 @@ pub const MAX_TX_UDP_PAYLOAD_SIZE: usize =
 
 const _: () = core::assert!(MAX_TX_UDP_PAYLOAD_SIZE <= MAX_TX_PAYLOAD_SIZE);
 
+/// Counts an exchange handler as waiting in `Exchange::accept` for as long as it lives.
+pub(crate) struct Acceptor<'a>(&'a Transport);
+
+impl<'a> Acceptor<'a> {
+    pub(crate) fn new(transport: &'a Transport) -> Self {
+        transport.acceptors.lock(|acceptors| *acceptors += 1);
+
+        Self(transport)
+    }
+}
+
+impl Drop for Acceptor<'_> {
+    fn drop(&mut self) {
+        self.0.acceptors.lock(|acceptors| *acceptors -= 1);
+    }
+}
+
 /// Represents the state of the transport layer of a `Matter` instance.
 pub struct Transport {
     /// Buffer for an incoming (RX) packet.
-    // TODO: A small queue of RX packets, so that an exchange slow to take its packet
-    // does not hold up the reception of all other packets.
+    // TODO: A small queue of RX packets, so that a packet over TCP or BTP which its
+    // exchange is slow to take does not hold up the reception of all other packets.
+    // Reliable packets over UDP are dropped instead (see `handle_unclaimed_rx_packet`).
     rx: IfMultiMutex<Packet<MAX_RX_BUF_SIZE>>,
     /// Buffer for an outgoing (TX) packet.
     tx: IfMultiMutex<Packet<MAX_TX_BUF_SIZE>>,
@@ -209,6 +233,8 @@ pub struct Transport {
     resumption_dirty: Notification,
     /// Counters for the messages crossing this node.
     counters: CellMutex<MessageCounters>,
+    /// How many exchange handlers wait in `Exchange::accept` for a new exchange.
+    acceptors: CellMutex<usize>,
     /// A notification that the fail-safe was armed or a commissioning window
     /// opened: a new deadline to expire them by.
     /// Single waiter: the timeout checks of the Interaction Model.
@@ -248,6 +274,7 @@ impl Transport {
             groups_modified: Notification::new(),
             resumption_dirty: Notification::new(),
             counters: CellMutex::new(MessageCounters::new()),
+            acceptors: CellMutex::new(0),
         }
     }
 
@@ -275,6 +302,7 @@ impl Transport {
             groups_modified <- Notification::init(),
             resumption_dirty <- Notification::init(),
             counters: CellMutex::new(MessageCounters::new()),
+            acceptors: CellMutex::new(0),
         })
     }
 
@@ -1825,8 +1853,10 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
 
             match self.handle_rx_packet(&mut rx, send).await {
                 Ok(true) => {
-                    // Leave the packet in place for accepting by responders
-                    rx.clear_on_drop(false);
+                    // Leave the packet in place for its exchange, unless nobody can take it
+                    if !self.handle_unclaimed_rx_packet(&mut rx) {
+                        rx.clear_on_drop(false);
+                    }
                 }
                 Ok(false) => {
                     // Drop the packet, as no further processing is necessary
@@ -1862,10 +1892,11 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
 
             trace!("Waiting for accept timeout");
 
-            let mut accept_timeout = pin!(self
-                .transport
-                .rx
-                .with(|packet| { self.handle_accept_timeout_rx_packet(packet).then_some(()) }));
+            let mut accept_timeout = pin!(self.transport.rx.with(|packet| {
+                (self.handle_unclaimed_rx_packet(packet)
+                    || self.handle_accept_timeout_rx_packet(packet))
+                .then_some(())
+            }));
 
             let mut timer = pin!(Timer::after(Duration::from_millis(50)));
 
@@ -2193,6 +2224,76 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         Ok(false)
     }
 
+    /// Drop a reliable packet received over UDP which nobody takes in time, as if the
+    /// network had lost it, so that its sender retransmits it.
+    ///
+    /// A packet which opens a new exchange is dropped at once if no handler waits to accept
+    /// it, any other packet once it waited `RX_DROP_TIMEOUT_MS` for its exchange. Holding
+    /// it longer would hold up all other packets, including the ACKs that busy handlers
+    /// wait for to finish their exchanges.
+    ///
+    /// Return `true` if the packet was dropped.
+    fn handle_unclaimed_rx_packet<const N: usize>(&self, packet: &mut Packet<N>) -> bool {
+        if packet.buf.is_empty() {
+            return false;
+        }
+
+        let Some(undo) = packet.rx_undo.as_ref() else {
+            return false;
+        };
+
+        let no_acceptors = self.transport.acceptors.lock(|acceptors| *acceptors == 0);
+
+        let outcome = self.transport.with_sessions(|sessions| {
+            let session = sessions.get_for_rx(&packet.peer, &packet.header.plain)?;
+            let exch_index = session.get_exch_for_rx(&packet.header.proto)?;
+            let exchange = session.exchanges.get(exch_index)?.as_ref()?;
+
+            let unclaimed = no_acceptors
+                && exchange.role == Role::Responder(ResponderState::AcceptPending)
+                || exchange.mrp.has_rx_timed_out(RX_DROP_TIMEOUT_MS);
+
+            if !unclaimed {
+                return None;
+            }
+
+            if !session.unreceive(exch_index, undo, packet.header.plain.ctr) {
+                return Some(None);
+            }
+
+            // A plaintext session without exchanges is of no use
+            let idle_plaintext = *session.get_session_mode() == SessionMode::PlainText
+                && session.exchanges.iter().all(Option::is_none);
+
+            Some(Some(idle_plaintext))
+        });
+
+        match outcome {
+            Some(Some(idle_plaintext)) => {
+                mrp_log!(
+                    "\n>>RCV {}\n      => Not taken in time, dropping for the peer to retransmit",
+                    packet
+                );
+
+                packet.buf.clear();
+
+                if idle_plaintext {
+                    // The transport removes it
+                    self.transport.exchange_dropped.notify();
+                }
+
+                true
+            }
+            Some(None) => {
+                // Acknowledged meanwhile
+                packet.rx_undo = None;
+
+                false
+            }
+            None => false,
+        }
+    }
+
     fn handle_accept_timeout_rx_packet<const N: usize>(&self, packet: &mut Packet<N>) -> bool {
         if packet.buf.is_empty() {
             return false;
@@ -2340,6 +2441,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
 
         let result = self.transport.with_sessions(|sessions| {
             packet.header.reset();
+            packet.rx_undo = None;
 
             let mut pb = ParseBuf::new(&mut packet.buf[packet.payload_start..]);
             packet.header.plain.decode(&mut pb)?;
@@ -2364,7 +2466,11 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                     Err(ErrorCode::InvalidProto)?;
                 }
 
-                return session.post_recv(&packet.peer, &packet.header);
+                return session.post_recv_undoable(
+                    &packet.peer,
+                    &packet.header,
+                    &mut packet.rx_undo,
+                );
             }
 
             // No existing session: we either have to create one, or return an error
@@ -2395,7 +2501,11 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                     )?;
 
                     // Session created successfully: decode, indicate packet payload slice and process further
-                    return session.post_recv(&packet.peer, &packet.header);
+                    return session.post_recv_undoable(
+                        &packet.peer,
+                        &packet.header,
+                        &mut packet.rx_undo,
+                    );
                 }
             } else {
                 #[cfg(feature = "groups")]
@@ -2581,6 +2691,9 @@ pub(crate) struct Packet<const N: usize> {
     pub(crate) buf: PacketBuffer<N>,
     pub(crate) payload_start: usize,
     pub(crate) tx_info: TxInfo,
+    /// For a received packet which can still be dropped as if the network had lost it:
+    /// the counter state of its session from before it (see `Session::unreceive`)
+    pub(crate) rx_undo: Option<RxCtrState>,
 }
 
 impl<const N: usize> Packet<N> {
@@ -2592,6 +2705,7 @@ impl<const N: usize> Packet<N> {
             buf: PacketBuffer::new(),
             payload_start: 0,
             tx_info: TxInfo::new(),
+            rx_undo: None,
         }
     }
 
@@ -2602,6 +2716,7 @@ impl<const N: usize> Packet<N> {
             buf <- PacketBuffer::init(),
             payload_start: 0,
             tx_info: TxInfo::new(),
+            rx_undo: None,
         })
     }
 
@@ -3063,6 +3178,18 @@ mod tests {
 
     /// Encode an unencrypted message from the ephemeral node ID `src`, as a peer sends it.
     fn plain_rx_packet(src: u64, ctr: u32, proto_id: u16, opcode: u8) -> Packet<256> {
+        plain_rx_packet_with(src, ctr, proto_id, opcode, false, None)
+    }
+
+    /// As `plain_rx_packet`, a reliable one if `reliable`, and carrying `ack`.
+    fn plain_rx_packet_with(
+        src: u64,
+        ctr: u32,
+        proto_id: u16,
+        opcode: u8,
+        reliable: bool,
+        ack: Option<u32>,
+    ) -> Packet<256> {
         let mut buf = [0; 256];
         let mut wb = WriteBuf::new_with(&mut buf, PacketHdr::HDR_RESERVE, PacketHdr::HDR_RESERVE);
         unwrap!(wb.append(&[0x15, 0x18]));
@@ -3074,6 +3201,10 @@ mod tests {
         hdr.proto.proto_id = proto_id;
         hdr.proto.proto_opcode = opcode;
         hdr.proto.set_initiator();
+        if reliable {
+            hdr.proto.set_reliable();
+        }
+        hdr.proto.set_ack(ack);
         unwrap!(hdr.encode(test_only_crypto(), None, src, &mut wb));
 
         let mut packet = Packet::new();
@@ -3108,6 +3239,147 @@ mod tests {
         // Secure Channel messages on the same session are still accepted
         let mut packet = plain_rx_packet(SRC, 3, PROTO_ID_SECURE_CHANNEL, OpCode::PASEPake1 as u8);
         assert!(runner.decode_packet(&mut packet).is_ok());
+    }
+
+    /// A reliable message over UDP which opens an exchange is dropped at once when no
+    /// handler waits to accept it, without an ACK, and its retransmission is received as
+    /// a new message.
+    #[test]
+    fn new_exchange_without_an_acceptor_is_dropped_for_a_retransmission() {
+        const SRC: u64 = 0x1234_5678;
+
+        let host = TestHost(Transport::new(None));
+        let runner = TransportRunner::new(&host, test_only_crypto());
+
+        let request = || {
+            plain_rx_packet_with(
+                SRC,
+                1,
+                PROTO_ID_SECURE_CHANNEL,
+                OpCode::PBKDFParamRequest as u8,
+                true,
+                None,
+            )
+        };
+
+        let acceptor = Acceptor::new(&host.0);
+
+        let mut packet = request();
+        assert!(runner.decode_packet(&mut packet).unwrap());
+        assert!(!runner.handle_unclaimed_rx_packet(&mut packet));
+        assert!(!packet.buf.is_empty());
+
+        drop(acceptor);
+
+        assert!(runner.handle_unclaimed_rx_packet(&mut packet));
+        assert!(packet.buf.is_empty());
+
+        // No exchange is left to send an ACK
+        host.0.with_sessions(|sessions| {
+            assert!(sessions
+                .iter()
+                .all(|sess| sess.exchanges.iter().all(Option::is_none)))
+        });
+
+        let mut packet = request();
+        assert!(runner.decode_packet(&mut packet).unwrap());
+    }
+
+    /// A reliable message over UDP which its exchange does not take in time is dropped,
+    /// and its retransmission is received as a new message. Not once it was acknowledged.
+    #[test]
+    fn message_not_taken_by_its_exchange_is_dropped_after_a_while() {
+        const SRC: u64 = 0x1234_5678;
+
+        let host = TestHost(Transport::new(None));
+        let runner = TransportRunner::new(&host, test_only_crypto());
+
+        let mut packet = plain_rx_packet_with(
+            SRC,
+            1,
+            PROTO_ID_SECURE_CHANNEL,
+            OpCode::PBKDFParamRequest as u8,
+            true,
+            None,
+        );
+        assert!(runner.decode_packet(&mut packet).unwrap());
+
+        // Accepted and answered reliably as our message 100, with the ACK piggybacked
+        let with_exchange = |f: &mut dyn FnMut(&mut ExchangeState)| {
+            host.0.with_sessions(|sessions| {
+                let sess = sessions.iter_mut().next().unwrap();
+                f(sess.exchanges.iter_mut().flatten().next().unwrap())
+            })
+        };
+        with_exchange(&mut |exch| {
+            exch.role = Role::Responder(ResponderState::Owned);
+            exch.mrp.ack.as_mut().unwrap().acknowledged = true;
+            exch.mrp.retrans = Some(mrp::RetransEntry::new(None, Some(100)));
+            exch.mrp.received_at = None;
+        });
+
+        let pake1 = |ctr| {
+            plain_rx_packet_with(
+                SRC,
+                ctr,
+                PROTO_ID_SECURE_CHANNEL,
+                OpCode::PASEPake1 as u8,
+                true,
+                Some(100),
+            )
+        };
+
+        let mut packet = pake1(2);
+        assert!(!runner.decode_packet(&mut packet).unwrap());
+
+        let received = Instant::now();
+        assert!(!runner.handle_unclaimed_rx_packet(&mut packet));
+
+        std::thread::sleep(std::time::Duration::from_millis(RX_DROP_TIMEOUT_MS + 10));
+
+        assert!(runner.handle_unclaimed_rx_packet(&mut packet));
+        assert!(packet.buf.is_empty());
+        // Our message stays acknowledged
+        with_exchange(&mut |exch| {
+            assert!(exch.mrp.retrans.is_none());
+            assert!(exch.mrp.ack.is_none());
+        });
+
+        let mut packet = pake1(2);
+        assert!(!runner.decode_packet(&mut packet).unwrap());
+        with_exchange(&mut |exch| assert_eq!(exch.mrp.ack.as_ref().unwrap().msg_ctr, 2));
+
+        // Acknowledged before it timed out
+        with_exchange(&mut |exch| {
+            exch.mrp.ack.as_mut().unwrap().acknowledged = true;
+            exch.mrp.received_at = Some(received);
+        });
+
+        assert!(!runner.handle_unclaimed_rx_packet(&mut packet));
+        assert!(!packet.buf.is_empty());
+        assert!(packet.rx_undo.is_none());
+    }
+
+    /// A message over TCP is never dropped, as nothing would retransmit it.
+    #[test]
+    fn message_over_tcp_is_not_dropped() {
+        let host = TestHost(Transport::new(None));
+        let runner = TransportRunner::new(&host, test_only_crypto());
+
+        let mut packet = plain_rx_packet_with(
+            0x1234_5678,
+            1,
+            PROTO_ID_SECURE_CHANNEL,
+            OpCode::PBKDFParamRequest as u8,
+            true,
+            None,
+        );
+        packet.peer = Address::Tcp(SocketAddr::new(IpAddr::V6(Ipv6Addr::LOCALHOST), 5540));
+
+        assert!(runner.decode_packet(&mut packet).unwrap());
+        assert!(packet.rx_undo.is_none());
+        assert!(!runner.handle_unclaimed_rx_packet(&mut packet));
+        assert!(!packet.buf.is_empty());
     }
 
     /// A node with nothing but its transport.
