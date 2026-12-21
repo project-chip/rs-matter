@@ -80,7 +80,29 @@ A step is one PR made of small commits, each reviewed on its own.
   difference should come from the template change.
 - To measure flash, build `bloat-check` with `cargo build --release` before and
   after, and compare `size -A`. Build both from paths of the same length: the
-  source paths in panic locations go into `.rodata`.
+  source paths in panic locations go into `.rodata`. Build both in the same
+  session: the same commit can measure up to about 180 bytes differently in
+  another session.
+
+### Keeping flash down
+
+Each crate's error converts into the errors of the crates above it. The
+legacy `Error` never converted, so every conversion is new code. Three rules
+keep it small:
+
+- **Make conversions free where possible. This comes first.** Give each code
+  the value of the code it converts into, as `TlvErrorCode` and
+  `PersistErrorCode` do. Then the conversion compiles to nothing. When several
+  codes convert into one, this is not possible for them; give the others the
+  values anyway.
+- **Keep each conversion as one copy.** A function called from generic or
+  async code is copied into each caller. Mark a `From` impl, or a function
+  that matches on a code, `#[inline(never)]` when this saves flash. Measure
+  it. `GenCommHandler::check_armed` saved 300 bytes this way, and
+  `networks_failure` in `net_comm.rs` 40.
+- **Convert once, at the edge.** Where a function raises one error type from
+  many `?`, convert at the end, not at each `?`. See "The cost: a wrap at the
+  end of many handlers" in the step 7c record.
 
 ## Why this order
 
@@ -1803,7 +1825,8 @@ the 11 `?` in the two stores would need a `map_err`, for the same result.
 
 - `Persist::run` returns the legacy `Error`. It does nothing, and is called in
   about 45 places. Remove it, or give it `PersistError`, when the crates that
-  call it are converted.
+  call it are converted. Done in step 8b: it returns `PersistError`, and so
+  does `FabricPersist::run`.
 
 ## `rs-matter-node-core` (step 8)
 
@@ -2020,33 +2043,136 @@ marked `#[inline(never)]`, keeps one copy of it.
 
 ### Step 8b: `Networks`
 
-`Networks` is a trait of `node-core` that `rs-matter-dm` implements
-(`networks/eth.rs`, `networks/wireless.rs`, `networks/any.rs`). It is a step of
-its own because:
-
-- its methods take `&mut dyn FnMut(..) -> Result<(), Error>` closures, so the
-  error of a closure must be one fixed type, as for `KvBlobStore` in step 7d;
-- the closures are given in 16 places in `rs-matter-dm`;
-- `NetworksError::Other` holds the legacy `Error`, which the implementations
-  fill.
-
-It covers the trait, `DummyNetworks`, `NetworkType::check_creds`,
-`WirelessCreds::id`, `ThreadTLV::ext_pan_id`, `load_networks`,
-`store_networks`, `remove_networks`, and `HandoverNetworks::for_each` and
-`is_empty` and `stage_networks` in `handover.rs`.
-
-A first sketch of `NetworksErrorCode`: the four codes that
-`net_comm.rs` turns into `NetworkCommissioningStatusEnum` values
-(`NetworkIdNotFound`, `DuplicateNetworkId`, `OutOfRange`, `BoundsExceeded`),
-plus `WrongNetworkType` (today `InvalidAction`), `InvalidValue` (stored data or
-a dataset that cannot be decoded, today `InvalidData`) and `BufferTooSmall`.
-What the closures return is decided in that step.
+The `Networks` trait was converted in a step of its own. See "`Networks` (step
+8b)".
 
 ### Left for later
 
-- Step 8b: `Networks`, as above.
 - The `im` step (12): `Rtc::set_trusted_time_source` and
   `set_trusted_time_source_persist`, with `EventEmitter::emit_event`.
 - The `dm` step (13): the maps in `noc.rs` and `gen_comm.rs`, and
   `GenCommHandler::check_armed`, match on `FailSafeErrorCode`. The handlers
   convert with the `From` impls into `DmError`.
+
+## `Networks` (step 8b)
+
+### What it is
+
+`Networks` is a trait of `node-core`. It stores the credentials of the Wi-Fi
+or Thread networks that the node can join. The Network Commissioning cluster
+(`net_comm.rs`) adds, removes and lists networks through it. The wireless
+manager (`mgr.rs`) reads them to connect.
+
+There are 7 implementations:
+
+- in `node-core`: `&mut T`, `&mut dyn Networks` and `DummyNetworks`;
+- in `rs-matter-dm`: `EthNetwork`, `WirelessNetworks`, `AnyNetworks`, and
+  `NotifyingNetworks` in `net_comm.rs`.
+
+Before this step, the methods returned either the legacy `Error` or
+`NetworksError`. `NetworksError` was an enum of four failures, plus
+`Other(Error)` for everything else. Now every method returns `NetworksError`,
+and `NetworksError` is an `error_type!`.
+
+### The closures
+
+`networks`, `creds` and `next_creds` take a closure. They call it with each
+network, or with the one network asked for. `HandoverNetworks::for_each` in
+`handover.rs` does the same.
+
+The trait is used as `&mut dyn Networks`, so the closure cannot be generic.
+Its error would have to be one fixed type for all callers. But the callers
+fail with errors that are not about networks. For example, the networks list
+read writes TLV, and its `NoSpace` must stay a TLV error, because it makes the
+IM split the reply into chunks.
+
+So the closures no longer fail. The closure of `networks` returns
+`ControlFlow<()>`: `Continue` to get the next network, `Break` to stop. The
+closures of `creds` and `next_creds` are called at most once, so they return
+nothing. A caller whose work can fail keeps its error in a variable, and
+returns it after the call:
+
+```rust
+let mut result = Ok(());
+
+networks.networks(&mut |network_id| {
+    result = write_network(network_id);
+
+    if result.is_ok() {
+        ControlFlow::Continue(())
+    } else {
+        ControlFlow::Break(())
+    }
+})?; // only a `NetworksError` comes out here
+
+result?; // the caller's own error, with its own type
+```
+
+Most closures cannot fail, e.g. those that count the networks. They only
+return `ControlFlow::Continue(())`, or nothing.
+
+### The codes
+
+| Code | Legacy code | Raised when |
+|---|---|---|
+| `NetworkIdNotFound` | `NotFound` | no network has that ID |
+| `DuplicateNetworkId` | `InvalidData` | a network with that ID exists already |
+| `OutOfRange` | `InvalidData` | `reorder` to an index past the end of the list |
+| `BoundsExceeded` | `InvalidData` | the list is full |
+| `Unsupported` | `InvalidAction` | the store does not support the operation: the credentials are of another network type, or the store cannot change, e.g. `EthNetwork` |
+| `InvalidValue` | `InvalidData` | the credentials are too long, a Thread dataset cannot be joined with (malformed, or without a channel, PAN ID, extended PAN ID or network key), or the stored networks cannot be decoded |
+| `Persist(PersistErrorCode)` | that of the `PersistErrorCode` | loading, storing or removing the networks failed, or they do not fit in the buffer they are saved into |
+
+The Network Commissioning cluster answers the first four with a status code of
+its own, and `InvalidValue` with `OutOfRange`. The function that does this, `networks_failure` in `net_comm.rs`, is
+marked `#[inline(never)]`. It is called from a generic function, and would
+otherwise be copied once for each command.
+
+`Persist` keeps the storage code, like `FailSafeErrorCode::Fabric` keeps the
+fabric code. It is the only variant with data, so the code stays one byte. A
+test checks the size.
+
+Networks that do not fit in the buffer they are saved into have no code of
+their own. The TLV `NoSpace` of the save becomes `Persist(BufferTooSmall)`,
+the code that `Persist::store_tlv` uses for the same failure.
+
+### Statuses that change
+
+| Where | Failure | Status before | Status after |
+|---|---|---|---|
+| `AddOrUpdateWiFiNetwork`, `AddOrUpdateThreadNetwork` | credentials of the other network type | `FAILURE` | `INVALID_ACTION` |
+| `CommissioningComplete` | the networks do not fit in the buffer they are stored from | no status | `FAILURE` |
+
+The first should not happen: the features of the cluster only enable the
+commands of its own network type. `EthNetwork` already answered
+`INVALID_ACTION`.
+
+The second is a fix. The legacy `NoSpace` made the IM think the reply was
+full, so the command got no answer.
+
+### Conversions into `DmError`
+
+`From<NetworksError> for DmError` is in `node-core`. Nothing uses it yet. Each
+code becomes the status of its legacy code: `NOT_FOUND` for
+`NetworkIdNotFound`, `INVALID_ACTION` for `Unsupported`,
+`RESOURCE_EXHAUSTED` for a full storage, and `FAILURE` for the rest.
+
+### Other changes
+
+- `WirelessNetworks::load`, `store` and `stored_net_type` in `rs-matter-dm`
+  return `TlvError`, as they only read or write TLV.
+- `WirelessNetwork::init_from` and `update` return `NetworksError`.
+- `WirelessNetworks::networks` returns nothing, and `next_network` returns a
+  `bool`, as their closures no longer fail.
+- `Persist::run` and `FabricPersist::run` return `PersistError`. This was
+  left for later in step 7d. Only 20 calls had to change, to
+  `Ok(persist.run()?)`. The others use `?`.
+- `networks_error` in `handover.rs` is gone. `NetworksError` converts with `?`.
+- The add, remove, reorder and connect commands in `net_comm.rs` keep their own
+  errors apart from the networks' errors. For example, a fail-safe that is not
+  armed is still answered `FAILSAFE_REQUIRED`.
+- `lifecycle` and `set_interface_enabled` in `net_comm.rs` convert a
+  `NetworksError` into the legacy `Error` once, not at each `?`. `Startup` and
+  `FailSafeExpiry` share a new function, `reload`, and the factory reset uses
+  another, `remove_all`. Both return `NetworksError`, and so does
+  `apply_enabled`.

@@ -53,7 +53,6 @@ use crate::persist::{
 use crate::sc::ExchangeInitiator as _;
 use crate::tlv::{FromTLV, Nullable, Octets, TLVArray, TLVBuilderParent, ToTLV};
 use crate::transport::exchange::Exchange;
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
 use crate::utils::sync::blocking::Mutex;
@@ -274,7 +273,7 @@ impl Provider {
 /// persisted. [`wait_changed`](Self::wait_changed) signals the application when
 /// the set changes (an admin write or an announcement).
 pub struct Providers {
-    state: Mutex<RefCell<ProvidersState>>,
+    state: Mutex<ProvidersState>,
     changed: Notification,
 }
 
@@ -298,10 +297,10 @@ impl Providers {
     /// Create an empty registry. Prefer [`Self::init`] for a large `MAX_FABRICS`.
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(RefCell::new(ProvidersState {
+            state: Mutex::new(ProvidersState {
                 default: Vec::new(),
                 announced: Vec::new(),
-            })),
+            }),
             changed: Notification::new(),
         }
     }
@@ -309,7 +308,7 @@ impl Providers {
     /// An in-place initializer for an empty registry.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            state <- Mutex::init(RefCell::init(ProvidersState::init())),
+            state <- Mutex::init(ProvidersState::init()),
             changed <- Notification::init(),
         })
     }
@@ -322,11 +321,11 @@ impl Providers {
         let Some(loaded) =
             Persist::new(kv).load_tlv::<Vec<Provider, MAX_FABRICS>>(OTA_PROVIDERS_KEY)?
         else {
-            self.state.lock(|cell| cell.borrow_mut().default.clear());
+            self.state.lock(|state| state.default.clear());
             return Ok(());
         };
 
-        self.state.lock(|cell| cell.borrow_mut().default = loaded);
+        self.state.lock(|state| state.default = loaded);
 
         info!("Loaded OTA provider entries from storage");
 
@@ -340,9 +339,7 @@ impl Providers {
     /// Called on factory reset via the [`LifecycleOp::FactoryReset`] lifecycle
     /// operation delivered to the [`OtaRequestorHandler`] borrowing this registry.
     fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
-
+        self.state.lock(|state| {
             state.default.clear();
             state.announced.clear();
         });
@@ -358,8 +355,7 @@ impl Providers {
     /// lifecycle operation delivered to the [`OtaRequestorHandler`] borrowing
     /// this registry. Idempotent.
     fn remove_for_fabric(&self, fab_idx: NonZeroU8) -> bool {
-        let removed = self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        let removed = self.state.lock(|state| {
             let before = state.default.len() + state.announced.len();
 
             state.default.retain(|provider| provider.fab_idx != fab_idx);
@@ -381,17 +377,15 @@ impl Providers {
     fn store_persist<C: HandlerContext>(&self, ctx: &C) -> Result<(), Error> {
         let mut persist = Persist::new(ctx.kv());
 
-        self.state.lock(|cell| {
-            let state = cell.borrow();
-            persist.store_tlv(OTA_PROVIDERS_KEY, &state.default)
-        })?;
+        self.state
+            .lock(|state| persist.store_tlv(OTA_PROVIDERS_KEY, &state.default))?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// The number of configured default providers (across all fabrics).
     pub fn len(&self) -> usize {
-        self.state.lock(|cell| cell.borrow().default.len())
+        self.state.lock(|state| state.default.len())
     }
 
     /// Whether there are no configured default providers.
@@ -402,24 +396,22 @@ impl Providers {
     /// The `index`-th default provider, cloned out so the registry lock is not
     /// held across the caller's subsequent (likely `async`) work.
     pub fn get(&self, index: usize) -> Option<Provider> {
-        self.state
-            .lock(|cell| cell.borrow().default.get(index).copied())
+        self.state.lock(|state| state.default.get(index).copied())
     }
 
     /// The number of cached announced providers.
     pub fn announced_len(&self) -> usize {
-        self.state.lock(|cell| cell.borrow().announced.len())
+        self.state.lock(|state| state.announced.len())
     }
 
     /// The `index`-th announced provider, cloned out.
     pub fn announced(&self, index: usize) -> Option<Provider> {
-        self.state
-            .lock(|cell| cell.borrow().announced.get(index).copied())
+        self.state.lock(|state| state.announced.get(index).copied())
     }
 
     /// Drop all cached announced providers (e.g. once the app has queried them).
     pub fn clear_announced(&self) {
-        self.state.lock(|cell| cell.borrow_mut().announced.clear());
+        self.state.lock(|state| state.announced.clear());
     }
 
     /// Atomically remove and return all cached announced providers.
@@ -430,8 +422,7 @@ impl Providers {
     /// batch land in a fresh `announced` set (and re-arm [`wait_changed`](Self::wait_changed))
     /// instead of being discarded unprocessed by a trailing clear.
     pub fn take_announced(&self) -> Vec<Provider, ANNOUNCED_PROVIDERS> {
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             let taken = state.announced.clone();
             state.announced.clear();
             taken
@@ -454,8 +445,7 @@ impl Providers {
         fab_idx: NonZeroU8,
         provider: Option<Provider>,
     ) -> Result<(), Error> {
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             state.default.retain(|p| p.fab_idx != fab_idx);
             if let Some(provider) = provider {
                 state
@@ -479,8 +469,7 @@ impl Providers {
         fab_idx: NonZeroU8,
         provider: Provider,
     ) -> Result<(), Error> {
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             if state.default.iter().any(|p| p.fab_idx == fab_idx) {
                 return Err(ErrorCode::ConstraintError.into());
             }
@@ -499,8 +488,7 @@ impl Providers {
     /// Cache a transient provider learned via `AnnounceOTAProvider` and wake any
     /// waiter. Deduplicated by `(fabric, node)`; the oldest is evicted if full.
     fn add_announced(&self, provider: Provider) {
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
+        self.state.lock(|state| {
             state
                 .announced
                 .retain(|p| !(p.fab_idx == provider.fab_idx && p.node_id == provider.node_id));
@@ -520,8 +508,7 @@ impl Providers {
         fab_filter: Option<NonZeroU8>,
         builder: ArrayAttributeRead<ProviderLocationArrayBuilder<P>, ProviderLocationBuilder<P>>,
     ) -> Result<P, Error> {
-        self.state.lock(|cell| {
-            let state = cell.borrow();
+        self.state.lock(|state| {
             let mut iter = state
                 .default
                 .iter()
@@ -575,7 +562,7 @@ impl Default for Providers {
 /// it), so there is never a moment at which it could be stored here.
 pub struct OtaState {
     endpoint_id: EndptId,
-    reported: Mutex<RefCell<Reported>>,
+    reported: Mutex<Reported>,
 }
 
 struct Reported {
@@ -593,12 +580,12 @@ impl OtaState {
     pub const fn new(endpoint_id: EndptId) -> Self {
         Self {
             endpoint_id,
-            reported: Mutex::new(RefCell::new(Reported {
+            reported: Mutex::new(Reported {
                 update_state: UpdateStateEnum::Idle,
                 progress: None,
                 update_possible: true,
                 target_version: None,
-            })),
+            }),
         }
     }
 
@@ -606,21 +593,21 @@ impl OtaState {
     /// low to apply an update), notifying `notifier` of the change.
     pub fn set_update_possible(&self, notifier: &dyn AttrChangeNotifier, possible: bool) {
         self.reported
-            .lock(|cell| cell.borrow_mut().update_possible = possible);
+            .lock(|reported| reported.update_possible = possible);
 
         self.notify(notifier, AttributeId::UpdatePossible as _);
     }
 
     fn update_state(&self) -> UpdateStateEnum {
-        self.reported.lock(|cell| cell.borrow().update_state)
+        self.reported.lock(|reported| reported.update_state)
     }
 
     fn progress(&self) -> Option<u8> {
-        self.reported.lock(|cell| cell.borrow().progress)
+        self.reported.lock(|reported| reported.progress)
     }
 
     fn update_possible(&self) -> bool {
-        self.reported.lock(|cell| cell.borrow().update_possible)
+        self.reported.lock(|reported| reported.update_possible)
     }
 
     /// Update the reported `UpdateState`/`UpdateStateProgress` and notify; a
@@ -632,8 +619,7 @@ impl OtaState {
         progress: Option<u8>,
         reason: ChangeReasonEnum,
     ) {
-        let (previous, target) = self.reported.lock(|cell| {
-            let mut reported = cell.borrow_mut();
+        let (previous, target) = self.reported.lock(|reported| {
             let previous = reported.update_state;
             reported.update_state = state;
             reported.progress = progress;
@@ -678,7 +664,7 @@ impl OtaState {
 
     fn set_target_version(&self, version: u32) {
         self.reported
-            .lock(|cell| cell.borrow_mut().target_version = Some(version));
+            .lock(|reported| reported.target_version = Some(version));
     }
 
     fn download_failed(
@@ -687,10 +673,9 @@ impl OtaState {
         bytes_downloaded: u64,
         platform_code: Option<i64>,
     ) {
-        let (version, progress) = self.reported.lock(|cell| {
-            let reported = cell.borrow();
-            (reported.target_version, reported.progress)
-        });
+        let (version, progress) = self
+            .reported
+            .lock(|reported| (reported.target_version, reported.progress));
 
         let emitted = DownloadError::emit_for(ctx, self.endpoint_id, |event| {
             event
@@ -874,7 +859,7 @@ impl<'a> OtaRequestorHandler<'a> {
 
         let mut persist = Persist::new(ctx.kv());
         persist.store_tlv(RUNNING_VERSION_KEY, dev.sw_ver)?;
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// Adapt this handler to the generic `rs-matter` `Handler` trait.

@@ -28,7 +28,6 @@ use crate::persist::{load_logged, KvBlobStore, PersistError, PERSISTENT_SUBSCRIP
 use crate::tlv::TLVElement;
 #[cfg(feature = "persistent-subscriptions")]
 use crate::tlv::{FromTLV, OctetStr, Octets, TLVTag, ToTLV};
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::pooled::{Buffers, PooledBuffer, PooledBuffers};
 use crate::utils::storage::Vec;
@@ -59,7 +58,7 @@ const FLOOR_LEAD_SECS: u16 = 10;
 ///
 /// The buffers come from the pool of [`Subscriptions`].
 // NOTE: `SubscriptionsBuffers` is a thin wrapper around a second
-// `Mutex<RefCell<Vec<..>>>` that is *always* locked in lockstep with
+// `Mutex<Vec<..>>` that is *always* locked in lockstep with
 // `Subscriptions::state` (see `Subscriptions::with`). As long as that lock
 // order is respected the pair is safe, but the two locks let someone (now or
 // in the future) lock only one of them and violate the invariant that
@@ -69,21 +68,21 @@ const FLOOR_LEAD_SECS: u16 = 10;
 // public APIs to thread an extra `&SubscriptionsBuffers` argument everywhere,
 // which is why `remove` / `report` / `add` all grew a second ref parameter.
 pub struct SubscriptionsBuffers<'a, const N: usize = DEFAULT_MAX_SUBSCRIPTIONS> {
-    buffers: Mutex<RefCell<SubscriptionsBuffersInner<'a, N>>>,
+    buffers: Mutex<SubscriptionsBuffersInner<'a, N>>,
 }
 
 impl<'a, const N: usize> SubscriptionsBuffers<'a, N> {
     /// Create the instance.
     pub const fn new() -> Self {
         Self {
-            buffers: Mutex::new(RefCell::new(Vec::new())),
+            buffers: Mutex::new(Vec::new()),
         }
     }
 
     /// Return an in-place initializer for the instance.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            buffers <- Mutex::init(RefCell::init(Vec::init())),
+            buffers <- Mutex::init(Vec::init()),
         })
     }
 
@@ -91,7 +90,7 @@ impl<'a, const N: usize> SubscriptionsBuffers<'a, N> {
     where
         F: FnOnce(&mut SubscriptionsBuffersInner<'a, N>) -> R,
     {
-        self.buffers.lock(|buffers| f(&mut buffers.borrow_mut()))
+        self.buffers.lock(f)
     }
 }
 
@@ -115,7 +114,7 @@ type SubscriptionsBuffersInner<'a, const N: usize> =
 /// subscriptions (see [`SubscriptionsInner::evict`]), or else is rejected by the data model with a
 /// "resource exhausted" IM status message.
 pub struct Subscriptions<const N: usize = DEFAULT_MAX_SUBSCRIPTIONS> {
-    state: Mutex<RefCell<SubscriptionsInner<N>>>,
+    state: Mutex<SubscriptionsInner<N>>,
     /// One buffer for the request of each subscription
     buffers: PooledBuffers<SubscriptionBuffer, N>,
     pub(crate) notification: Notification,
@@ -132,7 +131,7 @@ impl<const N: usize> Subscriptions<N> {
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(RefCell::new(SubscriptionsInner::new())),
+            state: Mutex::new(SubscriptionsInner::new()),
             buffers: PooledBuffers::new(),
             notification: Notification::new(),
             report_failed: Notification::new(),
@@ -143,7 +142,7 @@ impl<const N: usize> Subscriptions<N> {
     /// Create an in-place initializer for the instance.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            state <- Mutex::init(RefCell::init(SubscriptionsInner::init())),
+            state <- Mutex::init(SubscriptionsInner::init()),
             buffers <- PooledBuffers::init(),
             notification <- Notification::init(),
             report_failed <- Notification::init(),
@@ -190,7 +189,6 @@ impl<const N: usize> Subscriptions<N> {
     ) {
         self.state.lock(|internal| {
             internal
-                .borrow_mut()
                 .changed_attrs
                 .record(endpoint_id, cluster_id, attr_id);
         });
@@ -208,7 +206,6 @@ impl<const N: usize> Subscriptions<N> {
     pub(crate) fn notify_cluster_changed(&self, endpoint_id: EndptId, cluster_id: ClusterId) {
         self.state.lock(|internal| {
             internal
-                .borrow_mut()
                 .changed_attrs
                 .record_wildcard(Some(endpoint_id), Some(cluster_id));
         });
@@ -222,7 +219,6 @@ impl<const N: usize> Subscriptions<N> {
     pub(crate) fn notify_endpoint_changed(&self, endpoint_id: EndptId) {
         self.state.lock(|internal| {
             internal
-                .borrow_mut()
                 .changed_attrs
                 .record_wildcard(Some(endpoint_id), None);
         });
@@ -247,7 +243,7 @@ impl<const N: usize> Subscriptions<N> {
     /// own.
     pub fn has_subscription_for(&self, fab_idx: NonZeroU8, node_id: NodeId) -> bool {
         self.state.lock(|internal| {
-            internal.borrow().subscriptions.iter().any(|s| {
+            internal.subscriptions.iter().any(|s| {
                 s.ids.fab_idx == fab_idx && s.ids.peer_node_id == node_id && s.fail_count == 0
             })
         })
@@ -261,8 +257,6 @@ impl<const N: usize> Subscriptions<N> {
     /// [`crate::InteractionModel::load_stats`].
     pub fn load_stats(&self, fab_idx: Option<NonZeroU8>) -> DeviceLoad {
         self.state.lock(|internal| {
-            let internal = internal.borrow();
-
             DeviceLoad {
                 // Counts the in-flight subscription too, if any.
                 current_subscriptions: internal.subscriptions_count as _,
@@ -290,10 +284,7 @@ impl<const N: usize> Subscriptions<N> {
     /// reporting. Intended for coarse-grained reset / restart scenarios.
     pub(crate) fn notify_all_changed(&self) {
         self.state.lock(|internal| {
-            internal
-                .borrow_mut()
-                .changed_attrs
-                .record_wildcard(None, None);
+            internal.changed_attrs.record_wildcard(None, None);
         });
 
         self.notification.notify();
@@ -318,7 +309,7 @@ impl<const N: usize> Subscriptions<N> {
     /// Clear all subscriptions and pending changes.
     /// Used when initializing a new data model.
     pub(crate) fn clear(&self) {
-        self.state.lock(|state| state.borrow_mut().clear());
+        self.state.lock(|state| state.clear());
     }
 
     /// Add a new subscription with the given parameters, keeping a copy of its subscribe request `req`.
@@ -524,8 +515,6 @@ impl<const N: usize> Subscriptions<N> {
         });
 
         let in_flight = self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             let in_flight = state.reporting.as_ref().is_some_and(replaced);
             if in_flight {
                 state.reporting_replaced_on = Some(session_id);
@@ -546,7 +535,6 @@ impl<const N: usize> Subscriptions<N> {
         loop {
             let replaced = self.state.lock(|state| {
                 state
-                    .borrow()
                     .reporting_replaced_on
                     .is_some_and(|replaced_on| replaced_on != session_id)
             });
@@ -638,7 +626,6 @@ impl<const N: usize> Subscriptions<N> {
     pub(crate) fn next_keep_alive_at(&self) -> Option<Instant> {
         self.state.lock(|state| {
             state
-                .borrow()
                 .subscriptions
                 .iter()
                 .map(|sub| sub.report_due_at(KeepAlive::Icd))
@@ -648,8 +635,7 @@ impl<const N: usize> Subscriptions<N> {
 
     /// Remove entries that every subscription has already reported on.
     pub(crate) fn purge_reported_changes(&self) {
-        self.state
-            .lock(|state| state.borrow_mut().purge_reported_changes())
+        self.state.lock(|state| state.purge_reported_changes())
     }
 
     /// Complete a report by updating the subscription's watermark and last-reported timestamp,
@@ -675,10 +661,8 @@ impl<const N: usize> Subscriptions<N> {
     where
         F: FnOnce(&mut SubscriptionsInner<N>, &mut SubscriptionsBuffersInner<'a, N>) -> R,
     {
-        self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-            buffers.with(|buffers| f(&mut state, buffers))
-        })
+        self.state
+            .lock(|state| buffers.with(|buffers| f(state, buffers)))
     }
 }
 
@@ -1951,7 +1935,7 @@ impl<'a, 's, const N: usize> ReportContext<'a, 's, N> {
         }
 
         self.subscriptions.state.lock(|state| {
-            state.borrow().changed_attrs.contains_since(
+            state.changed_attrs.contains_since(
                 endpoint_id,
                 cluster_id,
                 attr_id,
@@ -2883,7 +2867,6 @@ mod tests {
     fn ids_of<const N: usize>(subs: &Subscriptions<N>, fab_idx: u8) -> std::vec::Vec<u32> {
         let mut ids: std::vec::Vec<u32> = subs.state.lock(|state| {
             state
-                .borrow()
                 .subscriptions
                 .iter()
                 .filter(|sub| sub.ids().fab_idx == fab(fab_idx))
@@ -2915,7 +2898,7 @@ mod tests {
         assert_eq!(ids_of(&subs, 1), [2, 3]);
         assert_eq!(ids_of(&subs, 2), [4, 5]);
         subs.state
-            .lock(|state| assert_eq!(state.borrow().subscriptions_count, 4));
+            .lock(|state| assert_eq!(state.subscriptions_count, 4));
 
         // Now no fabric has two more than the other one
         assert!(subs
@@ -4086,7 +4069,7 @@ mod tests {
                     }
                     // A new subscription, primed right away.
                     3 => {
-                        if subs.state.lock(|s| s.borrow().subscriptions_count) < 4 {
+                        if subs.state.lock(|s| s.subscriptions_count) < 4 {
                             let min_int = rng.below(3) as u16;
                             let max_int = icd_max_int_secs(idle_secs, min_int);
                             let mut rctx =
@@ -4107,8 +4090,7 @@ mod tests {
                     // A subscriber going away.
                     _ => {
                         let nodes = subs.state.lock(|s| {
-                            s.borrow()
-                                .subscriptions
+                            s.subscriptions
                                 .iter()
                                 .map(|sub| sub.ids.peer_node_id)
                                 .collect::<std::vec::Vec<_>>()
@@ -4124,7 +4106,6 @@ mod tests {
             if t >= report_at || notified {
                 if idle_mode && t < idle_until && !notified {
                     let pending = subs.state.lock(|s| {
-                        let s = s.borrow();
                         s.subscriptions
                             .iter()
                             .any(|sub| s.changed_attrs.any_since(sub.max_seen_attr_change_id))
@@ -4138,7 +4119,7 @@ mod tests {
                 }
 
                 subs.state.lock(|s| {
-                    for sub in s.borrow().subscriptions.iter() {
+                    for sub in s.subscriptions.iter() {
                         let node = sub.ids.peer_node_id;
                         assert!(
                             failing.contains(&node) || !sub.is_expired(t),
@@ -4310,7 +4291,7 @@ mod tests {
             let mut rctx = add_sub(&subs, &subs_bufs, now, 1, 100, 1, 60);
             rctx.set_keep();
         }
-        assert_eq!(subs.state.lock(|s| s.borrow().subscriptions_count), 1);
+        assert_eq!(subs.state.lock(|s| s.subscriptions_count), 1);
 
         // Start an incremental report and, while it is "in flight", issue
         // a `remove` that matches the in-flight subscription. Also flip
@@ -4340,7 +4321,6 @@ mod tests {
         // After `ReportContext::drop` the subscription must be gone and the
         // slot freed.
         subs.state.lock(|s| {
-            let s = s.borrow();
             assert_eq!(s.subscriptions_count, 0);
             assert!(s.subscriptions.is_empty());
             assert!(s.reporting.is_none());
@@ -4379,7 +4359,6 @@ mod tests {
             drop(priming);
 
             subs.state.lock(|s| {
-                let s = s.borrow();
                 assert_eq!(
                     s.reporting.as_ref().map(|sub| sub.ids().id),
                     Some(reporting_id)
@@ -4394,7 +4373,6 @@ mod tests {
             drop(report);
 
             subs.state.lock(|s| {
-                let s = s.borrow();
                 assert!(s.reporting.is_none());
                 assert!(s.reporting_cancelled.is_none());
                 assert_eq!(s.subscriptions_count, usize::from(keep_priming));
@@ -4442,7 +4420,6 @@ mod tests {
             drop(priming);
 
             subs.state.lock(|s| {
-                let s = s.borrow();
                 assert_eq!(s.reporting_cancelled, Some("subscription replaced"));
                 assert_eq!(
                     s.reporting.as_ref().map(|sub| sub.ids().id),
@@ -4460,7 +4437,6 @@ mod tests {
             report.set_keep_retry();
             drop(report);
             subs.state.lock(|s| {
-                let s = s.borrow();
                 assert!(s.reporting.is_none());
                 assert!(s.reporting_cancelled.is_none());
                 assert_eq!(s.subscriptions_count, usize::from(keep_priming));
@@ -4515,7 +4491,6 @@ mod tests {
         }
 
         subs.state.lock(|s| {
-            let s = s.borrow();
             assert_eq!(s.subscriptions_count, 1);
             assert_eq!(s.subscriptions.len(), 1);
             assert!(s.reporting.is_none());
@@ -4561,7 +4536,6 @@ mod tests {
         drop(rctx);
 
         subs.state.lock(|s| {
-            let s = s.borrow();
             assert_eq!(s.subscriptions_count, 0);
             assert!(s.reporting.is_none());
             assert!(s.reporting_cancelled.is_none());
@@ -4605,7 +4579,6 @@ mod tests {
                 }
                 subs.purge_reported_changes();
                 subs.state.lock(|state| {
-                    let state = state.borrow();
                     assert_eq!(state.subscriptions_count, state.subscriptions.len() + 1);
                     assert!(state.changed_attrs.contains_since(1, 2, 3, 0));
                 });
@@ -4628,7 +4601,6 @@ mod tests {
                 // an old watermark alive and normal pruning resumes.
                 subs.purge_reported_changes();
                 subs.state.lock(|state| {
-                    let state = state.borrow();
                     assert_eq!(state.subscriptions_count, state.subscriptions.len());
                     assert!(state.changed_attrs.entries.is_empty());
                 });
@@ -4662,7 +4634,7 @@ mod tests {
         }
         subs.purge_reported_changes();
         subs.state
-            .lock(|state| assert!(state.borrow().changed_attrs.entries.is_empty()));
+            .lock(|state| assert!(state.changed_attrs.entries.is_empty()));
     }
 
     #[test]
@@ -4901,7 +4873,6 @@ mod tests {
 
             // Both subscriptions are back, with their routing + intervals intact...
             subs2.state.lock(|s| {
-                let s = s.borrow();
                 assert_eq!(s.subscriptions.len(), 2);
 
                 let a = s
@@ -5107,7 +5078,6 @@ mod tests {
                 .load_persist(&subs_bufs2, &mut kv, &mut buf, now, 0, granted(60))
                 .unwrap();
             subs2.state.lock(|s| {
-                let s = s.borrow();
                 assert_eq!(s.subscriptions.len(), 1);
                 assert_eq!(s.subscriptions[0].ids.peer_node_id, 102);
             });
@@ -5136,7 +5106,7 @@ mod tests {
 
                 subs.state.lock(|s| {
                     let mut ids: std::vec::Vec<u32> =
-                        s.borrow().subscriptions.iter().map(|x| x.ids.id).collect();
+                        s.subscriptions.iter().map(|x| x.ids.id).collect();
                     ids.sort();
                     assert_eq!(ids, std::vec![2, 3]);
                 });
@@ -5155,7 +5125,6 @@ mod tests {
                 .unwrap();
 
             subs2.state.lock(|s| {
-                let s = s.borrow();
                 let by_req = |req: u8| {
                     let idx = subs_bufs2.with(|bufs| {
                         bufs.iter()

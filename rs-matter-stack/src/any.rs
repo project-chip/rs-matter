@@ -820,10 +820,10 @@ where
         // here, before commissioning completes. The handler's connection manager only
         // connects once the device is commissioned. `is_prov_ready()` is true only in
         // this pending case.
-        let deferred_connect_id = self.stack.net_state.lock(|state| {
-            let state = state.borrow();
-            state.is_prov_ready().then(|| state.network_id.clone())
-        });
+        let deferred_connect_id = self
+            .stack
+            .net_state
+            .lock(|state| state.is_prov_ready().then(|| state.network_id.clone()));
 
         if let Some(network_id) = deferred_connect_id {
             info!("Non-concurrent commissioning: performing the deferred connect");
@@ -1075,8 +1075,6 @@ where
 
         // The wired interface is up whenever the node runs, as `EthNetCtl` reports it.
         self.stack.net_state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             state.network_id.clear();
             unwrap!(state
                 .network_id

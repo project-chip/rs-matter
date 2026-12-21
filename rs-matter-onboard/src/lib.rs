@@ -66,7 +66,6 @@
 // the test modules are then excluded from the coverage report
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
-use core::cell::Cell;
 use core::future::{pending, Future};
 use core::num::NonZeroU8;
 
@@ -98,7 +97,7 @@ use rs_matter_sc::ExchangeInitiator as _;
 use rs_matter_tlv as tlv;
 use rs_matter_utils::error;
 use rs_matter_utils::futures::{select, Either};
-use rs_matter_utils::sync::blocking::Mutex;
+use rs_matter_utils::sync::blocking::CellMutex;
 use rs_matter_utils::sync::MaybeSend;
 
 #[cfg(feature = "alloc")]
@@ -880,7 +879,7 @@ fn log_failure(step: CommissionStep, err: &Error) {
 /// name it.
 struct StepTracker<H> {
     hooks: H,
-    step: Mutex<Cell<CommissionStep>>,
+    step: CellMutex<CommissionStep>,
 }
 
 impl<H> StepTracker<H> {
@@ -888,13 +887,13 @@ impl<H> StepTracker<H> {
     const fn new(hooks: H, step: CommissionStep) -> Self {
         Self {
             hooks,
-            step: Mutex::new(Cell::new(step)),
+            step: CellMutex::new(step),
         }
     }
 
     /// Log a failure of the commissioning at the last step.
     fn log_failure(&self, err: &Error) {
-        log_failure(self.step.lock(Cell::get), err);
+        log_failure(self.step.lock(|step| *step), err);
     }
 }
 
@@ -903,7 +902,7 @@ where
     H: CommissionHooks,
 {
     fn step(&self, step: CommissionStep) {
-        self.step.lock(|last| last.set(step));
+        self.step.lock(|last| *last = step);
         self.hooks.step(step);
     }
 

@@ -22,7 +22,6 @@ use core::net::SocketAddr;
 
 use crate::error::{Error, ErrorCode};
 use crate::network::{Address, NetworkReceive, NetworkSend};
-use crate::utils::cell::RefCell;
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 use crate::utils::timers::Duration;
@@ -341,7 +340,7 @@ pub struct TcpNetwork<
     const TX_BUF: usize = { crate::MAX_RX_BUF_SIZE + FRAME_HDR_LEN },
 > {
     sockets: L,
-    slot_sockets: [Mutex<RefCell<Option<L::Socket>>>; SLOTS],
+    slot_sockets: [Mutex<Option<L::Socket>>; SLOTS],
     buffers: &'a TcpNetworkBuffers<N, SLOTS, TX_BUF>,
     config: TcpConfig,
 }
@@ -364,7 +363,7 @@ impl<'a, L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF:
         buffers.reset_all();
         Ok(Self {
             sockets,
-            slot_sockets: [const { Mutex::new(RefCell::new(None)) }; SLOTS],
+            slot_sockets: [const { Mutex::new(None) }; SLOTS],
             buffers,
             config: *config,
         })

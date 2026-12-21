@@ -21,6 +21,7 @@
 //! They are the same types whatever the network, so a data model handler built
 //! from them (see `endpoints::any_net_handler`) is compiled once.
 
+use core::ops::ControlFlow;
 use core::ptr::addr_of_mut;
 
 use crate::dm::clusters::eth_diag::{EthDiag, PHYRateEnum};
@@ -219,18 +220,18 @@ impl<const N: usize> AnyNetworks<N> {
 }
 
 impl<const N: usize> Networks for AnyNetworks<N> {
-    fn max_networks(&self) -> Result<u8, Error> {
+    fn max_networks(&self) -> Result<u8, NetworksError> {
         dispatch!(self, networks => Networks::max_networks(networks))
     }
 
-    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> Result<(), Error>) -> Result<(), Error> {
+    fn networks(&self, f: &mut dyn FnMut(&[u8]) -> ControlFlow<()>) -> Result<(), NetworksError> {
         dispatch!(self, networks => Networks::networks(networks, f))
     }
 
     fn creds(
         &self,
         network_id: &[u8],
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
+        f: &mut dyn FnMut(&WirelessCreds),
     ) -> Result<u8, NetworksError> {
         dispatch!(self, networks => Networks::creds(networks, network_id, f))
     }
@@ -238,16 +239,16 @@ impl<const N: usize> Networks for AnyNetworks<N> {
     fn next_creds(
         &self,
         last_network_id: Option<&[u8]>,
-        f: &mut dyn FnMut(&WirelessCreds) -> Result<(), Error>,
-    ) -> Result<bool, Error> {
+        f: &mut dyn FnMut(&WirelessCreds),
+    ) -> Result<bool, NetworksError> {
         dispatch!(self, networks => Networks::next_creds(networks, last_network_id, f))
     }
 
-    fn enabled(&self) -> Result<bool, Error> {
+    fn enabled(&self) -> Result<bool, NetworksError> {
         dispatch!(self, networks => Networks::enabled(networks))
     }
 
-    fn set_enabled(&mut self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&mut self, enabled: bool) -> Result<(), NetworksError> {
         dispatch!(self, networks => Networks::set_enabled(networks, enabled))
     }
 
@@ -263,19 +264,19 @@ impl<const N: usize> Networks for AnyNetworks<N> {
         dispatch!(self, networks => Networks::remove(networks, network_id))
     }
 
-    fn managed(&self) -> Result<bool, Error> {
+    fn managed(&self) -> Result<bool, NetworksError> {
         dispatch!(self, networks => Networks::managed(networks))
     }
 
-    fn set_managed(&mut self, managed: bool) -> Result<(), Error> {
+    fn set_managed(&mut self, managed: bool) -> Result<(), NetworksError> {
         dispatch!(self, networks => Networks::set_managed(networks, managed))
     }
 
-    fn reset(&mut self) -> Result<(), Error> {
+    fn reset(&mut self) -> Result<(), NetworksError> {
         dispatch!(self, networks => Networks::reset(networks))
     }
 
-    fn load(&mut self, data: &[u8]) -> Result<(), Error> {
+    fn load(&mut self, data: &[u8]) -> Result<(), NetworksError> {
         if let Some(net_type) = WirelessNetworks::<N, Thread>::stored_net_type(data)? {
             self.set_net_type(net_type);
         }
@@ -283,7 +284,7 @@ impl<const N: usize> Networks for AnyNetworks<N> {
         dispatch!(self, networks => Networks::load(networks, data))
     }
 
-    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    fn save(&self, buf: &mut [u8]) -> Result<Option<usize>, NetworksError> {
         match self {
             Self::Eth(_) => {
                 let mut wb = WriteBuf::new(buf);
@@ -547,7 +548,7 @@ mod tests {
 
         Networks::networks(networks, &mut |_| {
             count += 1;
-            Ok(())
+            ControlFlow::Continue(())
         })
         .unwrap();
 

@@ -110,7 +110,7 @@ impl EventEmitter for RecordingEvents {
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
-        let buf = Mutex::new(crate::utils::cell::RefCell::new([0; 64]));
+        let buf = Mutex::new([0; 64]);
         let kv = SharedKvBlobStore::new(DummyKvBlobStore, &buf);
 
         self.0

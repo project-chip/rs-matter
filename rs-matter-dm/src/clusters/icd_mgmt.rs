@@ -48,7 +48,6 @@ use core::pin::pin;
 use crate::dm::HandlerContext;
 use crate::dm::ImStats;
 use crate::error::Error;
-use crate::utils::cell::RefCell;
 use crate::utils::futures::{select, select4, Either, Either4};
 use crate::utils::init::{init, Init};
 use crate::utils::sync::blocking::Mutex;
@@ -311,7 +310,7 @@ impl CheckIns for () {
 /// its own sleep logic (which consults [`power_mode`](Self::power_mode) and
 /// [`idle_until`](Self::idle_until)).
 pub struct Icd {
-    state: Mutex<RefCell<IcdState>>,
+    state: Mutex<IcdState>,
     /// The advertised mode timings; `active_mode_threshold_ms` is also the
     /// Check-In application data.
     mode: IcdModeConfig,
@@ -346,7 +345,7 @@ impl Icd {
         Self::validate(sit_slow_poll_ms);
 
         Self {
-            state: Mutex::new(RefCell::new(IcdState::new(sit_slow_poll_ms))),
+            state: Mutex::new(IcdState::new(sit_slow_poll_ms)),
             mode,
             net_changed: Notification::new(),
             power_changed: Notification::new(),
@@ -363,7 +362,7 @@ impl Icd {
         Self::validate(sit_slow_poll_ms);
 
         init!(Self {
-            state: Mutex::new(RefCell::new(IcdState::new(sit_slow_poll_ms))),
+            state: Mutex::new(IcdState::new(sit_slow_poll_ms)),
             mode: mode,
             net_changed <- Notification::init(),
             power_changed <- Notification::init(),
@@ -391,14 +390,12 @@ impl Icd {
     ///
     /// [`wait_net_changed`](Self::wait_net_changed) resolves when it changes.
     pub fn operating_mode(&self) -> OperatingModeEnum {
-        self.state.lock(|s| s.borrow().operating_mode)
+        self.state.lock(|s| s.operating_mode)
     }
 
     /// Set the operating mode. Only a [`LitIcd`] ever does.
     fn set_operating_mode(&self, mode: OperatingModeEnum) {
         let changed = self.state.lock(|s| {
-            let mut s = s.borrow_mut();
-
             let changed = s.operating_mode != mode;
             s.operating_mode = mode;
 
@@ -416,10 +413,9 @@ impl Icd {
     /// What the device advertises about itself as an ICD right now; the
     /// operating mode only if it is LIT-capable (`lit`).
     pub(crate) fn advertisement(&self, lit: bool) -> IcdAdvertisement {
-        let (operating_mode, slow_poll_ms) = self.state.lock(|s| {
-            let s = s.borrow();
-            (s.operating_mode, s.effective_slow_poll_ms())
-        });
+        let (operating_mode, slow_poll_ms) = self
+            .state
+            .lock(|s| (s.operating_mode, s.effective_slow_poll_ms()));
 
         IcdAdvertisement {
             active_threshold_ms: self.mode.active_mode_threshold_ms,
@@ -444,7 +440,7 @@ impl Icd {
     /// `StayActiveRequest`, or `None` if no such request is outstanding.
     #[cfg(test)]
     fn stay_active_until(&self) -> Option<Instant> {
-        self.state.lock(|s| s.borrow().stay_active_until)
+        self.state.lock(|s| s.stay_active_until)
     }
 
     /// Extend the stay-active deadline by `duration_ms` from now, returning the
@@ -459,8 +455,6 @@ impl Icd {
         let requested = now.saturating_add(Duration::from_millis(duration_ms as u64));
 
         let (deadline, mode_changed) = self.state.lock(|s| {
-            let mut s = s.borrow_mut();
-
             let deadline = s
                 .stay_active_until
                 .map_or(requested, |current| current.max(requested));
@@ -493,13 +487,13 @@ impl Icd {
 
     /// The current power mode.
     pub fn power_mode(&self) -> IcdPowerMode {
-        self.state.lock(|s| s.borrow().power_mode)
+        self.state.lock(|s| s.power_mode)
     }
 
     /// The current network-facing parameters (power mode, operating mode and
     /// polling interval).
     pub fn net_params(&self) -> IcdNetParams {
-        self.state.lock(|s| s.borrow().net_params())
+        self.state.lock(|s| s.net_params())
     }
 
     /// While idle: the instant idle mode ends by itself (`IdleModeDuration`
@@ -512,11 +506,8 @@ impl Icd {
     /// only while awake - so such an application should not sleep longer than
     /// [`net_params`](Self::net_params)`.poll_interval_ms` either.
     pub fn idle_until(&self) -> Option<Instant> {
-        self.state.lock(|s| {
-            let s = s.borrow();
-
-            matches!(s.power_mode, IcdPowerMode::Idle).then_some(s.idle_until)
-        })
+        self.state
+            .lock(|s| matches!(s.power_mode, IcdPowerMode::Idle).then_some(s.idle_until))
     }
 
     /// Wait until the net params changed - the power mode, the operating mode
@@ -594,7 +585,7 @@ impl Icd {
     }
 
     fn extend_active_for(&self, duration: Duration) {
-        let extension = self.state.lock(|s| s.borrow_mut().extend_active(duration));
+        let extension = self.state.lock(|s| s.extend_active(duration));
 
         // Every message received moves the deadline out, and neither the
         // network driver nor the application has anything to do about that;
@@ -613,8 +604,6 @@ impl Icd {
     /// there until the window closes.
     fn set_comm_window_open(&self, open: bool) {
         let changed = self.state.lock(|s| {
-            let mut s = s.borrow_mut();
-
             if s.comm_window_open == open {
                 return None;
             }
@@ -639,8 +628,6 @@ impl Icd {
     /// Set the fast (active) and slow (idle) polling intervals.
     fn set_poll_intervals(&self, fast_poll_ms: u32, slow_poll_ms: u32) {
         let changed = self.state.lock(|s| {
-            let mut s = s.borrow_mut();
-
             let changed = s.fast_poll_ms != fast_poll_ms || s.slow_poll_ms != slow_poll_ms;
 
             s.fast_poll_ms = fast_poll_ms;
@@ -798,11 +785,9 @@ impl Icd {
         next_keep_alive_at: impl Fn() -> Option<Instant>,
     ) {
         loop {
-            let (deadline, comm_window_open) = self.state.lock(|s| {
-                let s = s.borrow();
-
-                (s.active_deadline(), s.comm_window_open)
-            });
+            let (deadline, comm_window_open) = self
+                .state
+                .lock(|s| (s.active_deadline(), s.comm_window_open));
 
             if comm_window_open {
                 // Commissionable: stay active until the window closes, whatever
@@ -826,8 +811,6 @@ impl Icd {
             // The deadline might have moved meanwhile, so re-check under the
             // lock before switching.
             let switched = self.state.lock(|s| {
-                let mut s = s.borrow_mut();
-
                 if s.comm_window_open || s.active_deadline() > Instant::now() {
                     return false;
                 }
@@ -864,11 +847,7 @@ impl Icd {
     /// device to active mode already (returning `false`).
     async fn run_idle(&self) -> bool {
         loop {
-            let (idle_until, power_mode) = self.state.lock(|s| {
-                let s = s.borrow();
-
-                (s.idle_until, s.power_mode)
-            });
+            let (idle_until, power_mode) = self.state.lock(|s| (s.idle_until, s.power_mode));
 
             if power_mode != IcdPowerMode::Idle {
                 return false;
@@ -882,8 +861,6 @@ impl Icd {
             }
 
             let woke = self.state.lock(|s| {
-                let mut s = s.borrow_mut();
-
                 if s.power_mode != IcdPowerMode::Idle {
                     return false;
                 }
@@ -942,15 +919,13 @@ mod tests {
     /// the active deadline passes.
     pub(super) fn force_idle(icd: &Icd) {
         icd.state.lock(|s| {
-            let mut s = s.borrow_mut();
-
             s.power_mode = IcdPowerMode::Idle;
             s.idle_until = Instant::now() + Duration::from_secs(60);
         });
     }
 
     fn active_until(icd: &Icd) -> Instant {
-        icd.state.lock(|s| s.borrow().active_until)
+        icd.state.lock(|s| s.active_until)
     }
 
     #[test]

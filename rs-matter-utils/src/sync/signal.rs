@@ -22,10 +22,10 @@ use core::pin::Pin;
 use core::ptr::NonNull;
 use core::task::{Context, Poll, Waker};
 
-use embassy_sync::blocking_mutex::raw::RawMutex;
 use embassy_sync::waitqueue::WakerRegistration;
 
-use crate::cell::RefCell;
+use mutex_traits::{ConstInit, ScopedRawMutex};
+
 use crate::init::{init, Init};
 
 use super::blocking::raw::MatterRawMutex;
@@ -70,27 +70,32 @@ impl<S> State<S> {
 /// condition holds. Several waiters inside one future share one waker and are fine.
 /// Where waiters with different wakers are possible, use [`MultiSignal`] instead.
 pub struct Signal<S, M = MatterRawMutex> {
-    inner: Mutex<RefCell<State<S>>, M>,
+    inner: Mutex<State<S>, M>,
 }
 
 impl<S, M> Signal<S, M>
 where
-    M: RawMutex,
+    M: ConstInit,
 {
     /// Create a `Signal` with the given initial state `S`.
     pub const fn new(state: S) -> Self {
         Self {
-            inner: Mutex::new(RefCell::new(State::new(state))),
+            inner: Mutex::new(State::new(state)),
         }
     }
 
     /// Create a `Signal` in-place initializer with the given initial state initializer `I`.
     pub fn init<I: Init<S>>(state: I) -> impl Init<Self> {
         init!(Self {
-            inner <- Mutex::init(RefCell::init(State::init(state))),
+            inner <- Mutex::init(State::init(state)),
         })
     }
+}
 
+impl<S, M> Signal<S, M>
+where
+    M: ScopedRawMutex,
+{
     /// Access the state `S` immutably without waking up the waiters.
     pub fn access<F, R>(&self, f: F) -> R
     where
@@ -105,8 +110,6 @@ where
         F: FnOnce(&mut S) -> (bool, R),
     {
         self.inner.lock(|s| {
-            let mut s = s.borrow_mut();
-
             let (wake, result) = f(&mut s.state);
 
             if wake {
@@ -131,8 +134,6 @@ where
         F: FnOnce(&mut S) -> Option<R>,
     {
         self.inner.lock(|s| {
-            let mut s = s.borrow_mut();
-
             if let Some(result) = f(&mut s.state) {
                 Poll::Ready(result)
             } else {
@@ -145,7 +146,7 @@ where
 
 impl<T, M> Signal<Option<T>, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     /// Notify the waiter.
     pub fn signal(&self, value: T) {
@@ -313,33 +314,38 @@ impl<S> MultiState<S> {
 /// Each waiter keeps its own waker in an intrusive list, so the waiters do not wake each other.
 /// A change of the state which wakes the waiters wakes all of them.
 pub struct MultiSignal<S, M = MatterRawMutex> {
-    inner: Mutex<RefCell<MultiState<S>>, M>,
+    inner: Mutex<MultiState<S>, M>,
 }
 
 impl<S, M> MultiSignal<S, M>
 where
-    M: RawMutex,
+    M: ConstInit,
 {
     /// Create a `MultiSignal` with the given initial state `S`.
     pub const fn new(state: S) -> Self {
         Self {
-            inner: Mutex::new(RefCell::new(MultiState::new(state))),
+            inner: Mutex::new(MultiState::new(state)),
         }
     }
 
     /// Create a `MultiSignal` in-place initializer with the given initial state initializer `I`.
     pub fn init<I: Init<S>>(state: I) -> impl Init<Self> {
         init!(Self {
-            inner <- Mutex::init(RefCell::init(MultiState::init(state))),
+            inner <- Mutex::init(MultiState::init(state)),
         })
     }
+}
 
+impl<S, M> MultiSignal<S, M>
+where
+    M: ScopedRawMutex,
+{
     /// Access the state `S` immutably without waking up the waiters.
     pub fn access<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&S) -> R,
     {
-        self.inner.lock(|s| f(&s.borrow().state))
+        self.inner.lock(|s| f(&s.state))
     }
 
     /// Modify the state `S` and wake up all waiters if necessary.
@@ -348,8 +354,6 @@ where
         F: FnOnce(&mut S) -> (bool, R),
     {
         self.inner.lock(|s| {
-            let mut s = s.borrow_mut();
-
             let (wake, result) = f(&mut s.state);
 
             if wake {
@@ -376,13 +380,13 @@ where
     #[inline(never)]
     fn unregister(&self, node: NonNull<Node>, linked: &mut bool) {
         self.inner
-            .lock(|s| unsafe { s.borrow_mut().waiters.unregister(node, linked) });
+            .lock(|s| unsafe { s.waiters.unregister(node, linked) });
     }
 }
 
 impl<T, M> MultiSignal<Option<T>, M>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     /// Notify the waiters.
     pub fn signal(&self, value: T) {
@@ -401,7 +405,7 @@ where
 /// The future returned by [`MultiSignal::wait`].
 pub struct MultiSignalWait<'a, S, M, F>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     signal: &'a MultiSignal<S, M>,
     f: F,
@@ -412,7 +416,7 @@ where
 
 impl<S, M, F, R> Future for MultiSignalWait<'_, S, M, F>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
     F: FnMut(&mut S) -> Option<R>,
 {
     type Output = R;
@@ -424,8 +428,6 @@ where
         let node = NonNull::from(&this.node);
 
         signal.inner.lock(|s| {
-            let s = &mut *s.borrow_mut();
-
             if let Some(result) = (this.f)(&mut s.state) {
                 unsafe { s.waiters.unregister(node, &mut this.linked) };
 
@@ -442,7 +444,7 @@ where
 
 impl<S, M, F> Drop for MultiSignalWait<'_, S, M, F>
 where
-    M: RawMutex,
+    M: ScopedRawMutex,
 {
     fn drop(&mut self) {
         if self.linked {
@@ -482,7 +484,7 @@ mod tests {
     use std::task::Wake;
     use std::vec::Vec;
 
-    use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+    use crate::sync::blocking::raw::NoopRawMutex;
 
     use crate::sync::blocking::raw::StdRawMutex;
 
@@ -615,10 +617,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "already mutably borrowed")]
+    #[should_panic(expected = "locked reentrantly")]
     fn reentrant_lock_panics() {
-        // A waker that locks the signal again from inside `modify`, which the reentrant
-        // `NoopRawMutex` allows; the `RefCell` turns it into a panic
+        // A waker that locks the signal again from inside `modify`, which `NoopRawMutex`
+        // turns into a panic
         fn raw_waker(signal: *const ()) -> RawWaker {
             fn clone(signal: *const ()) -> RawWaker {
                 raw_waker(signal)

@@ -17,7 +17,6 @@
 
 //! Implementation of the Matter Color Control cluster.
 
-use core::cell::Cell;
 use core::future::{pending, Future};
 use core::pin::pin;
 
@@ -37,9 +36,8 @@ use crate::dm::{
 use crate::error::{Error, ErrorCode};
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{FromTLV, Nullable, TLVArray, TLVBuilderParent, ToTLV};
-use crate::utils::cell::RefCell;
 use crate::utils::futures::{select3, select4, Either3, Either4};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Signal};
 use crate::utils::timers::{Duration, Instant, Timer};
 
@@ -743,9 +741,9 @@ pub struct ColorControlHandler<'a, H: ColorControlHooks, OH: OnOffHooks, LH: Lev
     endpoint_id: EndptId,
     kv_key: u16,
     hooks: H,
-    on_off_handler: Mutex<Cell<Option<&'a OnOffHandler<'a, OH, LH>>>>,
-    scene_invalidator: Mutex<Cell<Option<&'a dyn SceneInvalidator>>>,
-    state: Mutex<RefCell<ColorControlState>>,
+    on_off_handler: CellMutex<Option<&'a OnOffHandler<'a, OH, LH>>>,
+    scene_invalidator: CellMutex<Option<&'a dyn SceneInvalidator>>,
+    state: Mutex<ColorControlState>,
     #[allow(dead_code)]
     task_signal: Signal<Option<Task>>,
     persist: DeferredPersist,
@@ -770,9 +768,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
             endpoint_id,
             kv_key,
             hooks,
-            on_off_handler: Mutex::new(Cell::new(None)),
-            scene_invalidator: Mutex::new(Cell::new(None)),
-            state: Mutex::new(RefCell::new(Self::initial_state())),
+            on_off_handler: CellMutex::new(None),
+            scene_invalidator: CellMutex::new(None),
+            state: Mutex::new(Self::initial_state()),
             task_signal: Signal::new(None),
             persist: DeferredPersist::new(),
         }
@@ -872,7 +870,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     /// The persisted colour and `StartUpColorTemperatureMireds` are applied
     /// later, on [`LifecycleOp::Startup`].
     pub fn init(&self, on_off_handler: Option<&'a OnOffHandler<'a, OH, LH>>) {
-        self.on_off_handler.lock(|h| h.set(on_off_handler));
+        self.on_off_handler.lock(|h| *h = on_off_handler);
         self.validate();
     }
 
@@ -1222,13 +1220,12 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     /// [`crate::dm::clusters::scenes::ScenesState`] backing Scenes
     /// Management on the same endpoint. No-op when unset.
     pub fn with_scene_invalidator(self, invalidator: &'a dyn SceneInvalidator) -> Self {
-        self.scene_invalidator
-            .lock(|cell| cell.set(Some(invalidator)));
+        self.scene_invalidator.lock(|s| *s = Some(invalidator));
         self
     }
 
     fn notify_scenable_changed(&self) {
-        if let Some(inv) = self.scene_invalidator.lock(|cell| cell.get()) {
+        if let Some(inv) = self.scene_invalidator.lock(|invalidator| *invalidator) {
             inv.scenable_attribute_changed(self.endpoint_id);
         }
     }
@@ -1237,10 +1234,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     where
         F: FnOnce(&mut ColorControlState) -> R,
     {
-        self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-            f(&mut state)
-        })
+        self.state.lock(f)
     }
 
     fn with_state_notify<F, R>(&self, ctx: impl WriteContext, f: F) -> R
@@ -1450,7 +1444,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
     ) -> bool {
-        let Some(on_off_handler) = self.on_off_handler.lock(|h| h.get()) else {
+        let Some(on_off_handler) = self.on_off_handler.lock(|h| *h) else {
             return true;
         };
 
@@ -3780,33 +3774,32 @@ fn color_loop_direction_from_u8(v: u8) -> Option<ColorLoopDirectionEnum> {
 /// integration tests and examples can use this without writing their
 /// own hooks scaffolding.
 pub mod test {
-    use core::cell::Cell;
 
     use crate::dm::clusters::app::color_control::{
         ColorCapabilitiesBitmap, ColorControlHooks, SetDeviceColor,
     };
     use crate::dm::clusters::decl::color_control::{AttributeId, CommandId, Feature, FULL_CLUSTER};
     use crate::dm::Cluster;
-    use crate::utils::sync::blocking::Mutex;
+    use crate::utils::sync::blocking::CellMutex;
     use crate::with;
 
     /// All-features-enabled [`ColorControlHooks`] for tests, demos
     /// and the bundled `light_tests` example. This stub drives no
     /// hardware; it only records the colour it was last set to.
     pub struct TestColorControlDeviceLogic {
-        color: Mutex<Cell<Option<SetDeviceColor>>>,
+        color: CellMutex<Option<SetDeviceColor>>,
     }
 
     impl TestColorControlDeviceLogic {
         pub const fn new() -> Self {
             Self {
-                color: Mutex::new(Cell::new(None)),
+                color: CellMutex::new(None),
             }
         }
 
         /// The colour the (simulated) device was last set to.
         pub fn color(&self) -> Option<SetDeviceColor> {
-            self.color.lock(Cell::get)
+            self.color.lock(|v| *v)
         }
     }
 
@@ -3889,7 +3882,7 @@ pub mod test {
 
         fn set_device_color(&self, target: SetDeviceColor) -> Result<(), ()> {
             // Real devices would drive their LED here.
-            self.color.lock(|color| color.set(Some(target)));
+            self.color.lock(|color| *color = Some(target));
             Ok(())
         }
     }
@@ -3917,13 +3910,13 @@ mod tests {
     /// instantiation. Use `MockHooks::<{Feature::XY.bits()}>::new()`.
     /// It also records the last colour sent to the device.
     struct MockHooks<const F: u32> {
-        color: Mutex<Cell<Option<SetDeviceColor>>>,
+        color: CellMutex<Option<SetDeviceColor>>,
     }
 
     impl<const F: u32> MockHooks<F> {
         fn new() -> Self {
             Self {
-                color: Mutex::new(Cell::new(None)),
+                color: CellMutex::new(None),
             }
         }
     }
@@ -3968,31 +3961,31 @@ mod tests {
         const COLOR_TEMP_PHYSICAL_MAX_MIREDS: u16 = 500;
 
         fn set_device_color(&self, target: SetDeviceColor) -> Result<(), ()> {
-            self.color.lock(|color| color.set(Some(target)));
+            self.color.lock(|color| *color = Some(target));
             Ok(())
         }
     }
 
     /// [`SceneInvalidator`] mock that counts calls.
     struct CountingInvalidator {
-        count: Mutex<Cell<u32>>,
+        count: CellMutex<u32>,
     }
 
     impl CountingInvalidator {
         const fn new() -> Self {
             Self {
-                count: Mutex::new(Cell::new(0)),
+                count: CellMutex::new(0),
             }
         }
 
         fn count(&self) -> u32 {
-            self.count.lock(Cell::get)
+            self.count.lock(|v| *v)
         }
     }
 
     impl SceneInvalidator for CountingInvalidator {
         fn scenable_attribute_changed(&self, _endpoint_id: EndptId) {
-            self.count.lock(|count| count.set(count.get() + 1));
+            self.count.lock(|count| *count += 1);
         }
     }
 
@@ -4602,7 +4595,7 @@ mod tests {
         // Clamped to the physical maximum.
         assert_eq!(h.with_state(|s| s.color_temperature_mireds), 500);
         // The device already shows the colour, so it is not driven.
-        assert_eq!(h.hooks.color.lock(Cell::get), None);
+        assert_eq!(h.hooks.color.lock(|v| *v), None);
     }
 
     #[test]
@@ -4697,7 +4690,7 @@ mod tests {
         h.apply_inner(NULL_CTX, &arr, 0).unwrap();
 
         assert_eq!(
-            h.hooks.color.lock(Cell::get),
+            h.hooks.color.lock(|v| *v),
             Some(SetDeviceColor::Xy {
                 x: 0x1000,
                 y: 0x2000
@@ -4738,7 +4731,7 @@ mod tests {
         h.startup(NULL_CTX, true);
 
         assert_eq!(
-            h.hooks.color.lock(Cell::get),
+            h.hooks.color.lock(|v| *v),
             Some(SetDeviceColor::Xy {
                 x: 0x1234,
                 y: 0x2345
@@ -4818,13 +4811,12 @@ mod tests {
     fn persisted_attributes_round_trip() {
         use crate::persist::MemKvBlobStore;
         use crate::persist::SharedKvBlobStore;
-        use crate::utils::cell::RefCell;
 
         const F: u32 = Feature::HUE_AND_SATURATION.bits()
             | Feature::ENHANCED_HUE.bits()
             | Feature::COLOR_LOOP.bits();
 
-        let buf = Mutex::new(RefCell::new([0u8; 256]));
+        let buf = Mutex::new([0u8; 256]);
         let kv = SharedKvBlobStore::new(MemKvBlobStore::default(), &buf);
 
         let h = handler::<F>();

@@ -21,7 +21,6 @@ use core::convert::Infallible;
 
 use rand_core::{CryptoRng, Rng, TryCryptoRng, TryRng};
 
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init};
 use crate::utils::sync::blocking::Mutex;
 
@@ -30,21 +29,21 @@ use crate::utils::sync::blocking::Mutex;
 /// Implements the `Rng` and `CryptoRng` traits for `&SharedRand<T>`, where `T` is the
 /// underlying RNG type (the `CryptoRng` one only if `T` is itself a `CryptoRng`).
 pub struct SharedRand<T> {
-    shared: Mutex<RefCell<T>>,
+    shared: Mutex<T>,
 }
 
 impl<T> SharedRand<T> {
     /// Creates a new `SharedRand` instance wrapping the provided RNG.
     pub const fn new(rand: T) -> Self {
         Self {
-            shared: Mutex::new(RefCell::new(rand)),
+            shared: Mutex::new(rand),
         }
     }
 
     /// Initializes a new `SharedRand` instance using the provided RNG initializer.
     pub fn init(rand: impl Init<T>) -> impl Init<Self> {
         init!(Self {
-            shared <- Mutex::init(RefCell::init(rand)),
+            shared <- Mutex::init(rand),
         })
     }
 }
@@ -56,15 +55,15 @@ where
     type Error = Infallible;
 
     fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
-        Ok(self.shared.lock(|rand| rand.borrow_mut().next_u32()))
+        Ok(self.shared.lock(|rand| rand.next_u32()))
     }
 
     fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
-        Ok(self.shared.lock(|rand| rand.borrow_mut().next_u64()))
+        Ok(self.shared.lock(|rand| rand.next_u64()))
     }
 
     fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Self::Error> {
-        self.shared.lock(|rand| rand.borrow_mut().fill_bytes(dest));
+        self.shared.lock(|rand| rand.fill_bytes(dest));
 
         Ok(())
     }

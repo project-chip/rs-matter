@@ -35,7 +35,7 @@
 
 #![cfg(all(feature = "std", feature = "async-io", target_os = "linux"))]
 
-use core::cell::{Cell, RefCell};
+use core::cell::Cell;
 use core::future::Future;
 use core::pin::pin;
 use std::net::UdpSocket;
@@ -182,7 +182,7 @@ struct Device<'a> {
 /// `cancel_at`.
 struct Hooks {
     cancel_at: Option<CommissionStep>,
-    steps: Mutex<RefCell<Vec<CommissionStep>>>,
+    steps: Mutex<Vec<CommissionStep>>,
     cancel: Signal<bool>,
 }
 
@@ -190,19 +190,19 @@ impl Hooks {
     fn new(cancel_at: Option<CommissionStep>) -> Self {
         Self {
             cancel_at,
-            steps: Mutex::new(RefCell::new(Vec::new())),
+            steps: Mutex::new(Vec::new()),
             cancel: Signal::new(false),
         }
     }
 
     fn steps(&self) -> Vec<CommissionStep> {
-        self.steps.lock(|steps| steps.borrow().clone())
+        self.steps.lock(|steps| steps.clone())
     }
 }
 
 impl CommissionHooks for Hooks {
     fn step(&self, step: CommissionStep) {
-        self.steps.lock(|steps| steps.borrow_mut().push(step));
+        self.steps.lock(|steps| steps.push(step));
 
         if self.cancel_at == Some(step) {
             self.cancel.modify(|cancel| {

@@ -17,7 +17,6 @@
 
 //! Wifi network controller implementation based on the wpa-supplicant D-Bus service.
 
-use core::cell::RefCell;
 use core::future::Future;
 
 use std::collections::HashMap;
@@ -59,7 +58,7 @@ where
     ifname: &'a str,
     ip_stack_ctl: T,
     network: IfMultiMutex<Option<OwnedObjectPath>>,
-    wifi_conn_info: blocking::Mutex<RefCell<Option<WifiConnInfo>>>,
+    wifi_conn_info: blocking::Mutex<Option<WifiConnInfo>>,
 }
 
 impl<'a, T> WpaSuppCtl<'a, T>
@@ -81,7 +80,7 @@ where
             ifname,
             ip_stack_ctl,
             network: IfMultiMutex::new(None),
-            wifi_conn_info: blocking::Mutex::new(RefCell::new(None)),
+            wifi_conn_info: blocking::Mutex::new(None),
         }
     }
 
@@ -136,8 +135,6 @@ where
     /// Update the cached WiFi connection information and return whether it has changed and whether it has connected.
     fn update_wifi_conn_info(&self, new_wifi_conn_info: Option<WifiConnInfo>) -> (bool, bool) {
         self.wifi_conn_info.lock(|wifi_conn_info| {
-            let mut wifi_conn_info = wifi_conn_info.borrow_mut();
-
             let changed = if *wifi_conn_info != new_wifi_conn_info {
                 *wifi_conn_info = new_wifi_conn_info;
                 true
@@ -429,8 +426,7 @@ where
 {
     fn connected(&self) -> Result<bool, Error> {
         Ok(self.wifi_conn_info.lock(|ssid_info| {
-            Self::connected(ssid_info.borrow().as_ref())
-                && self.ip_stack_ctl.is_connected().unwrap_or(false)
+            Self::connected(ssid_info.as_ref()) && self.ip_stack_ctl.is_connected().unwrap_or(false)
         }))
     }
 }
@@ -441,7 +437,6 @@ where
 {
     fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
         self.wifi_conn_info.lock(|wifi_conn_info| {
-            let wifi_conn_info = wifi_conn_info.borrow();
             if let Some(wifi_conn_info) = wifi_conn_info.as_ref() {
                 f(Some(&wifi_conn_info.bssid))
             } else {
@@ -462,7 +457,6 @@ where
 
     fn channel_number(&self) -> Result<Nullable<u16>, Error> {
         Ok(self.wifi_conn_info.lock(|wifi_conn_info| {
-            let wifi_conn_info = wifi_conn_info.borrow();
             if let Some(wifi_conn_info) = wifi_conn_info.as_ref() {
                 Nullable::some(wifi_conn_info.channel)
             } else {
@@ -473,7 +467,6 @@ where
 
     fn rssi(&self) -> Result<Nullable<i8>, Error> {
         Ok(self.wifi_conn_info.lock(|wifi_conn_info| {
-            let wifi_conn_info = wifi_conn_info.borrow();
             if let Some(wifi_conn_info) = wifi_conn_info.as_ref() {
                 Nullable::some(wifi_conn_info.rssi)
             } else {

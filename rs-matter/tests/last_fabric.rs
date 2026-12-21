@@ -20,6 +20,7 @@
 //! a basic commissioning window is opened again.
 
 use core::num::NonZeroU8;
+use core::ops::ControlFlow;
 
 use rand_core::Rng;
 
@@ -354,7 +355,7 @@ fn network_ids(networks: &impl Networks) -> Result<Vec<Vec<u8>>, Error> {
     networks.networks(&mut |id| {
         ids.push(id.to_vec());
 
-        Ok(())
+        ControlFlow::Continue(())
     })?;
 
     Ok(ids)

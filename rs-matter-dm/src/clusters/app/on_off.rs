@@ -28,7 +28,6 @@
 //! Unsupported features:
 //! - The attribute and logic related to the Scenes cluster are not fully implemented since the Scenes cluster is not yet implemented.
 
-use core::cell::Cell;
 use core::future::Future;
 use core::pin::pin;
 
@@ -55,8 +54,7 @@ use crate::utils::futures::{select3, select4, Either3, Either4};
 pub use crate::dm::clusters::decl::on_off::*;
 
 use crate::tlv::Nullable;
-use crate::utils::cell::RefCell;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Signal};
 use crate::utils::timers::Timer;
 
@@ -163,17 +161,17 @@ pub struct OnOffHandler<'a, H: OnOffHooks, LH: LevelControlHooks> {
     endpoint_id: EndptId,
     kv_key: u16,
     hooks: H,
-    level_control_handler: Mutex<Cell<Option<&'a LevelControlHandler<'a, LH, H>>>>,
+    level_control_handler: CellMutex<Option<&'a LevelControlHandler<'a, LH, H>>>,
     /// Set via [`OnOffHandler::with_scene_invalidator`] when this
     /// device hosts Scenes Management on the same endpoint.
-    scene_invalidator: Mutex<Cell<Option<&'a dyn SceneInvalidator>>>,
+    scene_invalidator: CellMutex<Option<&'a dyn SceneInvalidator>>,
     /// Set via [`OnOffHandler::with_on_mode_applier`] when this endpoint also
     /// hosts a ModeSelect cluster with the `ON_OFF` feature.
-    on_mode_applier: Mutex<Cell<Option<&'a dyn OnModeApplier>>>,
+    on_mode_applier: CellMutex<Option<&'a dyn OnModeApplier>>,
     /// The `OnOff` attribute. Kept apart from `state`, as the coupled clusters
-    /// read it while `state` might be borrowed.
-    on_off: Mutex<Cell<bool>>,
-    state: Mutex<RefCell<OnOffState>>,
+    /// read it while `state` might be locked.
+    on_off: CellMutex<bool>,
+    state: Mutex<OnOffState>,
     state_change_signal: Signal<Option<OnOffCommand>>,
     persist: DeferredPersist,
 }
@@ -212,11 +210,11 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
             endpoint_id,
             kv_key,
             hooks,
-            level_control_handler: Mutex::new(Cell::new(None)),
-            scene_invalidator: Mutex::new(Cell::new(None)),
-            on_mode_applier: Mutex::new(Cell::new(None)),
-            on_off: Mutex::new(Cell::new(H::ON_OFF)),
-            state: Mutex::new(RefCell::new(OnOffState::new(H::ON_OFF, H::START_UP_ON_OFF))),
+            level_control_handler: CellMutex::new(None),
+            scene_invalidator: CellMutex::new(None),
+            on_mode_applier: CellMutex::new(None),
+            on_off: CellMutex::new(H::ON_OFF),
+            state: Mutex::new(OnOffState::new(H::ON_OFF, H::START_UP_ON_OFF)),
             state_change_signal: Signal::new(None),
             persist: DeferredPersist::new(),
         }
@@ -298,7 +296,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
     pub fn init(&self, level_control_handler: Option<&'a LevelControlHandler<'a, LH, H>>) {
         // Wire any coupled clusters
         self.level_control_handler
-            .lock(|h| h.set(level_control_handler));
+            .lock(|h| *h = level_control_handler);
 
         self.validate();
     }
@@ -307,7 +305,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
     /// switch the device to the resulting state.
     fn startup(&self, ctx: impl HandlerContext) -> Result<(), Error> {
         if let Some(persisted) = Persist::new(ctx.kv()).load_tlv::<PersistedAttrs>(self.kv_key)? {
-            self.on_off.lock(|on_off| on_off.set(persisted.on_off));
+            self.on_off.lock(|on_off| *on_off = persisted.on_off);
             self.with_state(|state| state.start_up_on_off = persisted.start_up_on_off);
         }
 
@@ -328,7 +326,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
 
         // Put the device in the (restored) state the `OnOff` attribute represents.
         self.hooks.set_on_off(on);
-        self.on_off.lock(|on_off| on_off.set(on));
+        self.on_off.lock(|on_off| *on_off = on);
 
         if on != previous {
             self.persist.mark_dirty();
@@ -377,7 +375,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
     /// Switch the device on or off and record the new `OnOff` value.
     fn drive_on_off(&self, on: bool) {
         self.hooks.set_on_off(on);
-        self.on_off.lock(|on_off| on_off.set(on));
+        self.on_off.lock(|on_off| *on_off = on);
         self.persist.mark_dirty();
     }
 
@@ -392,8 +390,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
     /// mutations flip `SceneValid → false` for any recalled scene.
     /// No-op when unset.
     pub fn with_scene_invalidator(self, invalidator: &'a dyn SceneInvalidator) -> Self {
-        self.scene_invalidator
-            .lock(|cell| cell.set(Some(invalidator)));
+        self.scene_invalidator.lock(|s| *s = Some(invalidator));
         self
     }
 
@@ -408,14 +405,14 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
     /// path sets the OnOff state directly rather than going through the
     /// OFF -> ON transition.
     pub fn with_on_mode_applier(self, applier: &'a dyn OnModeApplier) -> Self {
-        self.on_mode_applier.lock(|cell| cell.set(Some(applier)));
+        self.on_mode_applier.lock(|s| *s = Some(applier));
         self
     }
 
     /// Apply the coupled ModeSelect's `OnMode`, reporting `CurrentMode` if it
     /// moved. No-op unless [`OnOffHandler::with_on_mode_applier`] was called.
     fn apply_on_mode(&self, ctx: impl HandlerContext) {
-        let Some(applier) = self.on_mode_applier.lock(|cell| cell.get()) else {
+        let Some(applier) = self.on_mode_applier.lock(|applier| *applier) else {
             return;
         };
 
@@ -425,7 +422,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
     }
 
     fn notify_scenable_changed(&self) {
-        if let Some(inv) = self.scene_invalidator.lock(|cell| cell.get()) {
+        if let Some(inv) = self.scene_invalidator.lock(|invalidator| *invalidator) {
             inv.scenable_attribute_changed(self.endpoint_id);
         }
     }
@@ -446,7 +443,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
 
     // Allows coupled clusters or user code to get the on_off state.
     pub fn on_off(&self) -> bool {
-        self.on_off.lock(|on_off| on_off.get())
+        self.on_off.lock(|on_off| *on_off)
     }
 
     /// Sets the on_off state to true and updates the off_wait_time and global_scene_control accordingly.
@@ -494,7 +491,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
 
         // LevelControl coupling logic defined in the spec
         if !level_control_initiated {
-            if let Some(level_control_handler) = self.level_control_handler.lock(|h| h.get()) {
+            if let Some(level_control_handler) = self.level_control_handler.lock(|h| *h) {
                 level_control_handler.coupled_on_off_cluster_on_off_state_change(true);
             }
         }
@@ -545,7 +542,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
         let on_time_updated = Self::update_attr_off(state);
 
         // LevelControl coupling logic defined in the spec
-        let level_control_handler = self.level_control_handler.lock(|h| h.get());
+        let level_control_handler = self.level_control_handler.lock(|h| *h);
         if let Some(level_control_handler) = level_control_handler {
             if !level_control_initiated {
                 level_control_handler.coupled_on_off_cluster_on_off_state_change(false);
@@ -607,7 +604,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
     // The state of the physical device is not modified.
     fn update(&self, state: &mut OnOffState, on: bool, ctx: impl HandlerContext) {
         if on != self.on_off() {
-            self.on_off.lock(|on_off| on_off.set(on));
+            self.on_off.lock(|on_off| *on_off = on);
             self.persist.mark_dirty();
             self.notify_scenable_changed();
         }
@@ -931,11 +928,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
     where
         F: FnOnce(&mut OnOffState) -> R,
     {
-        self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
-            f(&mut state)
-        })
+        self.state.lock(f)
     }
 }
 
@@ -1346,7 +1339,6 @@ pub mod test {
     use crate::dm::clusters::decl::on_off as on_off_cluster;
     use crate::dm::clusters::decl::on_off::Feature;
     use crate::dm::Cluster;
-    use crate::utils::cell::RefCell;
     use crate::utils::sync::blocking::Mutex;
     use crate::utils::sync::MaybeSend;
     use crate::utils::timers::{Duration, Timer};
@@ -1367,21 +1359,21 @@ pub mod test {
     // #[derive(Clone, Debug)]
     // #[cfg_attr(feature = "defmt", derive(defmt::Format))]
     pub struct TestOnOffDeviceLogic {
-        state: Mutex<RefCell<TestOnOffState>>,
+        state: Mutex<TestOnOffState>,
         toggle_periodically: bool,
     }
 
     impl TestOnOffDeviceLogic {
         pub const fn new(toggle_periodically: bool) -> Self {
             Self {
-                state: Mutex::new(RefCell::new(TestOnOffState::new())),
+                state: Mutex::new(TestOnOffState::new()),
                 toggle_periodically,
             }
         }
 
         /// Whether the (simulated) device is on.
         pub fn is_on(&self) -> bool {
-            self.state.lock(|state| state.borrow().on_off)
+            self.state.lock(|state| state.on_off)
         }
     }
 
@@ -1417,7 +1409,7 @@ pub mod test {
         const PERSIST_DELAY_MS: u32 = 0;
 
         fn set_on_off(&self, on: bool) {
-            self.state.lock(|state| state.borrow_mut().on_off = on);
+            self.state.lock(|state| state.on_off = on);
         }
 
         async fn handle_off_with_effect(&self, _effect: EffectVariantEnum) {

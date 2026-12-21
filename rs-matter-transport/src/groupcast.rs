@@ -23,7 +23,6 @@ use core::num::NonZeroU8;
 
 use crate::dm::EndptId;
 use crate::fabric::{Fabrics, MulticastAddrPolicy};
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
 use crate::utils::sync::blocking::Mutex;
@@ -162,7 +161,7 @@ impl TestingBridgeState {
 ///
 /// Lives on `Matter` so that all three parties can reach it.
 pub struct TestingBridge {
-    state: Mutex<RefCell<TestingBridgeState>>,
+    state: Mutex<TestingBridgeState>,
     changed: Notification,
 }
 
@@ -170,7 +169,7 @@ impl TestingBridge {
     /// Create a new bridge, with testing disabled.
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(RefCell::new(TestingBridgeState::new())),
+            state: Mutex::new(TestingBridgeState::new()),
             changed: Notification::new(),
         }
     }
@@ -178,14 +177,14 @@ impl TestingBridge {
     /// Return an in-place initializer for `TestingBridge`
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            state <- Mutex::init(RefCell::init(TestingBridgeState::init())),
+            state <- Mutex::init(TestingBridgeState::init()),
             changed <- Notification::init(),
         })
     }
 
     /// Set (or clear) the testing mode; wakes the `run` of the Groupcast cluster handler.
     pub fn set_mode(&self, mode: Option<TestingMode>) {
-        self.state.lock(|state| state.borrow_mut().mode = mode);
+        self.state.lock(|state| state.mode = mode);
         self.changed.notify();
     }
 
@@ -193,7 +192,7 @@ impl TestingBridge {
     /// has not been swept by the `run` of the Groupcast cluster handler yet - callers that
     /// care use [`Self::armed`]).
     pub fn mode(&self) -> Option<TestingMode> {
-        self.state.lock(|state| state.borrow().mode)
+        self.state.lock(|state| state.mode)
     }
 
     /// The current *unexpired* testing mode arming the given operation, if
@@ -207,7 +206,7 @@ impl TestingBridge {
     /// wakes the `run` of the Groupcast cluster handler to turn it into an event.
     pub fn observe(&self, observation: TestingObservation) {
         self.state.lock(|state| {
-            let _ = state.borrow_mut().pending.push(observation);
+            let _ = state.pending.push(observation);
         });
         self.changed.notify();
     }
@@ -215,7 +214,7 @@ impl TestingBridge {
     /// Take the oldest pending observation, if any.
     pub fn pop(&self) -> Option<TestingObservation> {
         self.state.lock(|state| {
-            let pending = &mut state.borrow_mut().pending;
+            let pending = &mut state.pending;
             (!pending.is_empty()).then(|| pending.remove(0))
         })
     }

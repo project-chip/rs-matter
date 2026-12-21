@@ -32,7 +32,6 @@
 // the test modules are then excluded from the coverage report
 #![cfg_attr(all(coverage_nightly, test), feature(coverage_attribute))]
 
-use core::cell::Cell;
 use core::future::Future;
 use core::num::NonZeroU8;
 use core::pin::pin;
@@ -65,7 +64,7 @@ use crate::utils::futures::{select, select3, Coalesce, Either};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::pooled::ByteBuffers;
 use crate::utils::storage::WriteBuf;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 use crate::utils::timers::{Instant, Timer};
 use rs_matter_node::Transaction as _;
@@ -133,7 +132,7 @@ pub struct InteractionModelState<
 > {
     subscriptions: Subscriptions<NS>,
     events: Events<NE>,
-    boot_emitted: Mutex<Cell<bool>>,
+    boot_emitted: CellMutex<bool>,
 }
 
 impl<const NS: usize, const NE: usize> Default for InteractionModelState<NS, NE> {
@@ -148,7 +147,7 @@ impl<const NS: usize, const NE: usize> InteractionModelState<NS, NE> {
         Self {
             subscriptions: Subscriptions::new(),
             events: Events::new(),
-            boot_emitted: Mutex::new(Cell::new(false)),
+            boot_emitted: CellMutex::new(false),
         }
     }
 
@@ -158,7 +157,7 @@ impl<const NS: usize, const NE: usize> InteractionModelState<NS, NE> {
         init!(Self {
             subscriptions <- Subscriptions::init(),
             events <- Events::init(),
-            boot_emitted: Mutex::new(Cell::new(false)),
+            boot_emitted: CellMutex::new(false),
         })
     }
 
@@ -170,7 +169,7 @@ impl<const NS: usize, const NE: usize> InteractionModelState<NS, NE> {
     /// device boot - e.g. a warm restart of the Matter stack within a running
     /// process, or a test fixture that needs a deterministic events queue.
     pub fn suppress_start_up_event(&self) {
-        self.boot_emitted.lock(|flag| flag.set(true));
+        self.boot_emitted.lock(|flag| *flag = true);
     }
 
     /// Reset this state's persisted contents to factory defaults - the
@@ -454,7 +453,10 @@ where
     /// Failure to emit (e.g. events buffer exhaustion) is logged, not fatal:
     /// a missing diagnostic event must not take the node down.
     fn emit_boot_events_once(&self) {
-        let emit = self.state.boot_emitted.lock(|flag| !flag.replace(true));
+        let emit = self
+            .state
+            .boot_emitted
+            .lock(|flag| !core::mem::replace(flag, true));
 
         if emit {
             use crate::dm::ROOT_ENDPOINT_ID;

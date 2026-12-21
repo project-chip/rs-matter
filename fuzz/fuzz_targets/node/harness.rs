@@ -90,7 +90,6 @@ use rs_matter::transport::network::{
 use rs_matter::transport::packet::PacketHdr;
 use rs_matter::transport::session::{AttChallengeRef, NocCatIds, ReservedSession, SessionMode};
 use rs_matter::transport::MatterBuffers;
-use rs_matter::utils::cell::RefCell;
 use rs_matter::utils::futures::{select3, Coalesce};
 use rs_matter::utils::storage::{ParseBuf, WriteBuf};
 use rs_matter::utils::sync::blocking::Mutex;
@@ -235,7 +234,7 @@ struct Wire {
 
 /// Sends the datagrams of the node to the harness, and shows the messages in them to an
 /// observer, which gets the protocol ID, the opcode and the payload of each.
-struct WireSend<'a, C, F>(&'a Mutex<RefCell<Wire>>, C, F);
+struct WireSend<'a, C, F>(&'a Mutex<Wire>, C, F);
 
 impl<C: Crypto, F: FnMut(u16, u8, &[u8])> NetworkSend for WireSend<'_, C, F> {
     async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
@@ -254,8 +253,6 @@ impl<C: Crypto, F: FnMut(u16, u8, &[u8])> NetworkSend for WireSend<'_, C, F> {
         });
 
         self.0.lock(|wire| {
-            let mut wire = wire.borrow_mut();
-
             if decoded.is_ok() {
                 wire.node_ctr = hdr.plain.ctr;
                 if hdr.proto.is_initiator() {
@@ -277,12 +274,12 @@ impl<C: Crypto, F: FnMut(u16, u8, &[u8])> NetworkSend for WireSend<'_, C, F> {
     }
 }
 
-struct WireReceive<'a>(&'a Mutex<RefCell<Wire>>);
+struct WireReceive<'a>(&'a Mutex<Wire>);
 
 impl NetworkReceive for WireReceive<'_> {
     async fn wait_available(&mut self) -> Result<(), Error> {
         poll_fn(|_| {
-            if self.0.lock(|wire| wire.borrow().to_node.is_empty()) {
+            if self.0.lock(|wire| wire.to_node.is_empty()) {
                 Poll::Pending
             } else {
                 Poll::Ready(Ok(()))
@@ -294,7 +291,7 @@ impl NetworkReceive for WireReceive<'_> {
     async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
         self.wait_available().await?;
 
-        let datagram = self.0.lock(|wire| wire.borrow_mut().to_node.pop_front());
+        let datagram = self.0.lock(|wire| wire.to_node.pop_front());
         let (datagram, addr) = datagram.unwrap_or((Vec::new(), PEER_ADDR));
         let len = datagram.len().min(buffer.len());
         buffer[..len].copy_from_slice(&datagram[..len]);
@@ -323,7 +320,7 @@ enum Step {
 fn next_step(
     input: &mut &[u8],
     ctrs: &mut Counters,
-    wire: &Mutex<RefCell<Wire>>,
+    wire: &Mutex<Wire>,
     crypto: impl Crypto,
 ) -> Option<Step> {
     let (&kind, rest) = input.split_first()?;
@@ -368,8 +365,6 @@ fn next_step(
     *ctr = ctr.wrapping_add(1);
 
     let (exch_id, initiator, ack) = wire.lock(|wire| {
-        let wire = wire.borrow();
-
         let (exch_id, initiator) = if flags & 0x20 != 0 {
             (wire.node_exch, false)
         } else {
@@ -505,7 +500,7 @@ fn check_tlv(payload: &[u8]) -> TLVElement<'_> {
 }
 
 /// Polls the node until it has nothing left to do. Returns `false` once the node is done.
-fn run_until_idle<F: Future>(node: &mut Pin<&mut F>, wire: &Mutex<RefCell<Wire>>) -> bool {
+fn run_until_idle<F: Future>(node: &mut Pin<&mut F>, wire: &Mutex<Wire>) -> bool {
     let mut cx = Context::from_waker(Waker::noop());
     let mut quiet = 0;
     let mut last = (usize::MAX, usize::MAX);
@@ -515,10 +510,7 @@ fn run_until_idle<F: Future>(node: &mut Pin<&mut F>, wire: &Mutex<RefCell<Wire>>
             return false;
         }
 
-        let now = wire.lock(|wire| {
-            let wire = wire.borrow();
-            (wire.to_node.len(), wire.sent)
-        });
+        let now = wire.lock(|wire| (wire.to_node.len(), wire.sent));
 
         if now == last && now.0 == 0 {
             quiet += 1;
@@ -674,7 +666,7 @@ pub fn drive<C: Crypto, T: DataModel>(
 
     let responder = Responder::new_default(&dm);
 
-    let wire = Mutex::new(RefCell::new(Wire::default()));
+    let wire = Mutex::new(Wire::default());
 
     let node = select3(
         matter.run(
@@ -704,7 +696,7 @@ pub fn drive<C: Crypto, T: DataModel>(
     while let Some(step) = next_step(&mut input, &mut ctrs, &wire, &crypto) {
         match step {
             Step::Datagram(datagram, addr) => {
-                wire.lock(|wire| wire.borrow_mut().to_node.push_back((datagram, addr)))
+                wire.lock(|wire| wire.to_node.push_back((datagram, addr)))
             }
             Step::Wait(ms) => {
                 if !clock::advance(ms, || run_until_idle(&mut node, &wire)) {

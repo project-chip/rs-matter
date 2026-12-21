@@ -48,7 +48,6 @@
 //!   triggers is accepted but not enforced).
 //! * `FOCUS_ZONES` — not yet.
 
-use core::cell::{Cell, RefCell};
 use core::future::Future;
 
 use crate::dm::{
@@ -59,7 +58,7 @@ use crate::error::{Error, ErrorCode};
 use crate::tlv::{TLVBuilderParent, Utf8Str};
 use crate::utils::futures::select;
 use crate::utils::storage::{String as HString, Vec};
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Notification};
 use crate::utils::timers::{Duration, Instant, Timer};
 use crate::with;
@@ -368,8 +367,8 @@ where
     config: ZoneMgmtConfig,
     features: u32,
     hooks: H,
-    state: Mutex<RefCell<State<NZ, NV, NT>>>,
-    next_id: Mutex<Cell<u16>>,
+    state: Mutex<State<NZ, NV, NT>>,
+    next_id: CellMutex<u16>,
     /// Fires when activity is detected, or triggers change.
     activity_changed: Notification,
 }
@@ -417,8 +416,8 @@ where
             config,
             features,
             hooks,
-            state: Mutex::new(RefCell::new(State::new())),
-            next_id: Mutex::new(Cell::new(1)),
+            state: Mutex::new(State::new()),
+            next_id: CellMutex::new(1),
             activity_changed: Notification::new(),
         }
     }
@@ -437,8 +436,7 @@ where
     /// trigger says, until it stops (`ZoneStopped`) and stays blind for a
     /// while. A zone without a trigger ignores it.
     pub fn zone_activity(&self, zone_id: u16, reason: ZoneEventTriggeredReasonEnum) {
-        self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| {
             if !s.detected.iter().any(|(zone, _)| *zone == zone_id) {
                 let _ = s.detected.push((zone_id, reason));
             }
@@ -449,8 +447,7 @@ where
 
     /// Forget how zone `zone_id` triggers, as its trigger is gone.
     fn forget_activity(&self, zone_id: u16) {
-        self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| {
             s.activity.retain(|(zone, _)| *zone != zone_id);
             s.detected.retain(|(zone, _)| *zone != zone_id);
         });
@@ -465,10 +462,7 @@ where
         zone.zone_source = ZoneSourceEnum::Mfg;
         zone.zone_id = self.alloc_zone_id();
         let id = zone.zone_id;
-        let pushed = self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
-            s.zones.push(zone).is_ok()
-        });
+        let pushed = self.state.lock(|s| s.zones.push(zone).is_ok());
         if !pushed {
             return Err(ErrorCode::ResourceExhausted.into());
         }
@@ -477,19 +471,18 @@ where
     }
 
     fn alloc_zone_id(&self) -> u16 {
-        self.next_id.lock(|cell| {
-            let mut id = cell.get();
+        self.next_id.lock(|next_id| {
+            let mut id = *next_id;
             if id == 0 {
                 id = 1;
             }
-            cell.set(id.wrapping_add(1).max(1));
+            *next_id = id.wrapping_add(1).max(1);
             id
         })
     }
 
     fn ensure_seeded(&self) {
-        self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| {
             if !s.seeded {
                 s.sensitivity = self.config.default_sensitivity;
                 s.seeded = true;
@@ -502,8 +495,8 @@ where
     }
 
     fn user_defined_zone_count(&self) -> usize {
-        self.state.lock(|cell| {
-            cell.borrow()
+        self.state.lock(|state| {
+            state
                 .zones
                 .iter()
                 .filter(|z| z.zone_source == ZoneSourceEnum::User)
@@ -577,8 +570,8 @@ where
             return Err(ErrorCode::DynamicConstraintError.into());
         }
 
-        let exists = self.state.lock(|cell| {
-            cell.borrow().zones.iter().any(|z| {
+        let exists = self.state.lock(|state| {
+            state.zones.iter().any(|z| {
                 Some(z.zone_id) != zone_id && z.zone_use == zone_use && z.vertices == vertices
             })
         });
@@ -611,9 +604,7 @@ where
 
     async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
         loop {
-            let changes = self
-                .state
-                .lock(|cell| cell.borrow_mut().advance(Instant::now()));
+            let changes = self.state.lock(|state| state.advance(Instant::now()));
 
             for (zone, reason) in changes.stopped {
                 let emitted = ZoneStopped::emit_for(&ctx, self.endpoint_id, |event| {
@@ -657,7 +648,7 @@ where
             return Err(ErrorCode::AttributeNotFound.into());
         }
         self.ensure_seeded();
-        Ok(self.state.lock(|cell| cell.borrow().sensitivity))
+        Ok(self.state.lock(|state| state.sensitivity))
     }
 
     async fn set_sensitivity(&self, _ctx: impl WriteContext, value: u8) -> Result<(), Error> {
@@ -668,8 +659,7 @@ where
             return Err(ErrorCode::ConstraintError.into());
         }
         self.hooks.set_sensitivity(value).await?;
-        self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| {
             s.sensitivity = value;
             s.seeded = true;
         });
@@ -695,7 +685,7 @@ where
             ZoneInformationStructBuilder<P>,
         >,
     ) -> Result<P, Error> {
-        let snapshot = self.state.lock(|cell| cell.borrow().zones.clone());
+        let snapshot = self.state.lock(|state| state.zones.clone());
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
                 for z in snapshot.iter() {
@@ -721,7 +711,7 @@ where
             ZoneTriggerControlStructBuilder<P>,
         >,
     ) -> Result<P, Error> {
-        let snapshot = self.state.lock(|cell| cell.borrow().triggers.clone());
+        let snapshot = self.state.lock(|state| state.triggers.clone());
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
                 for t in snapshot.iter() {
@@ -769,17 +759,13 @@ where
         };
         let id = zone.zone_id;
 
-        let pushed = self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
-            s.zones.push(zone.clone()).is_ok()
-        });
+        let pushed = self.state.lock(|s| s.zones.push(zone.clone()).is_ok());
         if !pushed {
             return Err(ErrorCode::ResourceExhausted.into());
         }
 
         if let Err(e) = self.hooks.zone_created(&zone).await {
-            self.state.lock(|cell| {
-                let mut s = cell.borrow_mut();
+            self.state.lock(|s| {
                 s.zones.retain(|z| z.zone_id != id);
             });
             return Err(e.into());
@@ -802,13 +788,9 @@ where
         let payload = request.zone()?;
         let (name, zone_use, vertices, color) = self.parse_zone_payload(&payload)?;
 
-        let prior = self.state.lock(|cell| {
-            cell.borrow()
-                .zones
-                .iter()
-                .find(|z| z.zone_id == id)
-                .cloned()
-        });
+        let prior = self
+            .state
+            .lock(|state| state.zones.iter().find(|z| z.zone_id == id).cloned());
         let Some(prior) = prior else {
             return Err(ErrorCode::NotFound.into());
         };
@@ -828,8 +810,7 @@ where
             color,
         };
 
-        let prev = self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        let prev = self.state.lock(|s| {
             s.zones.iter().position(|z| z.zone_id == id).map(|i| {
                 let prev = s.zones[i].clone();
                 s.zones[i] = updated.clone();
@@ -841,8 +822,7 @@ where
         };
 
         if let Err(e) = self.hooks.zone_updated(&updated).await {
-            self.state.lock(|cell| {
-                let mut s = cell.borrow_mut();
+            self.state.lock(|s| {
                 if let Some(i) = s.zones.iter().position(|z| z.zone_id == id) {
                     s.zones[i] = prev;
                 }
@@ -860,21 +840,20 @@ where
     ) -> Result<(), Error> {
         let id = request.zone_id()?;
 
-        let outcome = self.state.lock(|cell| {
-            let s = cell.borrow();
-            match s.zones.iter().find(|z| z.zone_id == id) {
+        let outcome = self
+            .state
+            .lock(|s| match s.zones.iter().find(|z| z.zone_id == id) {
                 None => Err(ErrorCode::NotFound),
                 Some(z) if z.zone_source != ZoneSourceEnum::User => Err(ErrorCode::ConstraintError),
                 _ if s.triggers.iter().any(|t| t.zone_id == id) => Err(ErrorCode::InvalidInState),
                 _ => Ok(()),
-            }
-        });
+            });
         outcome.map_err(Error::from)?;
 
         self.hooks.zone_removed(id).await?;
 
-        self.state.lock(|cell| {
-            cell.borrow_mut().zones.retain(|z| z.zone_id != id);
+        self.state.lock(|state| {
+            state.zones.retain(|z| z.zone_id != id);
         });
         ctx.notify_own_attr_changed(AttributeId::Zones as _);
         Ok(())
@@ -905,8 +884,8 @@ where
             }
         }
 
-        let zone_use = self.state.lock(|cell| {
-            cell.borrow()
+        let zone_use = self.state.lock(|state| {
+            state
                 .zones
                 .iter()
                 .find(|z| z.zone_id == zone_id)
@@ -927,8 +906,7 @@ where
             sensitivity,
         };
 
-        let prev = self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        let prev = self.state.lock(|s| {
             if let Some(t) = s.triggers.iter_mut().find(|t| t.zone_id == zone_id) {
                 Ok(Some(core::mem::replace(t, trigger)))
             } else {
@@ -940,16 +918,13 @@ where
         };
 
         if let Err(e) = self.hooks.trigger_set(&trigger).await {
-            self.state.lock(|cell| {
-                let mut s = cell.borrow_mut();
-                match prev {
-                    Some(prev) => {
-                        if let Some(t) = s.triggers.iter_mut().find(|t| t.zone_id == zone_id) {
-                            *t = prev;
-                        }
+            self.state.lock(|s| match prev {
+                Some(prev) => {
+                    if let Some(t) = s.triggers.iter_mut().find(|t| t.zone_id == zone_id) {
+                        *t = prev;
                     }
-                    None => s.triggers.retain(|t| t.zone_id != zone_id),
                 }
+                None => s.triggers.retain(|t| t.zone_id != zone_id),
             });
             return Err(e.into());
         }
@@ -965,13 +940,12 @@ where
         let zone_id = request.zone_id()?;
         let existed = self
             .state
-            .lock(|cell| cell.borrow().triggers.iter().any(|t| t.zone_id == zone_id));
+            .lock(|state| state.triggers.iter().any(|t| t.zone_id == zone_id));
         if !existed {
             return Err(ErrorCode::NotFound.into());
         }
         self.hooks.trigger_removed(zone_id).await?;
-        self.state.lock(|cell| {
-            let mut s = cell.borrow_mut();
+        self.state.lock(|s| {
             s.triggers.retain(|t| t.zone_id != zone_id);
         });
         self.forget_activity(zone_id);

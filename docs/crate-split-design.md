@@ -333,8 +333,8 @@ which holds a reference to each part, so the closures keep their `state.sessions
 A first version had a second `Mutex<RefCell<..>>` around the rest of the state, taken inside the
 lock of the sessions. The borrow flag of that `RefCell` cost about 2 KB of code on thumbv7em, as
 `with_state` is inlined at each of its call sites. `#[cold]` on `with_state` did not change this, and
-`#[inline(never)]` added another 2 KB. A nested `with_state` still panics, on the flag of the
-sessions.
+`#[inline(never)]` added another 2 KB. A nested `with_state` still panics (or deadlocks, with
+`StdRawMutex`), on the lock of the sessions.
 
 Two other arrangements were considered and rejected:
 

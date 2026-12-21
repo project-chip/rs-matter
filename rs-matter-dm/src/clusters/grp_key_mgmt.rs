@@ -293,7 +293,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
             Ok(())
         })?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     fn handle_key_set_write(
@@ -467,7 +467,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
         ctx.notify_own_cluster_changed();
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     fn handle_key_set_read<P: TLVBuilderParent>(
@@ -578,7 +578,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
         ctx.notify_own_cluster_changed();
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     fn handle_key_set_read_all_indices<P: TLVBuilderParent>(

@@ -21,7 +21,7 @@ clap = { version = "4.0", features = ["derive"] }
 which = "8"
 tempfile = "3.8"
 async-io = "2"
-embassy-sync = "0.8"
+embassy-sync = "0.9"
 embassy-futures = "0.1"
 embassy-time = { version = "0.5", features = ["std"] }
 embassy-time-queue-utils = { version = "0.3", features = ["generic-queue-64"] }

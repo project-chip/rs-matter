@@ -20,6 +20,7 @@
 //! Commissioning instance owns its networks store and loads, reverts and
 //! persists it under its own KV key.
 
+use core::ops::ControlFlow;
 use std::sync::Mutex;
 
 use rand_core::Rng;
@@ -53,8 +54,16 @@ mod common;
 /// The KV key of the networks store of the secondary interface.
 const SECONDARY_NETWORKS_KEY: u16 = VENDOR_KEYS_START;
 
-/// A Thread operational dataset with just the Extended PAN ID TLV.
-const THREAD_DATASET: &[u8] = &[0x02, 0x08, 1, 2, 3, 4, 5, 6, 7, 8];
+/// A Thread operational dataset: Extended PAN ID, Channel, PAN ID, Network Key.
+const THREAD_DATASET: &[u8] = &[
+    0x02, 0x08, 1, 2, 3, 4, 5, 6, 7, 8, //
+    0x00, 0x03, 0x00, 0x00, 0x0f, //
+    0x01, 0x02, 0x12, 0x34, //
+    0x05, 0x10, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15,
+];
+
+/// The network ID of `THREAD_DATASET`: its Extended PAN ID.
+const THREAD_NETWORK_ID: &[u8] = &[1, 2, 3, 4, 5, 6, 7, 8];
 
 const NODE: Node<'static> = Node {
     endpoints: &[
@@ -112,7 +121,7 @@ fn network_interfaces_own_their_stores() -> Result<(), Error> {
     }
 
     assert_eq!(network_ids(&wifi)?, [b"Home".to_vec()]);
-    assert_eq!(network_ids(&thread)?, [THREAD_DATASET[2..].to_vec()]);
+    assert_eq!(network_ids(&thread)?, [THREAD_NETWORK_ID.to_vec()]);
 
     // A Wi-Fi network staged under the fail-safe is dropped by its expiry,
     // while the Thread store keeps what it has
@@ -134,7 +143,7 @@ fn network_interfaces_own_their_stores() -> Result<(), Error> {
 
     assert_eq!(network_ids(&wifi)?, [b"Home".to_vec()]);
     assert!(wifi.managed());
-    assert_eq!(network_ids(&thread)?, [THREAD_DATASET[2..].to_vec()]);
+    assert_eq!(network_ids(&thread)?, [THREAD_NETWORK_ID.to_vec()]);
 
     // ... and persisted by the commit, each interface under its own key
     add_wifi(&mut wifi, b"Guest")?;
@@ -165,7 +174,7 @@ fn network_interfaces_own_their_stores() -> Result<(), Error> {
     net_comm::load_networks(&mut committed_thread, SECONDARY_NETWORKS_KEY, &kv)?;
     assert_eq!(
         network_ids(&committed_thread)?,
-        [THREAD_DATASET[2..].to_vec()]
+        [THREAD_NETWORK_ID.to_vec()]
     );
 
     Ok(())
@@ -330,7 +339,7 @@ fn network_ids(networks: &impl Networks) -> Result<Vec<Vec<u8>>, Error> {
     networks.networks(&mut |id| {
         ids.push(id.to_vec());
 
-        Ok(())
+        ControlFlow::Continue(())
     })?;
 
     Ok(ids)

@@ -16,7 +16,6 @@
  */
 #![allow(clippy::bad_bit_mask)]
 
-use core::cell::Cell;
 use core::fmt::{self, Debug};
 use core::num::NonZeroU8;
 
@@ -28,7 +27,7 @@ use crate::tlv::{
     AsNullable, FromTLV, Nullable, TLVBuilder, TLVBuilderParent, TLVElement, TLVTag, TlvError,
 };
 use crate::utils::maybe::Maybe;
-use crate::utils::sync::blocking::Mutex;
+use crate::utils::sync::blocking::CellMutex;
 use crate::{DmError, DmErrorCode, Metadata};
 
 use super::{Access, AttrId, Cluster, ClusterId, EndptId, Quality};
@@ -292,7 +291,7 @@ pub struct AttrDetails {
     /// handlers set this via `ReadContext::attr().set_cluster_status(...)` /
     /// `WriteContext::attr().set_cluster_status(...)` before returning an
     /// error.
-    pub cluster_status: Mutex<Cell<Option<NonZeroU8>>>,
+    pub cluster_status: CellMutex<Option<NonZeroU8>>,
 }
 
 impl AttrDetails {
@@ -352,13 +351,12 @@ impl AttrDetails {
     /// `NonZeroU8::new(code)`, which maps the reserved `0x00` (global
     /// `SUCCESS`) to `None` visibly rather than silently.
     pub fn set_cluster_status(&self, cluster_status: Option<NonZeroU8>) {
-        self.cluster_status
-            .lock(|status| status.set(cluster_status));
+        self.cluster_status.lock(|status| *status = cluster_status);
     }
 
     /// The currently stashed cluster-specific status, if any.
     pub fn cluster_status(&self) -> Option<NonZeroU8> {
-        self.cluster_status.lock(Cell::get)
+        self.cluster_status.lock(|status| *status)
     }
 
     pub fn status(&self, status: ImStatusCode) -> Option<AttrStatus> {

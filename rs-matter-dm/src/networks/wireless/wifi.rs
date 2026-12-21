@@ -19,8 +19,7 @@
 
 use core::fmt::{Debug, Display};
 
-use crate::dm::clusters::net_comm::{NetworkType, WirelessCreds};
-use crate::error::{Error, ErrorCode};
+use crate::dm::clusters::net_comm::{NetworkType, NetworksError, NetworksErrorCode, WirelessCreds};
 use crate::tlv::{FromTLV, OctetsOwned, ToTLV};
 use crate::utils::init::{init, Init, IntoFallibleInit};
 use crate::utils::storage::Vec;
@@ -85,38 +84,38 @@ impl WirelessNetwork for Wifi {
         DisplayId::Wifi(id)
     }
 
-    fn init_from<'a>(creds: &'a WirelessCreds<'a>) -> impl Init<Self, Error> + 'a {
+    fn init_from<'a>(creds: &'a WirelessCreds<'a>) -> impl Init<Self, NetworksError> + 'a {
         Self::init().into_fallible().chain(move |network| {
             let WirelessCreds::Wifi { ssid, pass } = creds else {
-                return Err(ErrorCode::InvalidData.into());
+                return Err(NetworksErrorCode::Unsupported.into());
             };
 
             network
                 .ssid
                 .vec
                 .extend_from_slice(ssid)
-                .map_err(|_| ErrorCode::InvalidData)?;
+                .map_err(|_| NetworksErrorCode::InvalidValue)?;
             network
                 .password
                 .vec
                 .extend_from_slice(pass)
-                .map_err(|_| ErrorCode::InvalidData)?;
+                .map_err(|_| NetworksErrorCode::InvalidValue)?;
 
             Ok(())
         })
     }
 
-    fn update(&mut self, creds: &WirelessCreds<'_>) -> Result<(), Error> {
+    fn update(&mut self, creds: &WirelessCreds<'_>) -> Result<(), NetworksError> {
         let WirelessCreds::Wifi { ssid, pass } = creds else {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworksErrorCode::Unsupported.into());
         };
 
         if ssid.len() > self.ssid.vec.capacity() {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworksErrorCode::InvalidValue.into());
         }
 
         if pass.len() > self.password.vec.capacity() {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworksErrorCode::InvalidValue.into());
         }
 
         self.ssid.vec.clear();

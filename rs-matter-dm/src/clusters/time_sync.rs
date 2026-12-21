@@ -66,7 +66,6 @@ use crate::tlv::{
     FromTLV, Nullable, NullableBuilder, TLVBuilderParent, TLVElement, TLVTag, TLVWrite, TlvError,
     ToTLV, Utf8StrBuilder, TLV,
 };
-use crate::utils::cell::RefCell;
 use crate::utils::futures::select;
 use crate::utils::init::{init, into_init, try_init, Init};
 use crate::utils::storage::{String, Vec};
@@ -439,7 +438,7 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
 /// `TimeZoneDatabase` is reported as `None` - names are stored and echoed
 /// back verbatim, but never interpreted.
 pub struct TimeZoneStore<const TIME_ZONE_MAX: usize = 2, const DST_OFFSET_MAX: usize = 2> {
-    state: Mutex<RefCell<TimeZoneStoreState<TIME_ZONE_MAX, DST_OFFSET_MAX>>>,
+    state: Mutex<TimeZoneStoreState<TIME_ZONE_MAX, DST_OFFSET_MAX>>,
     /// Signalled on every accepted mutation (and by the handler when UTC time
     /// is set), so the transition timer in [`TimeSyncHandler::run`] can
     /// re-evaluate its schedule.
@@ -453,7 +452,7 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// time-zone entry and no DST offsets.
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(RefCell::new(TimeZoneStoreState::new())),
+            state: Mutex::new(TimeZoneStoreState::new()),
             changed: Notification::new(),
         }
     }
@@ -461,7 +460,7 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// Return an in-place initializer for `TimeZoneStore`.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            state <- Mutex::init(RefCell::init(TimeZoneStoreState::init())),
+            state <- Mutex::init(TimeZoneStoreState::init()),
             changed <- Notification::init(),
         })
     }
@@ -493,8 +492,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
         };
 
         self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             state.data = loaded;
         });
 
@@ -512,8 +509,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// factory reset has to clear them here as well as in memory.
     fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
         self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             state.data = TimeZoneStoreData::new();
             state.generation = state.generation.wrapping_add(1);
         });
@@ -535,18 +530,15 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     fn store_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), Error> {
         let mut persist = Persist::new(kv);
 
-        self.state.lock(|state| {
-            let state = state.borrow();
+        self.state
+            .lock(|state| persist.store_tlv(TIME_ZONE_KEY, &state.data))?;
 
-            persist.store_tlv(TIME_ZONE_KEY, &state.data)
-        })?;
-
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// The current change generation; bumped on every accepted mutation.
     pub fn generation(&self) -> u32 {
-        self.state.lock(|state| state.borrow().generation)
+        self.state.lock(|state| state.generation)
     }
 
     /// The `(offset, name)` of the currently-active time-zone entry: the last
@@ -554,8 +546,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// when the list is empty.
     pub fn active_time_zone(&self, now: u64) -> (i32, Option<String<TIME_ZONE_NAME_MAX>>) {
         self.state.lock(|state| {
-            let state = state.borrow();
-
             state
                 .data
                 .time_zone
@@ -569,8 +559,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// The DST offset active at `now`, if any.
     pub fn active_dst_offset(&self, now: u64) -> Option<i32> {
         self.state.lock(|state| {
-            let state = state.borrow();
-
             state
                 .data
                 .dst_offset
@@ -585,8 +573,7 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
 
     /// Whether the DST table is empty.
     pub fn dst_table_empty(&self) -> bool {
-        self.state
-            .lock(|state| state.borrow().data.dst_offset.is_empty())
+        self.state.lock(|state| state.data.dst_offset.is_empty())
     }
 
     /// Whether the DST table still carries usable information at `now`: at
@@ -602,8 +589,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// exactly what was written.
     pub fn dst_usable(&self, now: u64) -> bool {
         self.state.lock(|state| {
-            let state = state.borrow();
-
             state
                 .data
                 .dst_offset
@@ -618,8 +603,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// `None` when no transition is scheduled.
     pub fn next_transition(&self, now: u64) -> Option<u64> {
         self.state.lock(|state| {
-            let state = state.borrow();
-
             let tz = state
                 .data
                 .time_zone
@@ -723,8 +706,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
         visit: &mut dyn FnMut(&TimeZoneEntry<'_>) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.state.lock(|state| {
-            let state = state.borrow();
-
             if state.data.time_zone.is_empty() {
                 // The spec-default entry: reported even before any
                 // `SetTimeZone`, as the `TimeZone` list has a min size of 1.
@@ -752,8 +733,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
         visit: &mut dyn FnMut(&DSTOffsetEntry) -> Result<(), Error>,
     ) -> Result<(), Error> {
         self.state.lock(|state| {
-            let state = state.borrow();
-
             for entry in state.data.dst_offset.iter() {
                 visit(entry)?;
             }
@@ -834,8 +813,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
         // Second pass: commit. Per the spec, an accepted `SetTimeZone` also
         // clears the DST table (the handler emits the matching events).
         self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             state.data.time_zone.clear();
 
             for entry in request.time_zone()?.iter() {
@@ -890,8 +867,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
 
         if let Err(e) = validated {
             self.state.lock(|state| {
-                let mut state = state.borrow_mut();
-
                 state.data.dst_offset.clear();
                 state.generation = state.generation.wrapping_add(1);
             });
@@ -902,8 +877,6 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
         }
 
         self.state.lock(|state| {
-            let mut state = state.borrow_mut();
-
             state.data.dst_offset.clear();
 
             for entry in request.dst_offset()?.iter() {

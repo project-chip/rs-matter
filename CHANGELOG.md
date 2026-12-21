@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 * New: the IPK (group key set ID 0) holds up to 3 epoch keys, set with `KeySetWrite`; CASE responder accepts any of them and initiator sends Sigma1 with the second newest (#719)
+* Fix: `AddOrUpdateWiFiNetwork` answers `CONSTRAINT_ERROR` for an SSID or credentials of an invalid length (#724)
+* Fix: `AddOrUpdateThreadNetwork` answers `OutOfRange` for a dataset that is malformed or lacks the channel, PAN ID, extended PAN ID or network key, and `CONSTRAINT_ERROR` for one over 254 bytes. The `Thread` store refuses such a dataset too (#724)
+* Breaking: `Networks`, `WirelessNetwork` and their helpers return `NetworksError`, now an error type with a `NetworksErrorCode` (#720)
+  * Breaking: the closures given to `Networks` and `HandoverNetworks::for_each` no longer fail; those that iterate return `ControlFlow<()>`
+  * Breaking: `Persist::run` and `FabricPersist::run` return `PersistError`
+  * Fix: `CommissioningComplete` answers `FAILURE` when the networks do not fit in their storage buffer, rather than no status
+* Fix: a reliable message over UDP which nobody takes in time is dropped without an ACK, so that its sender retransmits it, rather than holding up all other messages (#723)
+* Fix: MRP retransmissions use a random jitter, so that nodes which send at the same moment do not retransmit in lockstep (#723)
+* New: several nodes on the same host can share one built-in mDNS responder, `SharedBuiltinMdns`. Each node is served while it runs, and one of them at a time runs the responder for all; in the stack, each stack gets a `SharedMdns` with its own node (#722)
+* Breaking: embassy-sync 0.9. The sync primitives take a raw mutex that implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, rather than embassy-sync's `RawMutex` (#718)
+  * Breaking: locking a blocking `Mutex` again from within its `lock` panics with embassy-sync's raw mutexes and with rs-matter's `NoopRawMutex`
+  * Breaking: the blocking `Mutex::lock` hands out `&mut T`, so the `Cell`s and `RefCell`s inside rs-matter's mutexes are gone: `AttrDetails::cluster_status` and `CmdDetails::cluster_status` are `CellMutex<Option<NonZeroU8>>`, `NetCtlStateMutex` is `Mutex<NetCtlState>`, and `SharedKvBlobStore::new` and `UnitTestingHandler::new` take a mutex of the data itself
+  * Breaking: without `send-sync`, `MatterRawMutex` is rs-matter's own `sync::blocking::raw::NoopRawMutex` rather than embassy-sync's. It works the same, with less code at each lock site
+  * New `sync::blocking::CellMutex` for `Copy` data, with the API of `Mutex`: a plain `Cell` without `send-sync`, so its locks need no check, and a `Mutex` with `send-sync`
 * Breaking: `rs-matter-node-core` reports an error for each of its modules, rather than the legacy `Error`. `fabric.rs` and `acl.rs` report `FabricError`, `failsafe.rs` reports `FailSafeError`, and `CommissioningHandover::validate` reports `HandoverError`. Each converts to `Error`, so `?` into a `Result<_, Error>` still compiles (#716)
   * Breaking: the functions that only load or store report `PersistError`
   * Breaking: `Fabric::acl_add_init`, `Fabric::acl_update_init`, `FailSafe::disarm_with` and `CommissioningHandover::with_pending` return the error of the closure they are given.

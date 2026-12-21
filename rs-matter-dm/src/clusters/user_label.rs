@@ -57,7 +57,6 @@ use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist};
 use crate::tlv::{
     FromTLV, TLVArray, TLVBuilderParent, TLVElement, TLVTag, TLVWrite, TlvError, ToTLV, TLV,
 };
-use crate::utils::cell::RefCell;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::{String, Vec};
 use crate::utils::sync::blocking::Mutex;
@@ -152,11 +151,11 @@ impl<'a, const N: usize> FromTLV<'a> for EndpointLabels<N> {
 /// - `N` — max number of `LabelEntry` rows per endpoint. Bound on each
 ///   slot's inner `Vec`. Defaults to 4.
 ///
-/// Lock holds are bounded — the `Mutex<RefCell<_>>` is never held
+/// Lock holds are bounded — the [`Mutex`] is never held
 /// across an `.await`, so the registry is sound under a work-stealing
 /// executor.
 pub struct UserLabels<const E: usize, const N: usize = 4> {
-    state: Mutex<RefCell<Vec<EndpointLabels<N>, E>>>,
+    state: Mutex<Vec<EndpointLabels<N>, E>>,
 }
 
 impl<const E: usize, const N: usize> UserLabels<E, N> {
@@ -170,7 +169,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     /// moved. The two paths produce structurally identical instances.
     pub const fn new() -> Self {
         Self {
-            state: Mutex::new(RefCell::new(Vec::new())),
+            state: Mutex::new(Vec::new()),
         }
     }
 
@@ -186,7 +185,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     /// ```
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            state <- Mutex::init(RefCell::init(Vec::init())),
+            state <- Mutex::init(Vec::init()),
         })
     }
 
@@ -205,11 +204,11 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
             // No prior persistence — reset to empty so re-calling
             // `load_persist` after a `remove` of the key behaves
             // deterministically.
-            self.state.lock(|cell| cell.borrow_mut().clear());
+            self.state.lock(|state| state.clear());
             return Ok(());
         };
 
-        self.state.lock(|cell| *cell.borrow_mut() = loaded);
+        self.state.lock(|state| *state = loaded);
 
         info!("Loaded UserLabel entries for all endpoints from storage");
 
@@ -223,7 +222,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     /// operation delivered to the [`UserLabelHandler`] instance(s) borrowing
     /// this registry.
     fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
-        self.state.lock(|cell| cell.borrow_mut().clear());
+        self.state.lock(|state| state.clear());
 
         Ok(store.remove(USER_LABELS_KEY, buf)?)
     }
@@ -234,12 +233,10 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     fn store_persist<C: WriteContext>(&self, ctx: &C) -> Result<(), Error> {
         let mut persist = Persist::new(ctx.kv());
 
-        self.state.lock(|cell| {
-            let state = cell.borrow();
-            persist.store_tlv(USER_LABELS_KEY, &*state)
-        })?;
+        self.state
+            .lock(|state| persist.store_tlv(USER_LABELS_KEY, &*state))?;
 
-        persist.run()
+        Ok(persist.run()?)
     }
 
     /// Run a closure with read-only access to the `LabelList` for
@@ -250,13 +247,12 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
         endpoint_id: EndptId,
         f: impl FnOnce(&[LabelEntry]) -> Result<R, Error>,
     ) -> Result<R, Error> {
-        self.state.lock(|cell| {
-            let state = cell.borrow();
-            match state.iter().find(|slot| slot.endpoint_id == endpoint_id) {
+        self.state.lock(
+            |state| match state.iter().find(|slot| slot.endpoint_id == endpoint_id) {
                 Some(slot) => f(slot.entries.as_slice()),
                 None => f(&[]),
-            }
-        })
+            },
+        )
     }
 
     /// Replace this endpoint's entire `LabelList` with the entries
@@ -282,9 +278,8 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
             }
         }
 
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
-            let slot = Self::slot_mut(&mut state, endpoint_id)?;
+        self.state.lock(|state| {
+            let slot = Self::slot_mut(state, endpoint_id)?;
             slot.entries.clear();
             for entry in list {
                 let entry = entry?;
@@ -307,9 +302,8 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     ) -> Result<(), Error> {
         let (label, value) = Self::validate_entry(entry)?;
 
-        self.state.lock(|cell| {
-            let mut state = cell.borrow_mut();
-            let slot = Self::slot_mut(&mut state, endpoint_id)?;
+        self.state.lock(|state| {
+            let slot = Self::slot_mut(state, endpoint_id)?;
             Self::push_into(&mut slot.entries, label, value)
         })?;
 

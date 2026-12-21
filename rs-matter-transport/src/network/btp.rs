@@ -25,7 +25,6 @@ use session::{BTP_ACK_SEND_TIMEOUT_SECS, BTP_CONN_IDLE_TIMEOUT_SECS};
 use crate::error::{Error, ErrorCode};
 use crate::network::btp::session::Session;
 use crate::network::{Address, BtAddr, NetworkReceive, NetworkSend, MAX_TX_PACKET_SIZE};
-use crate::utils::cell::RefCell;
 use crate::utils::futures::{select, Either};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
@@ -68,7 +67,7 @@ pub(crate) const MAX_MTU: u16 = (MAX_BTP_SEGMENT_SIZE + GATT_HEADER_SIZE) as u16
 ///     The data is to be send via a GATT Write request on the C1 characteristic.
 pub struct Btp {
     /// The inner state of the BTP protocol, containing the session state, the outgoing SDU buffer, and the timeouts configuration.
-    inner: Mutex<RefCell<BtpInner>>,
+    inner: Mutex<BtpInner>,
     /// Notification triggered when (potentially!) a new Matter packet (BTP SDU) is assembled and available for processing.
     recv_notif: Notification,
     /// Notification triggered when (potentially!) there is now space for buffering a new outgoing Matter packet (BTP SDU).
@@ -82,7 +81,7 @@ impl Btp {
     #[inline(always)]
     pub const fn new() -> Self {
         Self {
-            inner: Mutex::new(RefCell::new(BtpInner::new())),
+            inner: Mutex::new(BtpInner::new()),
             recv_notif: Notification::new(),
             send_notif: Notification::new(),
             outg_notif: Notification::new(),
@@ -92,7 +91,7 @@ impl Btp {
     /// Create an in-place initializer for a BTP instance.
     pub fn init() -> impl Init<Self> {
         init!(Self {
-            inner <- Mutex::init(RefCell::init(BtpInner::init())),
+            inner <- Mutex::init(BtpInner::init()),
             recv_notif <- Notification::init(),
             send_notif <- Notification::init(),
             outg_notif <- Notification::init(),
@@ -102,7 +101,7 @@ impl Btp {
     /// Reset the BTP state, by clearing all sessions and buffers, and resetting the timeouts to their default values.
     pub fn reset(&self) {
         self.inner.lock(|inner| {
-            inner.borrow_mut().reset();
+            inner.reset();
 
             self.recv_notif.notify();
             self.send_notif.notify();
@@ -112,10 +111,8 @@ impl Btp {
 
     /// Whether a BTP handshake has established a session with this peer.
     pub fn is_session_established(&self, addr: BtAddr) -> bool {
-        self.inner.lock(|inner| {
-            let inner = inner.borrow();
-            inner.session.is_established() && inner.session.address() == addr
-        })
+        self.inner
+            .lock(|inner| inner.session.is_established() && inner.session.address() == addr)
     }
 
     /// Set the strict MTU negotiation mode, which changes the behavior of the MTU negotiation in the handshake phase
@@ -125,7 +122,7 @@ impl Btp {
     /// the minimum MTU instead.
     pub fn set_strict_mtu_nego(&self, strict_mtu_nego: bool) {
         self.inner
-            .lock(|inner| inner.borrow_mut().set_strict_mtu_nego(strict_mtu_nego));
+            .lock(|inner| inner.set_strict_mtu_nego(strict_mtu_nego));
     }
 
     /// Set the BTP role.
@@ -144,7 +141,7 @@ impl Btp {
     /// See the [`Btp`] type documentation for the full Peripheral vs Central contract.
     pub fn set_initiator(&self, initiator: bool) {
         self.inner.lock(|inner| {
-            inner.borrow_mut().session.set_initiator(initiator);
+            inner.session.set_initiator(initiator);
 
             // A freshly-flagged initiator has a handshake pending to emit.
             self.outg_notif.notify();
@@ -157,9 +154,7 @@ impl Btp {
     #[allow(dead_code)]
     pub(crate) fn set_timeouts(&self, ack_timeout_secs: u8, conn_idle_timeout_secs: u8) {
         self.inner.lock(|inner| {
-            inner
-                .borrow_mut()
-                .set_timeouts(ack_timeout_secs, conn_idle_timeout_secs);
+            inner.set_timeouts(ack_timeout_secs, conn_idle_timeout_secs);
 
             self.recv_notif.notify();
             self.send_notif.notify();
@@ -169,7 +164,7 @@ impl Btp {
 
     /// Check if the session has timed out due to inactivity (connection timeout).
     pub fn timeout(&self) -> bool {
-        self.inner.lock(|inner| inner.borrow().timeout())
+        self.inner.lock(|inner| inner.timeout())
     }
 
     /// Wait until the session has timed out due to inactivity (connection timeout).
@@ -207,7 +202,7 @@ impl Btp {
         data: &[u8],
     ) -> Result<(), Error> {
         self.inner.lock(|inner| {
-            inner.borrow_mut().process_incoming(gatt_mtu, addr, data)?;
+            inner.process_incoming(gatt_mtu, addr, data)?;
 
             self.recv_notif.notify();
             // A closed or new session drops an SDU left unsent, so a sender may proceed.
@@ -240,8 +235,6 @@ impl Btp {
     /// - `Err` if there was an error during processing the outgoing data.
     pub fn process_outgoing(&self, gatt_mtu: Option<u16>, buf: &mut [u8]) -> Result<usize, Error> {
         self.inner.lock(|inner| {
-            let mut inner = inner.borrow_mut();
-
             let len = inner.process_outgoing(gatt_mtu, buf)?;
 
             if inner.outgoing_sdu.buf.is_empty() {
@@ -270,7 +263,7 @@ impl Btp {
     /// Wait until there is at least one Matter (a.k.a. BTP SDU) packet available for consumption.
     pub async fn wait_available(&self) -> Result<(), Error> {
         loop {
-            let available = self.inner.lock(|inner| inner.borrow().available());
+            let available = self.inner.lock(|inner| inner.available());
 
             if available {
                 break;
@@ -289,7 +282,7 @@ impl Btp {
     pub async fn recv(&self, buf: &mut [u8]) -> Result<(usize, BtAddr), Error> {
         loop {
             let result = self.inner.lock(|inner| {
-                let result = inner.borrow_mut().recv(buf)?;
+                let result = inner.recv(buf)?;
 
                 if result.is_some() {
                     self.outg_notif.notify();
@@ -323,14 +316,12 @@ impl Btp {
     async fn send_to_addr(&self, data: &[u8], addr: Option<BtAddr>) -> Result<(), Error> {
         let addr = addr.ok_or(ErrorCode::NoNetworkInterface)?;
 
-        let timeout_secs = self
-            .inner
-            .lock(|inner| inner.borrow().conn_idle_timeout_secs);
+        let timeout_secs = self.inner.lock(|inner| inner.conn_idle_timeout_secs);
         let mut timeout = pin!(Timer::after_secs(timeout_secs as u64));
 
         loop {
             let sent = self.inner.lock(|inner| {
-                let sent = inner.borrow_mut().send(data, addr)?;
+                let sent = inner.send(data, addr)?;
 
                 if sent {
                     self.outg_notif.notify();
@@ -349,8 +340,7 @@ impl Btp {
                     timeout_secs
                 );
 
-                self.inner
-                    .lock(|inner| inner.borrow_mut().outgoing_sdu.reset());
+                self.inner.lock(|inner| inner.outgoing_sdu.reset());
 
                 break Err(ErrorCode::TxTimeout.into());
             }
@@ -1191,7 +1181,7 @@ mod test {
                 }
             }
 
-            assert!(responder.inner.lock(|inner| inner.borrow().available()));
+            assert!(responder.inner.lock(|inner| inner.available()));
 
             let mut buf = [0u8; 512];
             let (len, addr) = block_on(responder.recv(&mut buf)).unwrap();
