@@ -2979,32 +2979,30 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5be167a7af36ee22fe3115051bc51f6e6c7054c9348e28deb4f49bd6f705a315"
 
 [[package]]
-name = "pin-project-lite"
-version = "0.2.17"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
-
-[[package]]
-name = "pinned-init"
-version = "0.0.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e82ef52a6d0cd8fb1282340a1c6fb773f64cd28332b03f58d5428e821798153d"
+name = "pin-init"
+version = "0.3.0"
+source = "git+https://github.com/Rust-for-Linux/pin-init?rev=fe297c7b77c81be443391e1cf76d087a8337f287#fe297c7b77c81be443391e1cf76d087a8337f287"
 dependencies = [
- "paste",
- "pinned-init-macro",
+ "pin-init-internal",
  "rustc_version 0.4.1",
 ]
 
 [[package]]
-name = "pinned-init-macro"
-version = "0.0.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d449b713caa03c1db93b217633063bb185412bd24e11564db0f326a890d8dad"
+name = "pin-init-internal"
+version = "0.3.0"
+source = "git+https://github.com/Rust-for-Linux/pin-init?rev=fe297c7b77c81be443391e1cf76d087a8337f287#fe297c7b77c81be443391e1cf76d087a8337f287"
 dependencies = [
  "proc-macro2",
  "quote",
  "rustc_version 0.4.1",
+ "syn 2.0.119",
 ]
+
+[[package]]
+name = "pin-project-lite"
+version = "0.2.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
 
 [[package]]
 name = "pio"
@@ -3437,6 +3435,7 @@ dependencies = [
  "esp-rtos",
  "log",
  "panic-rtt-target",
+ "pin-init",
  "portable-atomic",
  "rs-matter",
  "rtt-target",
@@ -3454,6 +3453,7 @@ dependencies = [
  "num",
  "num-derive",
  "num-traits",
+ "pin-init",
  "rs-matter-crypto",
  "rs-matter-tlv",
  "rs-matter-utils",
@@ -3497,6 +3497,7 @@ dependencies = [
  "mbedtls-rs-sys",
  "p256",
  "pbkdf2",
+ "pin-init",
  "primeorder",
  "rand_core 0.10.1",
  "rs-matter-tlv",
@@ -3519,6 +3520,7 @@ dependencies = [
  "log",
  "nix 0.31.3",
  "num",
+ "pin-init",
  "rand_core 0.10.1",
  "rs-matter-bdx",
  "rs-matter-cert",
@@ -3541,6 +3543,7 @@ version = "0.5.1"
 dependencies = [
  "bitflags 2.13.2",
  "defmt 1.1.1",
+ "pin-init",
  "rs-matter-codegen",
  "rs-matter-dm-core",
  "rs-matter-im-core",
@@ -3557,6 +3560,7 @@ dependencies = [
  "defmt 1.1.1",
  "either",
  "log",
+ "pin-init",
  "rand_core 0.10.1",
  "rs-matter-crypto",
  "rs-matter-im-core",
@@ -3571,6 +3575,7 @@ version = "0.5.1"
 dependencies = [
  "defmt 1.1.1",
  "log",
+ "pin-init",
  "rs-matter-crypto",
  "rs-matter-dm-core",
  "rs-matter-im-core",
@@ -3591,6 +3596,7 @@ dependencies = [
  "num-derive",
  "num-traits",
  "num_enum",
+ "pin-init",
  "rs-matter-tlv",
  "rs-matter-utils",
 ]
@@ -3611,6 +3617,7 @@ version = "0.5.1"
 dependencies = [
  "defmt 1.1.1",
  "log",
+ "pin-init",
  "rand_core 0.10.1",
  "rs-matter-cert",
  "rs-matter-crypto",
@@ -3635,6 +3642,7 @@ dependencies = [
  "num",
  "num-derive",
  "num-traits",
+ "pin-init",
  "rs-matter-cert",
  "rs-matter-crypto",
  "rs-matter-dm-core",
@@ -3696,6 +3704,7 @@ dependencies = [
  "defmt 1.1.1",
  "log",
  "num",
+ "pin-init",
  "rand_core 0.10.1",
  "rs-matter-cert",
  "rs-matter-crypto",
@@ -3715,6 +3724,7 @@ dependencies = [
  "cfg-if",
  "defmt 1.1.1",
  "log",
+ "pin-init",
  "rs-matter-crypto",
  "rs-matter-dm",
  "rs-matter-dm-core",
@@ -3738,7 +3748,7 @@ dependencies = [
  "num",
  "num-derive",
  "num-traits",
- "pinned-init",
+ "pin-init",
  "rs-matter-macros",
  "rs-matter-utils",
 ]
@@ -3757,6 +3767,7 @@ dependencies = [
  "num",
  "num-derive",
  "num-traits",
+ "pin-init",
  "rand_core 0.10.1",
  "rs-matter-crypto",
  "rs-matter-dm-core",
@@ -3782,7 +3793,7 @@ dependencies = [
  "log",
  "mutex-traits",
  "num_enum",
- "pinned-init",
+ "pin-init",
 ]
 
 [[package]]

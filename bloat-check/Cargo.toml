@@ -35,7 +35,8 @@ defmt = []
 log = []
 
 [dependencies]
-pin-init = { workspace = true }
+# This standalone workspace uses the same pin-init revision as rs-matter.
+pin-init = { git = "https://github.com/Rust-for-Linux/pin-init", rev = "fe297c7b77c81be443391e1cf76d087a8337f287", default-features = false }
 embassy-futures = "0.1"
 static_cell = "2"
 critical-section = "1"
