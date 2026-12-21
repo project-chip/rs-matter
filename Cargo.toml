@@ -129,7 +129,9 @@ num_enum = { version = "0.7.5", default-features = false }
 openssl = "0.10"
 p256 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"] }
 pbkdf2 = "0.13"
-pinned-init = { version = "0.0.10", default-features = false }
+# pin-init 0.3 is the Rust-for-Linux successor to pinned-init.
+# Use a fixed revision until that API is available on crates.io.
+pin-init = { git = "https://github.com/Rust-for-Linux/pin-init", rev = "fe297c7b77c81be443391e1cf76d087a8337f287", default-features = false }
 primeorder = { version = "0.14", default-features = false }
 qrcodegen-no-heap = "1.8"
 rand = { version = "0.10", default-features = false }

@@ -19,12 +19,12 @@ defmt = ["dep:defmt", "rs-matter-utils/defmt"]
 log = ["dep:log", "rs-matter-utils/log"]
 
 [dependencies]
+pin-init = { workspace = true }
 rs-matter-utils = { workspace = true }
 rs-matter-macros = { workspace = true }
 num = { workspace = true }
 num-derive = { workspace = true }
 num-traits = { workspace = true }
-pinned-init = { workspace = true }
 log = { workspace = true, optional = true }
 defmt = { workspace = true, optional = true }
 

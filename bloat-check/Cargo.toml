@@ -35,6 +35,7 @@ defmt = []
 log = []
 
 [dependencies]
+pin-init = { workspace = true }
 embassy-futures = "0.1"
 static_cell = "2"
 critical-section = "1"

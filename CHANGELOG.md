@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: in-place initialization uses `pin-init` 0.3. Replace `try_init!` with `init!(... ? Error)`. Crates that derive `FromTLV` for structs need a direct dependency on the same `pin-init` because its initialization macro expands to paths in that crate.
 * Fix: `AddOrUpdateWiFiNetwork` answers `CONSTRAINT_ERROR` for an SSID or credentials of an invalid length (#724)
 * Fix: `AddOrUpdateThreadNetwork` answers `OutOfRange` for a dataset that is malformed or lacks the channel, PAN ID, extended PAN ID or network key, and `CONSTRAINT_ERROR` for one over 254 bytes. The `Thread` store refuses such a dataset too (#724)
 * Breaking: `Networks`, `WirelessNetwork` and their helpers return `NetworksError`, now an error type with a `NetworksErrorCode` (#720)

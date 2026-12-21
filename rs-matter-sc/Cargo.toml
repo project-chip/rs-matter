@@ -25,6 +25,7 @@ defmt = ["dep:defmt", "rs-matter-utils/defmt", "rs-matter-tlv/defmt", "rs-matter
 log = ["dep:log", "rs-matter-utils/log", "rs-matter-tlv/log", "rs-matter-crypto/log", "rs-matter-cert/log", "rs-matter-pairing/log", "rs-matter-dm-core/log", "rs-matter-node-core/log", "rs-matter-transport/log"]
 
 [dependencies]
+pin-init = { workspace = true }
 rs-matter-utils = { workspace = true }
 rs-matter-tlv = { workspace = true }
 rs-matter-crypto = { workspace = true }

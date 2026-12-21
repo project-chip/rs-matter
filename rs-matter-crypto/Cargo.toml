@@ -27,6 +27,7 @@ defmt = ["dep:defmt", "mbedtls-rs-sys?/defmt", "rs-matter-utils/defmt", "rs-matt
 log = ["dep:log", "rs-matter-utils/log", "rs-matter-tlv/log"]
 
 [dependencies]
+pin-init = { workspace = true }
 rs-matter-utils = { workspace = true }
 rs-matter-tlv = { workspace = true }
 rand_core = { workspace = true }

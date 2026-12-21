@@ -315,6 +315,7 @@ log = { workspace = true, optional = true }
 defmt = { workspace = true, optional = true }
 
 [dev-dependencies]
+pin-init = { workspace = true }
 log = { workspace = true }
 embassy-sync = { workspace = true }
 rand_core = { workspace = true }

@@ -652,7 +652,7 @@ fn gen_fromtlv_for_struct_named(
                     #[allow(unused_mut)]
                     let mut seq = element.#datatype()?;
 
-                    let init = #krate::__private::try_init!(Self {
+                    let init = #krate::__private::init!(Self {
                         #(#idents <- #types::init_from_tlv(seq.#seq_method(#tags)?),
                         )*
                     }? #krate::__private::TlvError);
@@ -1066,7 +1066,7 @@ mod tests {
                             #[allow(unused_mut)]
                             let mut seq = element.r#struct()?;
 
-                            let init = rs_matter_maybe_renamed::tlv::__private::try_init!(Self {
+                            let init = rs_matter_maybe_renamed::tlv::__private::init!(Self {
                                 field1 <- u8::init_from_tlv(seq.find_ctx(0u8)?),
                                 field2 <- u32::init_from_tlv(seq.find_ctx(1u8)?),
                                 field_opt <- Option::init_from_tlv(seq.find_ctx(2u8)?),

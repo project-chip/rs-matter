@@ -88,6 +88,7 @@ astro-dnssd = ["rs-matter-transport/astro-dnssd"]
 bluer = ["rs-matter-transport/bluer"]
 
 [dependencies]
+pin-init = { workspace = true }
 rs-matter-utils = { workspace = true }
 rs-matter-tlv = { workspace = true }
 rs-matter-crypto = { workspace = true }

@@ -21,5 +21,6 @@ proc-macro2 = { workspace = true }
 proc-macro-crate = { workspace = true }
 
 [dev-dependencies]
+pin-init = { workspace = true }
 assert-tokenstreams-eq = { workspace = true }
 rstest = { workspace = true }

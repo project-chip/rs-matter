@@ -48,7 +48,7 @@ pub use rs_matter_macros::{FromTLV, ToTLV};
 #[doc(hidden)]
 pub mod __private {
     pub use crate::error::{TlvError, TlvErrorCode};
-    pub use rs_matter_utils::init::{into_init, try_init, Init};
+    pub use rs_matter_utils::init::{init, into_init, Init};
 }
 
 pub mod error;
