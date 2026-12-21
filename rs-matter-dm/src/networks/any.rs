@@ -36,7 +36,7 @@ use crate::dm::clusters::thread_diag::{
 use crate::dm::clusters::wifi_diag::{SecurityTypeEnum, WiFiVersionEnum, WifiDiag, WirelessDiag};
 use crate::error::{Error, ErrorCode};
 use crate::tlv::{Nullable, TLVTag, TLVWrite, ToTLV};
-use crate::utils::init::{init_from_closure, Init};
+use crate::utils::init::{init_from_closure, raw_init, Init};
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::MaybeSend;
 
@@ -177,9 +177,7 @@ impl<const N: usize> AnyNetworks<N> {
         unsafe {
             core::ptr::drop_in_place(slot);
 
-            Self::init(net_type)
-                .__init(slot)
-                .unwrap_or_else(|never| match never {});
+            raw_init(slot, Self::init(net_type));
         }
     }
 
@@ -214,8 +212,7 @@ impl<const N: usize> AnyNetworks<N> {
 
         addr_of_mut!((*variant).tag).write(tag);
 
-        init.__init(addr_of_mut!((*variant).networks))
-            .unwrap_or_else(|never| match never {});
+        raw_init(addr_of_mut!((*variant).networks), init);
     }
 }
 
