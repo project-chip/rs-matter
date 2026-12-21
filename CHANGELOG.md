@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* New: the IPK (group key set ID 0) holds up to 3 epoch keys, set with `KeySetWrite`; CASE responder accepts any of them and initiator sends Sigma1 with the second newest (#719)
 * Fix: `AddOrUpdateWiFiNetwork` answers `CONSTRAINT_ERROR` for an SSID or credentials of an invalid length (#724)
 * Fix: `AddOrUpdateThreadNetwork` answers `OutOfRange` for a dataset that is malformed or lacks the channel, PAN ID, extended PAN ID or network key, and `CONSTRAINT_ERROR` for one over 254 bytes. The `Thread` store refuses such a dataset too (#724)
 * Breaking: `Networks`, `WirelessNetwork` and their helpers return `NetworksError`, now an error type with a `NetworksErrorCode` (#720)

@@ -64,6 +64,9 @@ impl<'a> GrpKeyMgmtHandler<'a> {
 /// still has this cluster, and by default keeps one group key set besides the IPK
 /// and one group→keyset map entry per fabric (see [`MAX_GROUP_KEYS_PER_FABRIC`] and
 /// [`MAX_GROUPS_PER_FABRIC`]).
+///
+/// Key set ID 0 is the fabric's IPK, kept on the fabric (see `Fabric::ipks`).
+/// It can be written and read, but not removed.
 impl ClusterHandler for GrpKeyMgmtHandler<'_> {
     const CLUSTER: Cluster<'static> = FULL_CLUSTER.with_attrs(with!(required));
 
@@ -304,8 +307,10 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         let group_key_set_id = key_set.group_key_set_id()?;
         let group_key_security_policy = key_set.group_key_security_policy()?;
 
-        // GroupKeySetID 0 is reserved for IPK
-        if group_key_set_id == 0 {
+        // The IPK has no stored policy and reads back as `TrustFirst`
+        if group_key_set_id == 0
+            && group_key_security_policy != GroupKeySecurityPolicyEnum::TrustFirst
+        {
             return Err(ErrorCode::InvalidCommand.into());
         }
 
@@ -439,7 +444,11 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         ctx.transaction_id().with_state(self.matter, |state| {
             let fabric = state.fabrics.fabric_mut(fab_idx)?;
 
-            fabric.groups_mut().key_set_add(entry)?;
+            if group_key_set_id == 0 {
+                fabric.set_ipk_epoch_keys(ctx.crypto(), &entry.epoch_keys)?;
+            } else {
+                fabric.groups_mut().key_set_add(entry)?;
+            }
 
             // NOTE: Not sure this is a spec-compliant behavor:
             // If the failsafe is armed for our fabric, we'll NOT persist the group key changes until commissioning is complete.
@@ -448,7 +457,10 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                 persist.store(fabric)?;
             }
 
-            self.matter.transport().notify_groups_changed();
+            // The IPK is not a multicast group key
+            if group_key_set_id != 0 {
+                self.matter.transport().notify_groups_changed();
+            }
 
             Ok(())
         })?;
@@ -471,17 +483,16 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
             ctx.transaction_id().with_state(self.matter, |state| {
                 let fabric = state.fabrics.fabric(fab_idx)?;
 
-                // KeySet ID 0 is the IPK (Identity Protection Key); per Matter
-                // Core spec it is always present once the
-                // fabric has been added (`AddNOC`) and is reported here with
-                // its epoch keys redacted to null. The IPK isn't kept in the
-                // generic `key_sets` list — it lives on the fabric directly.
-                // Any other ID is looked up in the per-fabric `key_sets` map.
+                // ID 0 is the IPK, kept on the fabric; an IPK from `AddNOC` reads
+                // with start time 0
                 if group_key_set_id == 0 {
-                    return Ok((
-                        GroupKeySecurityPolicyEnum::TrustFirst,
-                        [Some(0), None, None],
-                    ));
+                    let mut epoch_start_times = [None; GROUP_MAX_EPOCH_KEYS];
+                    for (start_time, key) in epoch_start_times.iter_mut().zip(fabric.ipks().iter())
+                    {
+                        *start_time = Some(*key.epoch_start_time);
+                    }
+
+                    return Ok((GroupKeySecurityPolicyEnum::TrustFirst, epoch_start_times));
                 }
 
                 let entry = fabric
