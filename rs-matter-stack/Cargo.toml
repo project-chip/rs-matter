@@ -119,6 +119,10 @@ futures-lite = { workspace = true }
 name = "drivers"
 required-features = ["std"]
 
+[[test]]
+name = "reports"
+required-features = ["std"]
+
 [lints.rust]
 # `cargo llvm-cov` sets these when measuring coverage (the second one only on nightly)
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage)', 'cfg(coverage_nightly)'] }
