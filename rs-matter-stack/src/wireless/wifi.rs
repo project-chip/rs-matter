@@ -32,6 +32,7 @@ use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm::root_endpoint;
 use rs_matter_dm_core::persist::KvBlobStoreAccess;
 use rs_matter_dm_core::{DataModel, Endpoint};
+use rs_matter_im::ReportDataHandler;
 use rs_matter_transport::network::btp::Btp;
 use rs_matter_transport::network::NoNetwork;
 use rs_matter_utils::error::Error;
@@ -92,7 +93,7 @@ where
 
         self.matter().reset_transport()?;
 
-        let (gen_diag, comm_policy, user) = options.into_parts();
+        let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
         let btp = alloc_init!(self.bump, Btp::init());
 
@@ -107,7 +108,8 @@ where
                 kv,
                 &gen_diag,
                 &comm_policy,
-                user
+                user,
+                reports
             )
         );
 
@@ -152,7 +154,7 @@ where
 
         self.matter().reset_transport()?;
 
-        let (gen_diag, comm_policy, user) = options.into_parts();
+        let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
         let btp = alloc_init!(self.bump, Btp::init());
 
@@ -167,7 +169,8 @@ where
                 kv,
                 &gen_diag,
                 &comm_policy,
-                user
+                user,
+                reports
             )
         );
 
@@ -222,7 +225,7 @@ where
 
         self.matter().reset_transport()?;
 
-        let (gen_diag, comm_policy, user) = options.into_parts();
+        let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
         let net_task = pin_alloc!(
             self.bump,
@@ -234,7 +237,8 @@ where
                 kv,
                 &gen_diag,
                 &comm_policy,
-                user
+                user,
+                reports
             )
         );
 
@@ -242,7 +246,7 @@ where
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn wifi_oper_task<'t, W, C, H, K, U>(
+    fn wifi_oper_task<'t, W, C, H, K, U, R>(
         &'t self,
         networks: &'t mut S::Store,
         wifi: &'t mut W,
@@ -252,6 +256,7 @@ where
         gen_diag: &'t dyn GenDiag,
         comm_policy: &'t dyn CommPolicy,
         mut user: U,
+        reports: R,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
     where
         W: WifiDriver,
@@ -259,6 +264,7 @@ where
         H: DataModel + 't,
         K: KvBlobStoreAccess + 't,
         U: UserTask + 't,
+        R: ReportDataHandler + 't,
     {
         // This builds the task of the operational phase of `wifi_no_coex_task`, with the same
         // types, so that a firmware that runs both, commissioned and not, compiles the
@@ -277,6 +283,7 @@ where
                     _,
                     _,
                     _,
+                    _,
                     <W as WifiDriver>::NetCtl<'_>,
                 > {
                     stack: self,
@@ -287,6 +294,7 @@ where
                     handler: &handler,
                     kv: &kv,
                     user_task: &mut user,
+                    reports: &reports,
                     net_type: NetworkType::Wifi,
                     btp: None,
                     _network: PhantomData::<fn() -> wireless::Wifi>,
@@ -342,7 +350,7 @@ where
 
         self.matter().reset_transport()?;
 
-        let (gen_diag, comm_policy, user) = options.into_parts();
+        let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
         let net_task = pin_alloc!(
             self.bump,
@@ -353,7 +361,8 @@ where
                 kv,
                 &gen_diag,
                 &comm_policy,
-                user
+                user,
+                reports
             )
         );
 
@@ -361,7 +370,7 @@ where
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn wifi_no_net_comm_task<'t, W, C, H, K, U>(
+    fn wifi_no_net_comm_task<'t, W, C, H, K, U, R>(
         &'t self,
         wifi: &'t mut W,
         crypto: C,
@@ -370,6 +379,7 @@ where
         gen_diag: &'t dyn GenDiag,
         comm_policy: &'t dyn CommPolicy,
         user: U,
+        reports: R,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
     where
         W: WifiNoNetCommDriver + 't,
@@ -377,6 +387,7 @@ where
         H: DataModel + 't,
         K: KvBlobStoreAccess + 't,
         U: UserTask + 't,
+        R: ReportDataHandler + 't,
     {
         WifiNoNetCommDriver::run(
             wifi,
@@ -388,12 +399,13 @@ where
                 handler,
                 kv,
                 user_task: user,
+                reports,
             },
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn wifi_coex_task<'t, W, C, H, K, U>(
+    fn wifi_coex_task<'t, W, C, H, K, U, R>(
         &'t self,
         networks: &'t mut S::Store,
         btp: &'t Btp,
@@ -404,6 +416,7 @@ where
         gen_diag: &'t dyn GenDiag,
         comm_policy: &'t dyn CommPolicy,
         mut user: U,
+        reports: R,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
     where
         W: WifiCoexDriver,
@@ -411,15 +424,16 @@ where
         H: DataModel + 't,
         K: KvBlobStoreAccess + 't,
         U: UserTask + 't,
+        R: ReportDataHandler + 't,
     {
         // The coex task never builds a `WirelessNetCtl` chain via `Q`, so its
         // phantom net-ctl type is an irrelevant placeholder.
         // `&kv` is also lent to the driver so it can persist its own state.
-        // Borrows `crypto`, `handler`, `kv` and `user` like `wifi_oper_task`, so that a
+        // Borrows `crypto`, `handler`, `kv`, `user` and `reports` like `wifi_oper_task`, so that a
         // firmware that runs both, commissioned and not, compiles the operational stack once.
         async move {
             wifi.run(
-                MatterStackWirelessTask::<'_, _, _, _, _, _, _, _, _, NoopWirelessNetCtl> {
+                MatterStackWirelessTask::<'_, _, _, _, _, _, _, _, _, _, NoopWirelessNetCtl> {
                     stack: self,
                     gen_diag,
                     comm_policy,
@@ -428,6 +442,7 @@ where
                     handler: &handler,
                     kv: &kv,
                     user_task: &mut user,
+                    reports: &reports,
                     net_type: NetworkType::Wifi,
                     btp: Some(btp),
                     _network: PhantomData::<fn() -> wireless::Wifi>,
@@ -439,7 +454,7 @@ where
     }
 
     #[allow(clippy::manual_async_fn, clippy::too_many_arguments)]
-    fn wifi_no_coex_task<'t, W, C, H, K, U>(
+    fn wifi_no_coex_task<'t, W, C, H, K, U, R>(
         &'t self,
         networks: &'t mut S::Store,
         btp: &'t Btp,
@@ -450,6 +465,7 @@ where
         gen_diag: &'t dyn GenDiag,
         comm_policy: &'t dyn CommPolicy,
         mut user: U,
+        reports: R,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
     where
         W: WifiDriver + GattDriver + 't,
@@ -457,6 +473,7 @@ where
         H: DataModel + 't,
         K: KvBlobStoreAccess + 't,
         U: UserTask + 't,
+        R: ReportDataHandler + 't,
     {
         async move {
             loop {
@@ -484,6 +501,7 @@ where
                             _,
                             _,
                             _,
+                            _,
                             <W as WifiDriver>::NetCtl<'_>,
                         > {
                             stack: self,
@@ -494,6 +512,7 @@ where
                             handler: &handler,
                             kv: &kv,
                             user_task: &mut user,
+                            reports: &reports,
                             net_type: NetworkType::Wifi,
                             btp: Some(btp),
                             _network: PhantomData::<fn() -> wireless::Wifi>,
@@ -517,6 +536,7 @@ where
                             _,
                             _,
                             _,
+                            _,
                             <W as WifiDriver>::NetCtl<'_>,
                         > {
                             stack: self,
@@ -527,6 +547,7 @@ where
                             handler: &handler,
                             kv: &kv,
                             user_task: &mut user,
+                            reports: &reports,
                             net_type: NetworkType::Wifi,
                             btp: Some(btp),
                             _network: PhantomData::<fn() -> wireless::Wifi>,
@@ -829,8 +850,8 @@ where
     }
 }
 
-impl<'a, const B: usize, S, E, C, H, K, U, Q> GattTask
-    for MatterStackWirelessTask<'a, B, wireless::Wifi, S, E, C, H, K, U, Q>
+impl<'a, const B: usize, S, E, C, H, K, U, R, Q> GattTask
+    for MatterStackWirelessTask<'a, B, wireless::Wifi, S, E, C, H, K, U, R, Q>
 where
     S: StackNetwork,
     E: Embedding,
@@ -838,6 +859,7 @@ where
     H: DataModel,
     K: KvBlobStoreAccess,
     U: MaybeSend,
+    R: ReportDataHandler,
     Q: NetCtl + WifiDiag + NetChangeNotif,
 {
     async fn run<P>(&mut self, peripheral: P) -> Result<(), Error>
@@ -868,9 +890,12 @@ where
         );
         // The Network Commissioning handler keeps its connection manager dormant
         // while not commissioned, and the commissioning net-ctl defers connects.
-        let im = self
-            .stack
-            .im(&self.crypto, (&self.handler, combined), &self.kv);
+        let im = self.stack.im(
+            &self.crypto,
+            (&self.handler, combined),
+            &self.kv,
+            &self.reports,
+        );
 
         let mut btp_task = pin!(self
             .stack
@@ -882,8 +907,8 @@ where
     }
 }
 
-impl<'a, const B: usize, S, E, C, H, K, X, Z> WifiTask
-    for MatterStackWirelessTask<'a, B, wireless::Wifi, S, E, C, H, K, X, Z>
+impl<'a, const B: usize, S, E, C, H, K, X, R, Z> WifiTask
+    for MatterStackWirelessTask<'a, B, wireless::Wifi, S, E, C, H, K, X, R, Z>
 where
     S: StackNetwork,
     E: Embedding,
@@ -891,6 +916,7 @@ where
     H: DataModel,
     K: KvBlobStoreAccess,
     X: UserTask,
+    R: ReportDataHandler,
     Z: NetCtl + WifiDiag + NetChangeNotif,
 {
     async fn run<T, N, Q, D>(
@@ -953,9 +979,12 @@ where
             &self.handler,
             self.crypto.weak_rand()?,
         );
-        let im = self
-            .stack
-            .im(&self.crypto, (&self.handler, combined), &self.kv);
+        let im = self.stack.im(
+            &self.crypto,
+            (&self.handler, combined),
+            &self.kv,
+            &self.reports,
+        );
 
         let stack = &self.stack;
 
@@ -980,8 +1009,8 @@ where
     }
 }
 
-impl<const B: usize, S, E, C, H, K, X> WifiNoNetCommTask
-    for MatterStackNoNetCommTask<'_, B, S, E, C, H, K, X>
+impl<const B: usize, S, E, C, H, K, X, R> WifiNoNetCommTask
+    for MatterStackNoNetCommTask<'_, B, S, E, C, H, K, X, R>
 where
     S: StackNetwork,
     E: Embedding,
@@ -989,6 +1018,7 @@ where
     H: DataModel,
     K: KvBlobStoreAccess,
     X: UserTask,
+    R: ReportDataHandler,
 {
     async fn run<T, N, D, M>(
         &mut self,
@@ -1016,9 +1046,12 @@ where
             &self.handler,
             self.crypto.weak_rand()?,
         );
-        let im = self
-            .stack
-            .im(&self.crypto, (&self.handler, combined), &self.kv);
+        let im = self.stack.im(
+            &self.crypto,
+            (&self.handler, combined),
+            &self.kv,
+            &self.reports,
+        );
 
         let stack = &self.stack;
 
@@ -1080,8 +1113,8 @@ where
     }
 }
 
-impl<'a, const B: usize, S, E, C, H, K, X, Z> WifiCoexTask
-    for MatterStackWirelessTask<'a, B, wireless::Wifi, S, E, C, H, K, X, Z>
+impl<'a, const B: usize, S, E, C, H, K, X, R, Z> WifiCoexTask
+    for MatterStackWirelessTask<'a, B, wireless::Wifi, S, E, C, H, K, X, R, Z>
 where
     S: StackNetwork,
     E: Embedding,
@@ -1089,6 +1122,7 @@ where
     H: DataModel,
     K: KvBlobStoreAccess,
     X: UserTask,
+    R: ReportDataHandler,
     Z: NetCtl + WifiDiag + NetChangeNotif,
 {
     async fn run<T, N, Q, D, G>(
@@ -1127,9 +1161,12 @@ where
             &self.handler,
             self.crypto.weak_rand()?,
         );
-        let im = self
-            .stack
-            .im(&self.crypto, (&self.handler, combined), &self.kv);
+        let im = self.stack.im(
+            &self.crypto,
+            (&self.handler, combined),
+            &self.kv,
+            &self.reports,
+        );
 
         let stack = &self.stack;
         let bump = &stack.bump;
