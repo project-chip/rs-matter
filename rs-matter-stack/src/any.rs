@@ -492,7 +492,7 @@ where
         U: UserTask + 't,
         R: ReportDataHandler + 't,
     {
-        // Borrows `crypto`, `handler`, `kv` and `user` like `any_oper_task`, so that a firmware
+        // Borrows `crypto`, `handler`, `kv`, `user` and `reports` like `any_oper_task`, so that a firmware
         // that runs both, commissioned and not, compiles the operational stack once.
         async move {
             let task =

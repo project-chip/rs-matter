@@ -429,7 +429,7 @@ where
         // The coex task never builds a `WirelessNetCtl` chain via `Q`, so its
         // phantom net-ctl type is an irrelevant placeholder.
         // `&kv` is also lent to the driver so it can persist its own state.
-        // Borrows `crypto`, `handler`, `kv` and `user` like `thread_oper_task`, so that a
+        // Borrows `crypto`, `handler`, `kv`, `user` and `reports` like `thread_oper_task`, so that a
         // firmware that runs both, commissioned and not, compiles the operational stack once.
         async move {
             thread

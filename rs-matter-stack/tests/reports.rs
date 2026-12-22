@@ -25,7 +25,6 @@
 use core::future::{pending, ready, Future};
 use core::net::{Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4};
 use core::num::NonZeroU8;
-use core::sync::atomic::{AtomicI32, Ordering};
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -81,7 +80,8 @@ const TEMPERATURE: Cluster<'static> = temperature_measurement::FULL_CLUSTER;
 #[test]
 fn a_stack_node_hears_the_reports_of_its_subscription() {
     let outcome = subscribe(true);
-    assert_eq!(outcome.heard, Some(2230));
+    // The second change is reported only if the publisher kept the subscription after the first.
+    assert_eq!(outcome.heard, Some(2310));
     assert_eq!(
         outcome.subscriptions, 1,
         "the publisher dropped the subscription"
@@ -104,7 +104,7 @@ struct Outcome {
 }
 
 /// Run the stack node with or without `Options::reports`, subscribe it to the server's
-/// temperature, and change it to 22.30.
+/// temperature, and change it to 22.30 (and, with the handler, to 23.10 once that is heard).
 fn subscribe(with_handler: bool) -> Outcome {
     on_big_stack(move || {
         let crypto = test_only_crypto();
@@ -230,19 +230,25 @@ fn subscribe(with_handler: bool) -> Outcome {
             assert_eq!(subscriptions(), 1);
 
             // A change after the subscription is established: a report on a new exchange.
-            sensor.value.store(2230, Ordering::Relaxed);
-            sensor.dataver.changed();
-            server_im.notify_attr_changed(
-                SENSOR_ENDPOINT,
-                TEMPERATURE.id,
-                AttributeId::MeasuredValue as _,
-            );
+            let change = |value| {
+                *sensor.value.lock().unwrap() = value;
+                sensor.dataver.changed();
+                server_im.notify_attr_changed(
+                    SENSOR_ENDPOINT,
+                    TEMPERATURE.id,
+                    AttributeId::MeasuredValue as _,
+                );
+            };
 
             if with_handler {
-                let _ = select(heard.arrived.wait(), Timer::after(Duration::from_secs(2))).await;
-                // The report's exchange is still closing as the handler runs.
-                Timer::after(Duration::from_millis(500)).await;
+                // The second change is reported only if the publisher kept the subscription.
+                for value in [2230, 2310] {
+                    change(value);
+                    let _ =
+                        select(heard.arrived.wait(), Timer::after(Duration::from_secs(2))).await;
+                }
             } else {
+                change(2230);
                 // Until the publisher drops the subscription, or for a while.
                 for _ in 0..100 {
                     if subscriptions() == 0 {
@@ -277,14 +283,14 @@ fn subscribe(with_handler: bool) -> Outcome {
 
 /// The server's temperature.
 struct Sensor {
-    value: AtomicI32,
+    value: Mutex<i16>,
     dataver: Dataver,
 }
 
 impl Sensor {
     fn new(value: i16) -> Self {
         Self {
-            value: AtomicI32::new(value.into()),
+            value: Mutex::new(value),
             dataver: Dataver::new(1),
         }
     }
@@ -302,7 +308,7 @@ impl temperature_measurement::ClusterHandler for &Sensor {
     }
 
     fn measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
-        Ok(Nullable::some(self.value.load(Ordering::Relaxed) as i16))
+        Ok(Nullable::some(*self.value.lock().unwrap()))
     }
 
     fn min_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
