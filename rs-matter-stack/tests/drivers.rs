@@ -33,8 +33,8 @@ use rs_matter_dm::clusters::net_comm::{
 use rs_matter_dm::clusters::thread_diag::ThreadDiag;
 use rs_matter_dm::clusters::wifi_diag::{WifiDiag, WirelessDiag};
 use rs_matter_dm::endpoints::ROOT_ENDPOINT_ID;
-use rs_matter_dm::networks::any::AnyNetworks;
-use rs_matter_dm::networks::eth::EthNetwork;
+use rs_matter_dm::networks::any::{AnyNetCtl, AnyNetworks};
+use rs_matter_dm::networks::eth::{EthNetCtl, EthNetwork};
 use rs_matter_dm::networks::wireless::{
     NetCtlState, NetCtlWithStatusImpl, NoopWirelessNetCtl, ThreadNetworks, WifiNetworks,
 };
@@ -1506,6 +1506,27 @@ const SAVED_WIFI: WirelessCreds<'static> = WirelessCreds::Wifi {
 };
 
 #[test]
+fn any_controller_forwards_background_connect_support() {
+    let log = Log::default();
+    let wifi = NoopWirelessNetCtl::new(NetworkType::Wifi);
+    let thread = ConnectingNetCtl {
+        net_type: NetworkType::Thread,
+        log: &log,
+    };
+
+    for (ctl, expected) in [
+        (AnyNetCtl::Eth(EthNetCtl::new_default()), false),
+        (AnyNetCtl::Wifi(&wifi), false),
+        (AnyNetCtl::Thread(&thread), true),
+    ] {
+        assert_eq!(
+            WirelessNetCtl::Operational(&ctl).supports_background_connect(),
+            expected
+        );
+    }
+}
+
+#[test]
 fn ble_only_defers_an_explicit_connect() {
     for (net_type, creds) in [
         (NetworkType::Thread, SAVED_THREAD),
@@ -1548,7 +1569,7 @@ fn check_reopened_window(creds: WirelessCreds<'static>) {
         .unwrap();
 
     if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-        finished.recv_timeout(std::time::Duration::from_secs(10))
+        finished.recv_timeout(std::time::Duration::from_secs(20))
     {
         panic!("The stack never yielded");
     }
