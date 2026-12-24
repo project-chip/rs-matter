@@ -1185,17 +1185,12 @@ impl<'a> Matter<'a> {
                 *state.reboot_count = 0;
                 *state.operational_hours = 0;
 
-                result
-                    .and(
-                        store
-                            .remove(REBOOT_COUNT_KEY, buf)
-                            .map_err(|err| -> Error { err.into() }),
-                    )
-                    .and(
-                        store
-                            .remove(OPERATIONAL_HOURS_KEY, buf)
-                            .map_err(|err| -> Error { err.into() }),
-                    )
+                result.and(
+                    store
+                        .remove(REBOOT_COUNT_KEY, buf)
+                        .and(store.remove(OPERATIONAL_HOURS_KEY, buf))
+                        .map_err(|err| -> Error { err.into() }),
+                )
             })
         });
 
@@ -1751,6 +1746,7 @@ pub mod test {
 
         assert_eq!(matter.reboot_count(), 0);
         assert!(!store.contains_key(REBOOT_COUNT_KEY));
+        assert_eq!(boot().reboot_count(), 1);
 
         // Persisting it before the reboot does not bring the old count back.
         matter.persist_reboot_count(&kv).unwrap();
