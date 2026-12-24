@@ -1153,9 +1153,9 @@ impl<'a> Matter<'a> {
     }
 
     /// Factory-reset the `Matter` persistable state by removing all fabrics and
-    /// resetting the basic info settings, the RTC state, the operational hours
-    /// and (if compiled in) the CASE resumption cache and the group data message
-    /// counter - both in-memory and in the provided KV store.
+    /// resetting the basic info settings, the RTC state, the reboot count, the
+    /// operational hours and (if compiled in) the CASE resumption cache and the
+    /// group data message counter - both in-memory and in the provided KV store.
     ///
     /// The counterpart of [`Matter::startup`]. Call when the node is
     /// factory-reset, alongside
@@ -1182,13 +1182,20 @@ impl<'a> Matter<'a> {
                 #[cfg(feature = "groups")]
                 let result = result.and(state.sessions.reset_persist(&mut store, buf));
 
+                *state.reboot_count = 0;
                 *state.operational_hours = 0;
 
-                result.and(
-                    store
-                        .remove(OPERATIONAL_HOURS_KEY, buf)
-                        .map_err(|err| -> Error { err.into() }),
-                )
+                result
+                    .and(
+                        store
+                            .remove(REBOOT_COUNT_KEY, buf)
+                            .map_err(|err| -> Error { err.into() }),
+                    )
+                    .and(
+                        store
+                            .remove(OPERATIONAL_HOURS_KEY, buf)
+                            .map_err(|err| -> Error { err.into() }),
+                    )
             })
         });
 
@@ -1571,7 +1578,7 @@ pub mod test {
     use crate::error::Error;
     #[cfg(feature = "groups")]
     use crate::persist::{KvBlobStore, PersistError, PersistErrorCode};
-    use crate::persist::{KvBlobStoreAccess, OPERATIONAL_HOURS_KEY};
+    use crate::persist::{KvBlobStoreAccess, OPERATIONAL_HOURS_KEY, REBOOT_COUNT_KEY};
     use crate::persist::{MemKv, MemKvBlobStore};
     use crate::tlv::{TLVTag, ToTLV};
     use crate::utils::storage::WriteBuf;
@@ -1720,6 +1727,34 @@ pub mod test {
 
         assert_eq!(matter.total_operational_hours(), 0);
         assert!(!store.contains_key(OPERATIONAL_HOURS_KEY));
+    }
+
+    #[test]
+    fn factory_reset_resets_the_reboot_count() {
+        let store = MemKvBlobStore::default();
+        let kv = MemKv::new(store.clone());
+
+        let boot = || {
+            let matter = test_matter();
+            matter.startup(&kv).unwrap();
+            matter
+        };
+
+        boot().persist_reboot_count(&kv).unwrap();
+
+        let matter = boot();
+        assert_eq!(matter.reboot_count(), 2);
+        matter.persist_reboot_count(&kv).unwrap();
+        assert!(store.contains_key(REBOOT_COUNT_KEY));
+
+        matter.factory_reset(&kv).unwrap();
+
+        assert_eq!(matter.reboot_count(), 0);
+        assert!(!store.contains_key(REBOOT_COUNT_KEY));
+
+        // Persisting it before the reboot does not bring the old count back.
+        matter.persist_reboot_count(&kv).unwrap();
+        assert_eq!(boot().reboot_count(), 1);
     }
 
     /// An in-memory [`KvBlobStore`](crate::persist::KvBlobStore) for the
