@@ -27,13 +27,17 @@ use std::sync::Mutex;
 use rs_matter_crypto::test_only_crypto;
 use rs_matter_dm::clusters::gen_comm::{CommPolicy, RegulatoryLocationTypeEnum};
 use rs_matter_dm::clusters::gen_diag::{GenDiag, InterfaceTypeEnum, NetifDiag, NetifInfo};
-use rs_matter_dm::clusters::net_comm::{NetworkType, Networks};
+use rs_matter_dm::clusters::net_comm::{
+    store_networks, NetCtl, NetCtlError, NetworkScanInfo, NetworkType, Networks, WirelessCreds,
+};
 use rs_matter_dm::clusters::thread_diag::ThreadDiag;
 use rs_matter_dm::clusters::wifi_diag::{WifiDiag, WirelessDiag};
 use rs_matter_dm::endpoints::ROOT_ENDPOINT_ID;
-use rs_matter_dm::networks::any::AnyNetworks;
-use rs_matter_dm::networks::eth::EthNetwork;
-use rs_matter_dm::networks::wireless::{NoopWirelessNetCtl, ThreadNetworks, WifiNetworks};
+use rs_matter_dm::networks::any::{AnyNetCtl, AnyNetworks};
+use rs_matter_dm::networks::eth::{EthNetCtl, EthNetwork};
+use rs_matter_dm::networks::wireless::{
+    NetCtlState, NetCtlWithStatusImpl, NoopWirelessNetCtl, ThreadNetworks, WifiNetworks,
+};
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm_core::persist::{KvBlobStore, MemKvBlobStore, NETWORKS_KEY};
 use rs_matter_dm_core::{Async, EmptyHandler, Node};
@@ -45,13 +49,14 @@ use rs_matter_stack::any::{AnyDriver, AnyNetDriver};
 use rs_matter_stack::ble::GattPeripheral;
 use rs_matter_stack::eth::{EthernetDriver, EthernetTask, PreexistingEthernet};
 use rs_matter_stack::net::{NetSocket, NetStack, NetTcpStack};
+use rs_matter_stack::network::StackNetwork;
 use rs_matter_stack::tcp::{
     NoTcp, TcpConfig, TcpNetwork, TcpNetworkBuffers, TcpNetworkRead, TcpNetworkSocket,
     TcpNetworkSockets, TcpNetworkWrite,
 };
 use rs_matter_stack::wireless::{
     GattDriver, GattTask, PreexistingWireless, ThreadCoexDriver, ThreadCoexTask, ThreadDriver,
-    ThreadTask, WifiCoexDriver, WifiCoexTask, WifiDriver, WifiTask,
+    ThreadTask, WifiCoexDriver, WifiCoexTask, WifiDriver, WifiTask, WirelessNetCtl,
 };
 use rs_matter_stack::{MatterStack, Options, RunOptions, UserTask};
 use rs_matter_transport::network::btp::{AdvData, Btp};
@@ -400,6 +405,46 @@ impl GattPeripheral for FakeGatt<'_> {
     ) -> Result<(), Error> {
         self.0.event("gatt running");
 
+        pending().await
+    }
+}
+
+/// The operational radio connects immediately and stays attached until BLE takes over.
+struct ConnectingNetCtl<'a> {
+    net_type: NetworkType,
+    log: &'a Log,
+}
+
+impl NetCtl for ConnectingNetCtl<'_> {
+    fn net_type(&self) -> NetworkType {
+        self.net_type
+    }
+
+    async fn scan<F>(&self, _: Option<&[u8]>, _: F) -> Result<(), NetCtlError>
+    where
+        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+    {
+        unreachable!()
+    }
+
+    async fn connect(&self, creds: &WirelessCreds<'_>) -> Result<(), NetCtlError> {
+        self.net_type.check_creds(creds)?;
+        self.log.event("connect");
+        Ok(())
+    }
+}
+
+impl WirelessDiag for ConnectingNetCtl<'_> {
+    fn connected(&self) -> Result<bool, Error> {
+        Ok(self.log.events.lock().unwrap().last() == Some(&"connect"))
+    }
+}
+
+impl ThreadDiag for ConnectingNetCtl<'_> {}
+impl WifiDiag for ConnectingNetCtl<'_> {}
+
+impl NetChangeNotif for ConnectingNetCtl<'_> {
+    async fn wait_changed(&self) {
         pending().await
     }
 }
@@ -1446,6 +1491,180 @@ fn non_concurrent_hands_the_radio_back_when_the_commissioning_fails() {
 
         assert_eq!(log.events(), vec!["thread up", "ble up", "gatt running"]);
     });
+}
+
+const SAVED_THREAD: WirelessCreds<'static> = WirelessCreds::Thread {
+    // Channel, PAN ID, extended PAN ID and network key
+    dataset_tlv: &[
+        0, 3, 0, 0, 15, 1, 2, 0x12, 0x34, 2, 8, 1, 2, 3, 4, 5, 6, 7, 8, 5, 16, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ],
+};
+const SAVED_WIFI: WirelessCreds<'static> = WirelessCreds::Wifi {
+    ssid: b"test",
+    pass: b"password",
+};
+
+#[test]
+fn any_controller_forwards_background_connect_support() {
+    let log = Log::default();
+    let wifi = NoopWirelessNetCtl::new(NetworkType::Wifi);
+    let thread = ConnectingNetCtl {
+        net_type: NetworkType::Thread,
+        log: &log,
+    };
+
+    for (ctl, expected) in [
+        (AnyNetCtl::Eth(EthNetCtl::new_default()), false),
+        (AnyNetCtl::Wifi(&wifi), false),
+        (AnyNetCtl::Thread(&thread), true),
+    ] {
+        assert_eq!(
+            WirelessNetCtl::Operational(&ctl).supports_background_connect(),
+            expected
+        );
+    }
+}
+
+#[test]
+fn ble_only_defers_an_explicit_connect() {
+    for (net_type, creds) in [
+        (NetworkType::Thread, SAVED_THREAD),
+        (NetworkType::Wifi, SAVED_WIFI),
+    ] {
+        let state = NetCtlState::new_with_mutex();
+        let ctl = NetCtlWithStatusImpl::new(
+            &state,
+            WirelessNetCtl::<NoopWirelessNetCtl>::Commissioning(net_type),
+        );
+
+        assert!(!ctl.supports_background_connect());
+        futures_lite::future::block_on(ctl.connect(&creds)).unwrap();
+        state.lock(|state| {
+            assert!(state.is_prov_ready());
+            assert_eq!(state.network_id.as_slice(), creds.id().unwrap());
+        });
+    }
+}
+
+#[test]
+fn non_concurrent_thread_reopens_with_a_saved_network() {
+    check_reopened_window(SAVED_THREAD);
+}
+
+#[test]
+fn non_concurrent_wifi_reopens_with_a_saved_network() {
+    check_reopened_window(SAVED_WIFI);
+}
+
+// The original loop never yielded, so a timer on the stack's executor cannot bound this test.
+fn check_reopened_window(creds: WirelessCreds<'static>) {
+    let (done, finished) = std::sync::mpsc::channel();
+    let worker = std::thread::Builder::new()
+        .stack_size(16 * 1024 * 1024)
+        .spawn(move || {
+            futures_lite::future::block_on(reopen_window(creds));
+            done.send(()).unwrap();
+        })
+        .unwrap();
+
+    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+        finished.recv_timeout(std::time::Duration::from_secs(20))
+    {
+        panic!("The stack never yielded");
+    }
+    worker.join().unwrap();
+}
+
+async fn reopen_window(creds: WirelessCreds<'_>) {
+    let log = Log::default();
+    let crypto = test_only_crypto();
+    let radio = |net_type| {
+        PreexistingWireless::new(
+            FakeNetStack(&log),
+            &FakeNetif,
+            ConnectingNetCtl {
+                net_type,
+                log: &log,
+            },
+            BuiltinMdns::new(),
+            FakeGatt(&log),
+        )
+    };
+
+    match creds {
+        WirelessCreds::Thread { .. } => {
+            let stack =
+                ThreadMatterStack::<BUMP_SIZE>::new(&TEST_DEV_DET, TEST_DEV_COMM, &TEST_DEV_ATT);
+            let store = paired_device(&stack, &creds).await;
+            let run = stack.run_thread_no_coex(
+                radio(NetworkType::Thread),
+                &crypto,
+                (ANY_THREAD_NODE, EmptyHandler),
+                stack.kv(store),
+                (),
+            );
+            exercise_window(&stack, &log, run).await;
+        }
+        WirelessCreds::Wifi { .. } => {
+            let stack =
+                WifiMatterStack::<BUMP_SIZE>::new(&TEST_DEV_DET, TEST_DEV_COMM, &TEST_DEV_ATT);
+            let store = paired_device(&stack, &creds).await;
+            let run = stack.run_wifi_no_coex(
+                radio(NetworkType::Wifi),
+                &crypto,
+                (ANY_WIFI_NODE, EmptyHandler),
+                stack.kv(store),
+                (),
+            );
+            exercise_window(&stack, &log, run).await;
+        }
+    }
+}
+
+async fn paired_device<S: StackNetwork>(
+    stack: &MatterStack<'_, BUMP_SIZE, S>,
+    creds: &WirelessCreds<'_>,
+) -> MemKvBlobStore {
+    let mut store = MemKvBlobStore::new();
+    stack.startup(test_only_crypto(), &mut store).await.unwrap();
+    stack.matter().with_state(|state| {
+        state.fabrics.add_with_post_init(|_| Ok(())).unwrap();
+    });
+    stack.matter().close_comm_window(&()).unwrap();
+    stack
+        .networks(|networks| {
+            networks.add_or_update(creds).unwrap();
+            networks.set_managed(true).unwrap();
+            store_networks(networks, NETWORKS_KEY, stack.kv(&mut store)).unwrap();
+        })
+        .await;
+    store
+}
+
+async fn exercise_window<S: StackNetwork>(
+    stack: &MatterStack<'_, BUMP_SIZE, S>,
+    log: &Log,
+    run: impl Future<Output = Result<(), Error>>,
+) {
+    let mut run = core::pin::pin!(run);
+    assert!(run_for(&mut run, 200).await.is_none());
+    assert_eq!(log.events(), ["connect"]);
+
+    stack
+        .open_basic_comm_window(test_only_crypto(), &())
+        .unwrap();
+    // A spurious deferred connect stops BLE after a one-second poll and a two-second delay.
+    assert!(run_for(&mut run, 4_000).await.is_none());
+    assert!(stack
+        .matter()
+        .comm_window_state()
+        .is_open_on_all_transports());
+    assert_eq!(log.events(), ["connect", "gatt running"]);
+
+    stack.matter().close_comm_window(&()).unwrap();
+    assert!(run_for(&mut run, 200).await.is_none());
+    assert_eq!(log.events(), ["connect", "gatt running", "connect"]);
 }
 
 /// Leave the commissioned stack as non-concurrent commissioning leaves it after the handover

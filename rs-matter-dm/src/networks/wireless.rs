@@ -757,6 +757,10 @@ impl net_comm::NetCtl for NoopWirelessNetCtl {
         self.0
     }
 
+    fn supports_background_connect(&self) -> bool {
+        false
+    }
+
     fn set_enabled(&self, _enabled: bool) -> Result<(), Error> {
         Ok(())
     }
@@ -942,6 +946,10 @@ where
 {
     fn net_type(&self) -> NetworkType {
         self.net_ctl.net_type()
+    }
+
+    fn supports_background_connect(&self) -> bool {
+        self.net_ctl.supports_background_connect()
     }
 
     fn connect_max_time_seconds(&self) -> u8 {

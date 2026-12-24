@@ -394,6 +394,17 @@ pub trait NetCtl: MaybeSendSync {
     /// Return the network type of the implementation
     fn net_type(&self) -> NetworkType;
 
+    /// Whether the Network Commissioning handler may connect to saved networks in the
+    /// background. The handler checks this once when it starts.
+    ///
+    /// Defaults to `true` for wireless interfaces and `false` for Ethernet. Controllers
+    /// that only defer connections (e.g. during BLE-only commissioning) must return
+    /// `false` so only an explicit `ConnectNetwork` command requests a handoff.
+    /// Wrappers should forward this method to the underlying controller.
+    fn supports_background_connect(&self) -> bool {
+        self.net_type() != NetworkType::Ethernet
+    }
+
     /// Return the maximum time in seconds for connecting to a network with `ConnectNetwork`,
     /// retries included
     ///
@@ -488,6 +499,10 @@ where
 {
     fn net_type(&self) -> NetworkType {
         (*self).net_type()
+    }
+
+    fn supports_background_connect(&self) -> bool {
+        (*self).supports_background_connect()
     }
 
     fn connect_max_time_seconds(&self) -> u8 {
@@ -991,8 +1006,8 @@ where
     }
 
     async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
-        if self.net_ctl.net_type() == NetworkType::Ethernet {
-            // Nothing to manage for a wired interface
+        if !self.net_ctl.supports_background_connect() {
+            // Wired interfaces and controllers that defer connections need no manager.
             return core::future::pending().await;
         }
 
