@@ -55,8 +55,12 @@ use crate::Matter;
 pub struct NocGenerator<'a> {
     /// Private key that signs each NOC's `signature` field.
     signing_privkey: CanonPkcSecretKeyRef<'a>,
-    /// Cached fabric ID — read once from the supplied RCAC cert.
+    /// Cached fabric ID.
     fabric_id: u64,
+    /// The fabric ID in the subject DN of the signing cert (the ICAC, or
+    /// the RCAC in RCAC-direct mode), if there is one. Repeated in the
+    /// issuer DN of each NOC, as that has to match this subject DN.
+    issuer_fabric_id: Option<u64>,
     /// Cached RCAC subject ID. Used as issuer DN when this generator
     /// signs NOCs in RCAC-direct mode (`icac_id == None`); tracked
     /// in both modes for diagnostics.
@@ -72,6 +76,11 @@ pub struct NocGenerator<'a> {
 }
 
 impl<'a> NocGenerator<'a> {
+    /// Build a NOC generator for a fabric that is already in the fabric
+    /// table of `matter`.
+    ///
+    /// Unlike [`Self::create`], this also takes a fabric whose CA certs do
+    /// not carry the fabric ID.
     pub fn new(
         matter: &Matter<'_>,
         signing_privkey: CanonPkcSecretKeyRef<'a>,
@@ -81,7 +90,13 @@ impl<'a> NocGenerator<'a> {
         matter.with_state(|state| {
             let fabric = state.fabrics.fabric(fab_idx)?;
 
-            Self::create(signing_privkey, fabric.root_ca(), fabric.icac(), buf)
+            Self::create_for_fabric(
+                signing_privkey,
+                fabric.root_ca(),
+                fabric.icac(),
+                Some(fabric.fabric_id()),
+                buf,
+            )
         })
     }
 
@@ -94,7 +109,7 @@ impl<'a> NocGenerator<'a> {
     ///     the choice expressed by `icac` (non-empty ⇒ ICAC, empty ⇒
     ///     RCAC).
     ///   - `rcac` — the RCAC's TLV cert. Always required (it's
-    ///     where the fabric ID + RCAC subject ID come from).
+    ///     where the RCAC subject ID comes from).
     ///   - `icac` — non-empty for an ICAC-tier fabric (NOCs
     ///     ship `[RCAC, ICAC, NOC]`); empty for RCAC-direct (NOCs
     ///     ship `[RCAC, NOC]`).
@@ -102,31 +117,61 @@ impl<'a> NocGenerator<'a> {
     /// Used identically at first-time bootstrap (with freshly-built
     /// chain bytes) and at restart (with chain bytes loaded from
     /// `Fabric`).
+    ///
+    /// The fabric ID comes from the subject DN of the RCAC or the ICAC.
+    /// It is optional there (Matter Core spec, "Matter DN Encoding Rules"),
+    /// and this fails if neither has it. Use [`Self::new`] for such a chain.
     pub fn create(
         signing_privkey: CanonPkcSecretKeyRef<'a>,
         rcac: &[u8],
         icac: &[u8],
         buf: &'a mut [u8],
     ) -> Result<Self, Error> {
-        let rcac = CertRef::new(TLVElement::new(rcac));
+        Self::create_for_fabric(signing_privkey, rcac, icac, None, buf)
+    }
 
-        let fabric_id = rcac.get_fabric_id()?;
+    /// [`Self::create`], with the ID of the fabric if the caller knows it.
+    fn create_for_fabric(
+        signing_privkey: CanonPkcSecretKeyRef<'a>,
+        rcac: &[u8],
+        icac: &[u8],
+        fabric_id: Option<u64>,
+        buf: &'a mut [u8],
+    ) -> Result<Self, Error> {
+        let rcac = CertRef::new(TLVElement::new(rcac));
+        let icac = (!icac.is_empty()).then(|| CertRef::new(TLVElement::new(icac)));
+
+        let rcac_fabric_id = rcac.get_fabric_id_opt()?;
+        let icac_fabric_id = match &icac {
+            Some(icac) => icac.get_fabric_id_opt()?,
+            None => None,
+        };
+
+        let fabric_id = fabric_id
+            .or(rcac_fabric_id)
+            .or(icac_fabric_id)
+            .ok_or(ErrorCode::InvalidData)?;
+
+        // Where a CA cert does carry the fabric ID, it has to be the one of the NOC
+        if [rcac_fabric_id, icac_fabric_id]
+            .into_iter()
+            .flatten()
+            .any(|id| id != fabric_id)
+        {
+            return Err(ErrorCode::InvalidData.into());
+        }
 
         let rcac_id = rcac.get_ca_id()?;
-        let icac_id = (!icac.is_empty())
-            .then(|| {
-                let icac = CertRef::new(TLVElement::new(icac));
-                if icac.get_fabric_id()? != fabric_id {
-                    return Err(Error::from(ErrorCode::InvalidData));
-                }
-
-                Ok(icac.get_ca_id()?)
-            })
-            .transpose()?;
+        let icac_id = icac.as_ref().map(|icac| icac.get_ca_id()).transpose()?;
 
         Ok(Self {
             signing_privkey,
             fabric_id,
+            issuer_fabric_id: if icac.is_some() {
+                icac_fabric_id
+            } else {
+                rcac_fabric_id
+            },
             rcac_id,
             icac_id,
             buf,
@@ -197,7 +242,7 @@ impl<'a> NocGenerator<'a> {
             },
             IssuerDN {
                 ca_id: Some(issuer_ca_id),
-                fabric_id: Some(self.fabric_id),
+                fabric_id: self.issuer_fabric_id,
                 is_rcac,
             },
             device_pubkey,
@@ -208,8 +253,7 @@ impl<'a> NocGenerator<'a> {
         Ok(&self.buf[..cert_len])
     }
 
-    /// Fabric ID this generator signs NOCs for. Cached from the RCAC
-    /// cert at construction.
+    /// Fabric ID this generator signs NOCs for.
     pub fn fabric_id(&self) -> u64 {
         self.fabric_id
     }

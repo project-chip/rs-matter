@@ -150,8 +150,9 @@ impl<'a> IcacGenerator<'a> {
     ///     drop / return to HSM).
     ///   - `rcac_bytes` — the RCAC's TLV-encoded cert. The function
     ///     reads the RCAC's subject ID and fabric ID from it to populate
-    ///     the ICAC's issuer DN; if `fabric_id` is supplied and disagrees
-    ///     with what the RCAC carries, the function errors out.
+    ///     the ICAC's issuer DN. The fabric ID is optional in a CA cert
+    ///     (Matter Core spec, "Matter DN Encoding Rules"): if the RCAC has
+    ///     none, neither does the ICAC.
     ///
     /// Returns `(icac_privkey, icac_bytes)`. The ICAC's own subject ID is
     /// random; recover via [`CertRef::get_ca_id`] from the returned bytes.
@@ -165,7 +166,7 @@ impl<'a> IcacGenerator<'a> {
         let rcac = CertRef::new(TLVElement::new(rcac_bytes));
         let rcac_pubkey = rcac.pubkey()?.try_into()?;
         let rcac_id = rcac.get_ca_id()?;
-        let fabric_id = rcac.get_fabric_id()?;
+        let fabric_id = rcac.get_fabric_id_opt()?;
 
         // Random ICAC subject ID.
         let mut icac_id_bytes = [0u8; 8];
@@ -190,13 +191,13 @@ impl<'a> IcacGenerator<'a> {
             validity,
             SubjectDN {
                 node_id: None,
-                fabric_id: Some(fabric_id),
+                fabric_id,
                 cat_ids: &[],
                 ca_id: Some(icac_id),
             },
             IssuerDN {
                 ca_id: Some(rcac_id),
-                fabric_id: Some(fabric_id),
+                fabric_id,
                 is_rcac: true,
             },
             icac_pubkey_canon.reference(),
