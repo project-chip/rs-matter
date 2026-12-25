@@ -575,7 +575,9 @@ where
             self.matter().dev_comm().discriminator(),
         );
 
-        let mut btp_task = pin_alloc!(self.bump, peripheral.run(btp, "BT", &adv_data));
+        // Not in the bump arena: this runs once for each BLE phase, and the arena gives its memory
+        // back only when the whole run ends
+        let mut btp_task = pin!(peripheral.run(btp, "BT", &adv_data));
 
         let mut net_task = pin!(self.run_transport_net(crypto, btp, btp, NoNetwork));
 
