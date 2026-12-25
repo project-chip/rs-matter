@@ -166,7 +166,7 @@ impl<'a> IcacGenerator<'a> {
         let rcac = CertRef::new(TLVElement::new(rcac_bytes));
         let rcac_pubkey = rcac.pubkey()?.try_into()?;
         let rcac_id = rcac.get_ca_id()?;
-        let fabric_id = rcac.get_fabric_id().ok();
+        let fabric_id = rcac.get_fabric_id_opt()?;
 
         // Random ICAC subject ID.
         let mut icac_id_bytes = [0u8; 8];

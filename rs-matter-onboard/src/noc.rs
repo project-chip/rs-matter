@@ -141,8 +141,11 @@ impl<'a> NocGenerator<'a> {
         let rcac = CertRef::new(TLVElement::new(rcac));
         let icac = (!icac.is_empty()).then(|| CertRef::new(TLVElement::new(icac)));
 
-        let rcac_fabric_id = rcac.get_fabric_id().ok();
-        let icac_fabric_id = icac.as_ref().and_then(|icac| icac.get_fabric_id().ok());
+        let rcac_fabric_id = rcac.get_fabric_id_opt()?;
+        let icac_fabric_id = match &icac {
+            Some(icac) => icac.get_fabric_id_opt()?,
+            None => None,
+        };
 
         let fabric_id = fabric_id
             .or(rcac_fabric_id)

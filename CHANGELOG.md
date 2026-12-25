@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
-* Fix: `NocGenerator` and `IcacGenerator` take an RCAC or ICAC without a fabric ID in its subject, where the specification has it as optional. `NocGenerator::new` takes the ID from the fabric; `NocGenerator::create` still needs it in one of the two. The issuer of a NOC carries the fabric ID only if the subject of the certificate that signs it does (#734)
+* Fix: `NocGenerator` and `IcacGenerator` take an RCAC or ICAC without a fabric ID in its subject, where the specification has it as optional. `NocGenerator::new` takes the ID from the fabric; `NocGenerator::create` still needs it in one of the two. The issuer of a NOC carries the fabric ID only if the subject of the certificate that signs it does. The new `CertRef::get_fabric_id_opt` tells a missing fabric ID from a malformed one, which is still refused (#734)
 * Breaking: `rs-matter-stack`'s `Options::reports` takes a `ReportDataHandler` for the reports of the node's own subscriptions; `RunOptions` has a `Reports` type, which `into_parts` returns (#726)
 * Fix: `AddOrUpdateWiFiNetwork` answers `CONSTRAINT_ERROR` for an SSID or credentials of an invalid length (#724)
 * Fix: `AddOrUpdateThreadNetwork` answers `OutOfRange` for a dataset that is malformed or lacks the channel, PAN ID, extended PAN ID or network key, and `CONSTRAINT_ERROR` for one over 254 bytes. The `Thread` store refuses such a dataset too (#724)

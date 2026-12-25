@@ -22,6 +22,8 @@
 //! issuer of a cert has to equal the subject of the cert that signs it (RFC 5280
 //! 6.1.3), which `CertRef::verify_chain_start` does not check but the C++ SDK does.
 
+use core::num::NonZeroU8;
+
 use rs_matter::cert::gen::{CertGenerator, CertType, IssuerDN, SubjectDN, VALID_FOREVER};
 use rs_matter::cert::{CertRef, MAX_CERT_TLV_AND_ASN1_LEN};
 use rs_matter::crypto::{
@@ -29,6 +31,7 @@ use rs_matter::crypto::{
     SecretKey, SigningSecretKey, AEAD_CANON_KEY_LEN,
 };
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
+use rs_matter::error::{Error, ErrorCode};
 use rs_matter::onboard::cac::IcacGenerator;
 use rs_matter::onboard::noc::NocGenerator;
 use rs_matter::tlv::TLVElement;
@@ -154,16 +157,12 @@ fn assert_issued_by(cert: &[u8], ca: &Ca) {
     assert_eq!(dn(cert, ISSUER_TAG), dn(&ca.cert, SUBJECT_TAG));
 }
 
-/// Put a fabric with the given CA certs in the fabric table, issue a NOC for another node
-/// with [`NocGenerator::new`], and check it against the chain.
-fn issue_and_check(rcac: &Ca, icac: Option<&Ca>) {
-    let crypto = test_only_crypto();
+/// The NOC of the controller itself, which came with the CA certs.
+fn ctl_noc<C: Crypto>(crypto: &C, rcac: &Ca, icac: Option<&Ca>) -> Ca {
     let signer = icac.unwrap_or(rcac);
-    let icac_cert = icac.map_or(&[][..], |icac| &icac.cert);
 
-    // The NOC of the controller itself, which came with the certs
-    let ctl = sign(
-        &crypto,
+    sign(
+        crypto,
         CertType::Noc,
         SubjectDN {
             node_id: Some(CTL_NODE_ID),
@@ -176,33 +175,53 @@ fn issue_and_check(rcac: &Ca, icac: Option<&Ca>) {
             IssuerDN {
                 ca_id: Some(if icac.is_some() { 20 } else { 10 }),
                 fabric_id: CertRef::new(TLVElement::new(&signer.cert))
-                    .get_fabric_id()
-                    .ok(),
+                    .get_fabric_id_opt()
+                    .unwrap(),
                 is_rcac: icac.is_none(),
             },
         )),
-    );
+    )
+}
 
+/// Put a fabric with the given certs in the fabric table.
+fn add_fabric<C: Crypto>(
+    matter: &Matter<'_>,
+    crypto: &C,
+    ctl: &Ca,
+    rcac: &[u8],
+    icac: &[u8],
+) -> NonZeroU8 {
     let mut ipk = CanonAeadKey::new();
     ipk.load_from_array(&[1; AEAD_CANON_KEY_LEN]);
 
-    let matter = Matter::new(&TEST_DEV_DET, TEST_DEV_COMM, &TEST_DEV_ATT, 0);
-    let fab_idx = matter.with_state(|state| {
+    matter.with_state(|state| {
         state
             .fabrics
             .add(
-                &crypto,
+                crypto,
                 ctl.key.reference(),
-                &rcac.cert,
+                rcac,
                 &ctl.cert,
-                icac_cert,
+                icac,
                 Some(ipk.reference()),
                 0xFFF1,
                 CTL_NODE_ID,
             )
             .unwrap()
             .fab_idx()
-    });
+    })
+}
+
+/// Put a fabric with the given CA certs in the fabric table, issue a NOC for another node
+/// with [`NocGenerator::new`], and check it against the chain.
+fn issue_and_check(rcac: &Ca, icac: Option<&Ca>) {
+    let crypto = test_only_crypto();
+    let signer = icac.unwrap_or(rcac);
+    let icac_cert = icac.map_or(&[][..], |icac| &icac.cert);
+
+    let matter = Matter::new(&TEST_DEV_DET, TEST_DEV_COMM, &TEST_DEV_ATT, 0);
+    let ctl = ctl_noc(&crypto, rcac, icac);
+    let fab_idx = add_fabric(&matter, &crypto, &ctl, &rcac.cert, icac_cert);
 
     let device_key = crypto.generate_secret_key().unwrap();
     let mut csr_buf = [0; 256];
@@ -276,7 +295,9 @@ fn icac_mirrors_rcac() {
 
         assert_issued_by(icac, &rcac);
         assert_eq!(
-            CertRef::new(TLVElement::new(icac)).get_fabric_id().ok(),
+            CertRef::new(TLVElement::new(icac))
+                .get_fabric_id_opt()
+                .unwrap(),
             fabric_id
         );
     }
@@ -303,4 +324,113 @@ fn create_needs_one_fabric_id() {
 
         assert_eq!(generator.ok().map(|g| g.fabric_id()), expected);
     }
+}
+
+/// The cert with a string in place of the number of its subject's fabric ID.
+///
+/// The signature no longer matches, which the generators leave to the verifier.
+fn with_malformed_fabric_id(cert: &[u8]) -> Vec<u8> {
+    const LEN: usize = 8;
+
+    // Context tag 21, first as a u64 and then as a UTF-8 string with a length of one octet
+    let mut number = vec![0x27, 21];
+    number.extend(FABRIC_ID.to_le_bytes());
+    let mut string = vec![0x2C, 21, LEN as u8 - 1];
+    string.extend([b'0'; LEN - 1]);
+
+    // The subject comes after the issuer
+    let pos = cert
+        .windows(number.len())
+        .rposition(|window| window == number)
+        .unwrap();
+
+    let mut cert = cert.to_vec();
+    cert[pos..pos + string.len()].copy_from_slice(&string);
+
+    cert
+}
+
+/// The RCAC and the ICAC of chains with one malformed fabric ID, along with the NOC of the
+/// controller. All other fabric IDs are there and agree.
+fn malformed_chains<C: Crypto>(crypto: &C) -> Vec<(&'static str, Ca, Vec<u8>, Vec<u8>)> {
+    let rcac = rcac(crypto, Some(FABRIC_ID));
+    let icac = icac(crypto, &rcac, Some(FABRIC_ID), Some(FABRIC_ID));
+    let bad_rcac = with_malformed_fabric_id(&rcac.cert);
+    let bad_icac = with_malformed_fabric_id(&icac.cert);
+
+    vec![
+        (
+            "ICAC",
+            ctl_noc(crypto, &rcac, Some(&icac)),
+            rcac.cert.clone(),
+            bad_icac,
+        ),
+        (
+            "RCAC",
+            ctl_noc(crypto, &rcac, Some(&icac)),
+            bad_rcac.clone(),
+            icac.cert,
+        ),
+        (
+            "RCAC, no ICAC",
+            ctl_noc(crypto, &rcac, None),
+            bad_rcac,
+            vec![],
+        ),
+    ]
+}
+
+fn assert_malformed<T>(result: Result<T, Error>, case: &str) {
+    assert_eq!(
+        result.err().map(|err| err.code()),
+        Some(ErrorCode::InvalidData),
+        "{case}"
+    );
+}
+
+#[test]
+fn create_refuses_malformed_fabric_id() {
+    let crypto = test_only_crypto();
+
+    for (case, ctl, rcac, icac) in malformed_chains(&crypto) {
+        let mut buf = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+
+        // Any key will do, as nothing gets signed
+        assert_malformed(
+            NocGenerator::create(ctl.key.reference(), &rcac, &icac, &mut buf),
+            case,
+        );
+    }
+}
+
+#[test]
+fn new_refuses_malformed_fabric_id() {
+    let crypto = test_only_crypto();
+
+    for (case, ctl, rcac, icac) in malformed_chains(&crypto) {
+        let matter = Matter::new(&TEST_DEV_DET, TEST_DEV_COMM, &TEST_DEV_ATT, 0);
+        // The fabric table takes the CA certs as they are
+        let fab_idx = add_fabric(&matter, &crypto, &ctl, &rcac, &icac);
+        let mut buf = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+
+        assert_malformed(
+            NocGenerator::new(&matter, ctl.key.reference(), fab_idx, &mut buf),
+            case,
+        );
+    }
+}
+
+#[test]
+fn icac_refuses_malformed_fabric_id() {
+    let crypto = test_only_crypto();
+    let rcac = rcac(&crypto, Some(FABRIC_ID));
+    let bad_rcac = with_malformed_fabric_id(&rcac.cert);
+
+    let mut buf = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+    let mut generator = IcacGenerator::new(&mut buf);
+
+    assert_malformed(
+        generator.generate(&crypto, rcac.key.reference(), &bad_rcac, VALID_FOREVER),
+        "RCAC",
+    );
 }
