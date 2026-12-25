@@ -61,7 +61,7 @@ use rs_matter_transport::network::mdns::{
 };
 use rs_matter_transport::network::{Address, NetworkMulticast, NetworkSend, NoNetwork};
 use rs_matter_utils::error::Error;
-use rs_matter_utils::futures::{select, Either};
+use rs_matter_utils::futures::{select, yield_now, Either};
 use rs_matter_utils::init::InitMaybeUninit;
 use rs_matter_utils::sync::MaybeSend;
 use rs_matter_utils::timers::{Duration, Timer};
@@ -400,7 +400,13 @@ impl GattPeripheral for FakeGatt<'_> {
     ) -> Result<(), Error> {
         self.0.event("gatt running");
 
-        pending().await
+        // About as large as the future of a real peripheral
+        let mut buf = [0u8; 4096];
+        core::hint::black_box(&mut buf);
+        pending::<()>().await;
+        core::hint::black_box(&mut buf);
+
+        Ok(())
     }
 }
 
@@ -1434,6 +1440,32 @@ fn non_concurrent_hands_the_radio_back_when_the_device_opens_a_window() {
         run_commissioned_thread(&log, false, |stack| open_window(stack, &log));
 
         assert_eq!(log.events(), vec!["thread up", "ble up", "gatt running"]);
+    });
+}
+
+/// Each BLE phase has to give its memory back, as the device can open any number of windows.
+#[test]
+fn non_concurrent_can_open_a_window_many_times() {
+    on_big_stack(|| {
+        let log = &Log::default();
+
+        run_commissioned_thread(log, false, |stack| async move {
+            Timer::after(Duration::from_millis(200)).await;
+
+            for _ in 0..20 {
+                stack
+                    .open_basic_comm_window(test_only_crypto(), &())
+                    .unwrap();
+                yield_now().await;
+                assert_eq!(log.events().last(), Some(&"gatt running"));
+
+                stack.matter().close_comm_window(&()).unwrap();
+                yield_now().await;
+                assert_eq!(log.events().last(), Some(&"thread up"));
+            }
+
+            Ok(())
+        });
     });
 }
 
