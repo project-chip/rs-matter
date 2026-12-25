@@ -428,9 +428,21 @@ impl<T, const N: usize> Vec<T, N> {
         }
 
         if new_len > self.len {
-            while self.len < new_len {
-                self.push(value.clone()).ok();
+            // For bytes, the compiler turns this loop into a `memset`, as long as `self.len` is
+            // not updated inside the loop. With `opt-level = "z"`, it also needs the loop to test
+            // its condition last, which a `for` loop does not
+            let mut index = self.len;
+
+            loop {
+                self.buffer[index].write(value.clone());
+                index += 1;
+
+                if index >= new_len {
+                    break;
+                }
             }
+
+            self.len = new_len;
         } else {
             self.truncate(new_len);
         }
@@ -1650,6 +1662,32 @@ mod tests {
         // Old values aren't changed when shrinking
         unwrap!(v.resize(1, 0));
         assert_eq!(v[0], 17);
+    }
+
+    #[test]
+    fn resize_drops_each_once() {
+        droppable!();
+
+        impl Clone for Droppable {
+            fn clone(&self) -> Self {
+                Self::new()
+            }
+        }
+
+        let mut v: Vec<Droppable, 4> = Vec::new();
+        v.push(Droppable::new()).ok().unwrap();
+
+        // Three clones next to the existing element
+        v.resize(4, Droppable::new()).unwrap();
+        assert_eq!(v.len(), 4);
+        assert_eq!(Droppable::count(), 4);
+
+        v.resize(1, Droppable::new()).unwrap();
+        assert_eq!(v.len(), 1);
+        assert_eq!(Droppable::count(), 1);
+
+        core::mem::drop(v);
+        assert_eq!(Droppable::count(), 0);
     }
 
     #[test]
