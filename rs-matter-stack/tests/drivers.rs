@@ -61,7 +61,7 @@ use rs_matter_transport::network::mdns::{
 };
 use rs_matter_transport::network::{Address, NetworkMulticast, NetworkSend, NoNetwork};
 use rs_matter_utils::error::Error;
-use rs_matter_utils::futures::{select, Either};
+use rs_matter_utils::futures::{select, yield_now, Either};
 use rs_matter_utils::init::InitMaybeUninit;
 use rs_matter_utils::sync::MaybeSend;
 use rs_matter_utils::timers::{Duration, Timer};
@@ -401,7 +401,8 @@ impl GattPeripheral for FakeGatt<'_> {
         self.0.event("gatt running");
 
         // About as large as the future of a real peripheral
-        let mut buf = core::hint::black_box([0u8; 4096]);
+        let mut buf = [0u8; 4096];
+        core::hint::black_box(&mut buf);
         pending::<()>().await;
         core::hint::black_box(&mut buf);
 
@@ -1455,11 +1456,11 @@ fn non_concurrent_can_open_a_window_many_times() {
                 stack
                     .open_basic_comm_window(test_only_crypto(), &())
                     .unwrap();
-                Timer::after(Duration::from_millis(100)).await;
+                yield_now().await;
                 assert_eq!(log.events().last(), Some(&"gatt running"));
 
                 stack.matter().close_comm_window(&()).unwrap();
-                Timer::after(Duration::from_millis(100)).await;
+                yield_now().await;
                 assert_eq!(log.events().last(), Some(&"thread up"));
             }
 
