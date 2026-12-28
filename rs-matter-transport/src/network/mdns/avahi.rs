@@ -28,6 +28,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use futures_lite::{Stream, StreamExt};
 
+use zbus::fdo::{DBusProxy, NameOwnerChanged};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 use zbus::{Connection, Proxy};
 
@@ -162,6 +163,8 @@ where
     }
 }
 
+/// The well-known D-Bus name of the Avahi daemon
+const AVAHI_BUS_NAME: &str = "org.freedesktop.Avahi";
 /// Avahi constant for "any interface"
 const AVAHI_IF_UNSPEC: i32 = -1;
 /// Avahi constant for "any protocol" (IPv4 or IPv6)
@@ -224,8 +227,27 @@ impl AvahiMdns {
             info!("Avahi API version: {}", avahi.get_apiversion().await?);
         }
 
+        // The entry groups of `self.services` are gone when the daemon restarts
+        let owner_changed = DBusProxy::new(&self.connection)
+            .await?
+            .receive_name_owner_changed_with_args(&[(0, AVAHI_BUS_NAME)])
+            .await?;
+        let mut restarted = Box::new(QueuingStream::new(
+            owner_changed,
+            |signal: &NameOwnerChanged| signal.args().is_ok_and(|args| args.new_owner().is_some()),
+        ));
+
         loop {
-            node.transport().wait_mdns().await;
+            let restart = async {
+                if restarted.next().await.is_none() {
+                    core::future::pending::<()>().await;
+                }
+            };
+
+            if let Either::Second(()) = select(node.transport().wait_mdns(), restart).await {
+                info!("Avahi daemon restarted, registering the mDNS services again");
+                self.services.clear();
+            }
 
             let mut services = HashSet::new();
             node.mdns_services(&mut |service| {
@@ -236,7 +258,9 @@ impl AvahiMdns {
 
             info!("mDNS services changed, updating...");
 
-            self.update_services(node, &services).await?;
+            restarted
+                .queue_during(self.update_services(node, &services))
+                .await?;
 
             info!("mDNS services updated");
         }
