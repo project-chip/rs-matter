@@ -89,11 +89,12 @@ rs-matter-codegen = { path = "rs-matter-codegen", version = "0.5.1" }
 
 # Used by the `rs-matter` crates
 aes = "0.9"
-astro-dnssd = "0.3"
+astro-dnssd = "0.3.7"
 async-channel = "2"
 async-compat = { version = "0.2", default-features = false }
 async-io = { version = "2", default-features = false }
 bitflags = { version = "2.5", default-features = false }
+blocking = "1"
 bluer = { version = "0.17", features = ["bluetoothd"] }
 ccm = { version = "0.6", default-features = false }
 cfg-if = "1"
@@ -172,7 +173,6 @@ tracing = "0.1"
 assert-tokenstreams-eq = "0.1"
 async-executor = "1"
 async-signal = "0.2"
-blocking = "1"
 embassy-time-queue-utils = "0.3"
 env_logger = "0.11"
 rstest = "0.26"

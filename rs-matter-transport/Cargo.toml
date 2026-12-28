@@ -49,7 +49,7 @@ max-resolve-candidates-1 = []
 # General
 
 # mDNS support for MacOSX.
-astro-dnssd = ["os", "dep:astro-dnssd"]
+astro-dnssd = ["os", "dep:astro-dnssd", "dep:blocking"]
 # mDNS support for Linux and Windows (via Avahi or Bonjour).
 # Prefer the Avahi and Resolved mDNS implementations over Zeroconf for production deployments, via `zbus`.
 zeroconf = ["os", "dep:zeroconf"]
@@ -116,6 +116,7 @@ uuid = { workspace = true, features = ["v4"], optional = true }
 libc = { workspace = true, optional = true }
 futures-lite = { workspace = true, optional = true }
 astro-dnssd = { workspace = true, optional = true }
+blocking = { workspace = true, optional = true }
 zeroconf = { workspace = true, optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
