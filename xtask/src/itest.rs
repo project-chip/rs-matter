@@ -1516,6 +1516,18 @@ impl ITests {
         }
     }
 
+    /// Turn off the backtraces of the test executables which a test-runner
+    /// command spawns, unless `RUST_BACKTRACE` is set for `xtask` itself.
+    ///
+    /// The executables turn them on for a debug log (see `tests/src/common/logging.rs`).
+    /// Each chunk of a long report then logs a few of them, for its `NoSpace` error, and
+    /// writing them takes long enough for the timeouts of the tests to expire.
+    fn apply_backtrace_env(cmd: &mut Command) {
+        if std::env::var_os("RUST_BACKTRACE").is_none() {
+            cmd.env("RUST_BACKTRACE", "0");
+        }
+    }
+
     /// Remove the execution profiles of earlier runs, so that the report
     /// covers this run only.
     fn clear_coverage_profiles(&self) -> anyhow::Result<()> {
@@ -1940,6 +1952,7 @@ impl ITests {
             .arg(&test_command);
 
         self.apply_coverage_env(&mut cmd);
+        Self::apply_backtrace_env(&mut cmd);
 
         if let Some(ble_env) = &_ble_env {
             cmd.env("DBUS_SYSTEM_BUS_ADDRESS", ble_env.dbus_address());
@@ -2067,6 +2080,7 @@ impl ITests {
             .arg(&test_command);
 
         self.apply_coverage_env(&mut cmd);
+        Self::apply_backtrace_env(&mut cmd);
 
         if let Some(otbr_env) = &_otbr_env {
             cmd.env("DBUS_SYSTEM_BUS_ADDRESS", otbr_env.dbus_address());
