@@ -437,10 +437,11 @@ const TRIGGER_ENDPOINT_MASK: u64 = 0xFFFF << 32;
 /// around the same means, and `TC_EPM_2_2` and `TC_EEM_2_4` then assert that
 /// two readings three seconds apart differ. A sweep stays inside the bands
 /// those tests check while making "differ" a certainty rather than a
-/// probability: four steps, sampled once a second, never repeat across a
-/// three-second gap.
-const FAKE_POWER_OFFSETS_MW: [i64; 4] = [-18_000, -6_000, 6_000, 18_000];
-const FAKE_VOLTAGE_OFFSETS_MV: [i64; 4] = [-900, -300, 300, 900];
+/// probability. The step advances once a second, so two such readings are three
+/// steps apart, or four when the first one is taken just before a step: with
+/// seven evenly spaced steps, both are at least 18 W apart.
+const FAKE_POWER_OFFSETS_MW: [i64; 7] = [-18_000, -12_000, -6_000, 0, 6_000, 12_000, 18_000];
+const FAKE_VOLTAGE_OFFSETS_MV: [i64; 7] = [-900, -600, -300, 0, 300, 600, 900];
 
 /// What a measurement tick moved, as [`HeatingElement::accumulate`] reports it.
 ///
