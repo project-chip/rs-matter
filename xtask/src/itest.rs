@@ -876,11 +876,12 @@ pub(crate) const LIGHT_TESTS: &[&str] = &[
     //   boot-reason plumbing rs-matter does not have.
 ];
 
-/// Scenes Management YAML tests — run against the `scenes_tests` example.
+/// Scenes Management YAML/Python tests — run against the `scenes_tests` example.
 pub(crate) const SCENES_TESTS: &[&str] = &[
     "Test_TC_S_2_1",
     "Test_TC_S_2_2",
-    "Test_TC_S_2_3",
+    // Python since 1.6.1, replacing the YAML test of the same name
+    "TC_S_2_3",
     "Test_TC_S_2_4",
     "Test_TC_S_2_5",
     "Test_TC_S_2_6",
