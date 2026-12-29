@@ -2503,7 +2503,7 @@ where
         // path (turned into `GroupcastTesting` events by the Groupcast
         // handler): a success per invoked concrete path, or - when nothing
         // was invocable at all (typically: access denied on every group
-        // endpoint) - a single one with the access denied.
+        // endpoint, or no endpoint in the group) - a single one.
         // (For invokes, `suppress_resp` is set exactly for group-addressed
         // requests - see the `respond` callers.)
         #[cfg(feature = "groups")]
@@ -2537,7 +2537,14 @@ where
                                 group_id,
                             );
 
-                            Ok(Some((group_id, src_ip, dst_ip)))
+                            // Without an endpoint in the group, no access is checked
+                            let has_endpoints = state
+                                .fabrics
+                                .get(fab_idx)
+                                .and_then(|fabric| fabric.groups().get(group_id))
+                                .is_some_and(|entry| !entry.endpoints.is_empty());
+
+                            Ok(Some((group_id, src_ip, dst_ip, has_endpoints)))
                         })
                         .unwrap_or(None)
                 })
@@ -2559,7 +2566,8 @@ where
             if invoked {
                 any_invoked = true;
 
-                if let (Some((group_id, src_ip, dst_ip)), Ok((cmd, _))) = (&group_testing, &item) {
+                if let (Some((group_id, src_ip, dst_ip, _)), Ok((cmd, _))) = (&group_testing, &item)
+                {
                     self.matter
                         .groupcast_testing()
                         .observe(crate::groupcast::TestingObservation {
@@ -2577,13 +2585,15 @@ where
         }
 
         #[cfg(feature = "groups")]
-        if let Some((group_id, src_ip, dst_ip)) = group_testing {
+        if let Some((group_id, src_ip, dst_ip, has_endpoints)) = group_testing {
             if !any_invoked {
                 // Nothing was invokable for this group message - report it
                 // as access-denied (the dominant cause: no ACL grant covers
                 // the group's endpoints). The result is still a success: it
                 // is about receiving the message, which was decrypted and
                 // authenticated. `FailedAuth` is for one that was not.
+                // For a group without endpoints there was no access to check,
+                // so `AccessAllowed` is left out.
                 self.matter
                     .groupcast_testing()
                     .observe(crate::groupcast::TestingObservation {
@@ -2593,7 +2603,7 @@ where
                         endpoint_id: None,
                         cluster_id: None,
                         element_id: None,
-                        access_allowed: Some(false),
+                        access_allowed: has_endpoints.then_some(false),
                         result: crate::groupcast::TestResult::Success,
                     });
             }
