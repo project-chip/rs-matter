@@ -40,10 +40,14 @@ use crate::utils::sync::blocking::CellMutex;
 /// accessible by the accessor and whether they should be served based on the
 /// fabric filtering and dataver filtering rules and filter out the inaccessible ones (wildcard reads)
 /// or report an error status for the non-wildcard ones.
+///
+/// With `changes_only`, the expansion is for a report of the changes since the previous
+/// report of a subscription, which leaves out the attributes with [`Quality::CHANGES_OMITTED`].
 pub fn expand_read<'m, M, F>(
     metadata: M,
     req: &'m ReportDataReq,
     accessor: &'m Accessor<'m>,
+    changes_only: bool,
     filter: F,
 ) -> Result<impl Iterator<Item = Result<Result<AttrDetails, AttrStatus>, Error>> + 'm, Error>
 where
@@ -68,7 +72,8 @@ where
             })
         }),
         filter,
-    ))
+    )
+    .with_changes_only(changes_only))
 }
 
 /// Expand (potentially wildcard) write requests into concrete attribute details
@@ -359,6 +364,8 @@ struct PathExpander<'a, T, I, F> {
     leaf_index: u16,
     /// Filter the expanded item or not
     filter: F,
+    /// Leave out the attributes with [`Quality::CHANGES_OMITTED`]
+    changes_only: bool,
     /// Last concrete `(endpoint_id, cluster_id, leaf_id)` triple whose
     /// access check succeeded during this expansion run. When the next
     /// expanded leaf matches this triple, the access check is bypassed.
@@ -410,6 +417,7 @@ where
             cluster_index: 0,
             leaf_index: 0,
             filter,
+            changes_only: false,
             last_authorized: None,
         }
     }
@@ -552,8 +560,16 @@ where
                             if path.leaf.is_none() || path.leaf == Some(leaf_id as _) {
                                 // Leaf found, filter and check its access rights
 
+                                let omitted = self.changes_only
+                                    && !command
+                                    && cluster.attribute(leaf_id).is_some_and(|attr| {
+                                        attr.quality.contains(Quality::CHANGES_OMITTED)
+                                    });
+
                                 #[allow(clippy::if_same_then_else)]
-                                let check = if (self.filter)(endpoint.id, cluster.id, leaf_id) {
+                                let check = if !omitted
+                                    && (self.filter)(endpoint.id, cluster.id, leaf_id)
+                                {
                                     if self.last_authorized
                                         == Some((endpoint.id, cluster.id, leaf_id))
                                     {
@@ -761,6 +777,12 @@ where
             metadata,
             expander: PathExpander::new(accessor, timed, large_messages, paths, filter),
         }
+    }
+
+    /// Set whether to leave out the attributes with [`Quality::CHANGES_OMITTED`].
+    fn with_changes_only(mut self, changes_only: bool) -> Self {
+        self.expander.changes_only = changes_only;
+        self
     }
 }
 
@@ -1264,6 +1286,66 @@ mod test {
                 Ok(Err(ImStatusErrorCode::UnsupportedAttribute)),
             ],
         );
+    }
+
+    /// A report of changes leaves out the attributes whose changes are omitted,
+    /// whether the path is a wildcard or not. Any other expansion has them.
+    #[test]
+    fn test_changes_omitted() {
+        static NODE: Node = Node::new(&[Endpoint::new(
+            0,
+            &[DeviceType { dtype: 0, drev: 0 }],
+            &[Cluster::new(
+                0,
+                1,
+                0,
+                &[
+                    Attribute::new(0, Access::all(), Quality::A.union(Quality::C)),
+                    Attribute::new(1, Access::all(), Quality::A),
+                ],
+                &[],
+                &[],
+                |_, _, _| true,
+                |_, _, _| true,
+                |_, _, _| true,
+            )],
+        )]);
+
+        let matter = test_matter();
+        let accessor = Accessor::new(
+            0,
+            false,
+            AccessorSubjects::new(0),
+            Some(AuthMode::Pase),
+            &matter,
+        );
+
+        let omitted = GenericPath::new(Some(0), Some(0), Some(0));
+        let reported = GenericPath::new(Some(0), Some(0), Some(1));
+
+        for path in [
+            [GenericPath::new(None, None, None)].as_slice(),
+            [omitted.clone(), reported.clone()].as_slice(),
+        ] {
+            for (changes_only, expected) in [
+                (false, [omitted.clone(), reported.clone()].as_slice()),
+                (true, [reported.clone()].as_slice()),
+            ] {
+                let expanded = PathExpanderIterator::new(
+                    &NODE,
+                    &accessor,
+                    false,
+                    false,
+                    Some(path.iter().cloned().map(Ok::<_, crate::tlv::TlvError>)),
+                    |_, _, _| true,
+                )
+                .with_changes_only(changes_only)
+                .map(|item| item.unwrap().unwrap())
+                .collect::<alloc::vec::Vec<_>>();
+
+                assert_eq!(expanded.as_slice(), expected);
+            }
+        }
     }
 
     #[test]

@@ -28,6 +28,15 @@ use super::id::{ident, idl_attribute_name_to_enum_variant_name};
 use super::parser::{AccessPrivilege, Cluster, Entities, EntityContext, StructType};
 use super::IdlGenerateContext;
 
+/// The `(cluster, attribute)` IDs of the attributes with the Changes Omitted quality
+/// whose changes `rs-matter` would report otherwise.
+///
+/// The IDL does not carry this quality.
+const CHANGES_OMITTED_ATTRIBUTES: &[(u64, u64)] = &[
+    // Group Key Management: GroupKeyMap
+    (0x003F, 0x0000),
+];
+
 /// The `(cluster, command)` IDs of the commands with the Large Message quality.
 ///
 /// The IDL does not carry this quality.
@@ -602,7 +611,7 @@ pub fn cluster(cluster: &Cluster, globals: &Entities, context: &IdlGenerateConte
             access = quote!(#access.union(#krate::dm::Access::FAB_SENSITIVE));
         }
 
-        let quality = if attr.field.field.data_type.is_list {
+        let mut quality = if attr.field.field.data_type.is_list {
             if attr.field.is_optional {
                 quote!(#krate::dm::Quality::OA)
             } else {
@@ -613,6 +622,10 @@ pub fn cluster(cluster: &Cluster, globals: &Entities, context: &IdlGenerateConte
         } else {
             quote!(#krate::dm::Quality::NONE)
         };
+
+        if CHANGES_OMITTED_ATTRIBUTES.contains(&(cluster.code, attr.field.field.code)) {
+            quality = quote!(#quality.union(#krate::dm::Quality::CHANGES_OMITTED));
+        }
 
         // TODO: Fabric Scoped seems to be on the struct level
 

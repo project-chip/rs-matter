@@ -586,3 +586,22 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{AttributeId, ClusterHandler, GrpKeyMgmtHandler};
+    use crate::dm::Quality;
+
+    /// `GroupKeyMap` has the Changes Omitted quality since revision 4 of the cluster.
+    #[test]
+    fn group_key_map_changes_are_omitted() {
+        for attr in GrpKeyMgmtHandler::CLUSTER.attributes() {
+            assert_eq!(
+                attr.quality.contains(Quality::CHANGES_OMITTED),
+                attr.id == AttributeId::GroupKeyMap as u32,
+                "attribute {}",
+                attr.id
+            );
+        }
+    }
+}

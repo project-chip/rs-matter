@@ -693,7 +693,7 @@ where
             &self.state.events,
         );
 
-        resp.respond(&mut wb, true, true, &self.handler, |_, _, _| true)
+        resp.respond(&mut wb, true, true, &self.handler, false, |_, _, _| true)
             .await?;
 
         Ok(())
@@ -1501,9 +1501,14 @@ where
         );
 
         let sub_valid = resp
-            .respond(&mut wb, false, send_if_empty, &self.handler, |e, c, a| {
-                rctx.should_report_attr(e, c, a)
-            })
+            .respond(
+                &mut wb,
+                false,
+                send_if_empty,
+                &self.handler,
+                !rctx.is_priming(),
+                |e, c, a| rctx.should_report_attr(e, c, a),
+            )
             .await?;
 
         if !resp.sent {
@@ -1911,12 +1916,14 @@ where
     /// - `suppress_last_resp` - whether to suppress the response from the peer. When multiple Matter messages are
     ///   being sent due to chunking, this is valid for the last chunk only, as the others - by necessity need to have a
     ///   status response by the other peer
+    /// - `changes_only` - whether to leave out the attributes whose changes are omitted (see [`expand_read`])
     async fn respond<M, F>(
         &mut self,
         wb: &mut WriteBuf<'_>,
         suppress_last_resp: bool,
         send_if_empty: bool,
         metadata: M,
+        changes_only: bool,
         mut filter: F,
     ) -> Result<bool, Error>
     where
@@ -1928,7 +1935,7 @@ where
         self.start_reply(wb)?;
 
         if !self
-            .report_attributes(wb, &mut empty, &metadata, &mut filter)
+            .report_attributes(wb, &mut empty, &metadata, changes_only, &mut filter)
             .await?
         {
             return Ok(false);
@@ -1953,6 +1960,7 @@ where
         wb: &mut WriteBuf<'_>,
         empty: &mut bool,
         metadata: M,
+        changes_only: bool,
         mut filter: F,
     ) -> Result<bool, Error>
     where
@@ -1968,7 +1976,7 @@ where
         if self.req.attr_requests()?.is_some() {
             wb.start_array(&TLVTag::Context(ReportDataRespTag::AttributeReports as u8))?;
 
-            for item in expand_read(&metadata, self.req, &accessor, &mut filter)? {
+            for item in expand_read(&metadata, self.req, &accessor, changes_only, &mut filter)? {
                 let item = item?;
 
                 *empty = false;
