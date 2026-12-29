@@ -1096,20 +1096,21 @@ impl NodeInfo {
             report.left_items.retain(|left| left != item);
         }
 
-        // rs-matter's `DiscoveryCapabilities` (see `pairing.rs`) defines exactly
-        // three bits - SOFT_AP, BLE and IP. It has neither an NFC Transport Layer
-        // bit nor a Wi-Fi Public Action Frame one, so the stack cannot advertise
-        // NTL or PAF commissioning whatever the product does.
+        // rs-matter has no transport for commissioning over the NFC Transport Layer
+        // or Wi-Fi Public Action Frames: `Address` (see `rs-matter-transport`) only
+        // covers UDP, TCP and BTP. `DiscoveryCapabilities` (see `rs-matter-pairing`)
+        // does define `NTL` and `PAF` bits, but those only let an onboarding payload
+        // carry them; they do not make the stack support either one.
         //
         // These are facts about the rs-matter version, not about the node, so they
-        // do not come from the dump. Revisit if `DiscoveryCapabilities` grows the
-        // corresponding bits. Note this says nothing about `MCORE.DD.NFC` - a
+        // do not come from the dump. Revisit if rs-matter gains the corresponding
+        // transports. Note this says nothing about `MCORE.DD.NFC` - a
         // passive tag can carry the onboarding payload without the stack
         // supporting NTL, which is why that one remains a question.
         //
         // `MCORE.COM.PAF` is gated on `MCORE.DD.DISCOVERY_PAF`, so leaving it at
-        // the template's `true` claims PAF commissioning against a discovery
-        // capability the stack cannot offer.
+        // the template's `true` claims PAF commissioning over a transport
+        // the stack does not have.
         for item in ["MCORE.DD.NTL", "MCORE.DD.DISCOVERY_PAF", "MCORE.COM.PAF"] {
             report.derived.insert(item.to_string(), false);
             report.left_items.retain(|left| left != item);
