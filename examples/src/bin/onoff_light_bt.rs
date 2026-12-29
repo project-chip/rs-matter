@@ -52,6 +52,7 @@ use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::level_control::LevelControlHooks;
 use rs_matter::dm::clusters::app::on_off::{self, test::TestOnOffDeviceLogic, OnOffHooks};
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
+use rs_matter::dm::clusters::groupcast::{self, GroupcastHandler};
 use rs_matter::dm::clusters::groups::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::net_comm::NetCtl;
 #[cfg(windows)]
@@ -71,7 +72,7 @@ use rs_matter::dm::networks::wifi::wpa_supp::WpaSuppCtl;
 #[cfg(windows)]
 use rs_matter::dm::networks::wireless::NoopWirelessNetCtl;
 use rs_matter::dm::networks::{NetChangeNotif, SysNetifs};
-use rs_matter::dm::{Async, DataModel, Dataver, EmptyHandler, Endpoint, Node};
+use rs_matter::dm::{Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::persist::DirKvBlobStore;
 #[cfg(all(target_os = "linux", feature = "zbus"))]
@@ -234,10 +235,17 @@ where
     futures_lite::future::block_on(matter)
 }
 
+/// The node hosts a Groups server, so it must support listening to groups.
+const GROUPCAST_FEATURES: groupcast::Feature =
+    groupcast::Feature::LISTENER.union(groupcast::Feature::PER_GROUP);
+
+/// The Groupcast cluster of the root endpoint.
+const GROUPCAST_CLUSTER: Cluster<'static> = groupcast::cluster(GROUPCAST_FEATURES);
+
 /// The Node meta-data describing our Matter device.
 const NODE: Node<'static> = Node {
     endpoints: &[
-        root_endpoint!(wifi),
+        root_endpoint!(wifi, acl(aux); GROUPCAST_CLUSTER),
         Endpoint::new(
             1,
             devices!(DEV_TYPE_ON_OFF_LIGHT),
@@ -267,6 +275,13 @@ fn data_model<'a, OH: OnOffHooks, LH: LevelControlHooks>(
                     &(),
                     rand,
                 )),
+            )
+            .chain(
+                |e, c| e == ROOT_ENDPOINT_ID && c == GROUPCAST_CLUSTER.id,
+                Async(
+                    GroupcastHandler::new(Dataver::new_rand(&mut rand), matter, GROUPCAST_FEATURES)
+                        .adapt(),
+                ),
             )
             .chain(
                 |e, c| e == 1 && c == desc::DescHandler::CLUSTER.id,

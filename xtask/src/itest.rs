@@ -710,10 +710,9 @@ pub(crate) const SYS_TESTS: &[&str] = &[
     // the test-vendor identifiers the example fixtures use when
     // `PICS_SDK_CI_ONLY` is set.
     //
-    // `test_TC_SM_1_1`'s Groupcast conformance block is skipped because the
-    // device declares `SpecificationVersion` 1.6.0 - see
-    // `basic_info::DEFAULT_MATTER_SPEC_VERSION`, which documents why, and what
-    // has to be implemented before that can be raised to 1.6.1.
+    // `test_TC_SM_1_1` checks the Groupcast conformance of devices declaring a
+    // `SpecificationVersion` above 1.6.0 - see
+    // `basic_info::DEFAULT_MATTER_SPEC_VERSION`.
     "TC_DeviceBasicComposition",
     //
     // Runs the upstream device-conformance suite (six sub-tests:
@@ -3147,6 +3146,12 @@ impl ITests {
             // against a non-groupcast app variant.
             "TC_GC_2_1" | "TC_GC_2_2" | "TC_GC_2_3" | "TC_GC_2_4" | "TC_GC_2_5" | "TC_GC_2_6"
             | "TC_GC_2_7" | "TC_GC_2_8" | "TC_ACE_1_6" => Some("--groupcast"),
+            // From Matter 1.6.1 on, a node with a Groups or a Binding server
+            // is only conformant with Groupcast on its root endpoint. The
+            // other apps always have it.
+            "TC_DeviceBasicComposition" | "TC_DeviceConformance" if target == "system_tests" => {
+                Some("--groupcast")
+            }
             // TC_TestEventTrigger validates `GeneralDiagnostics::TestEventTrigger`
             // key/trigger handling — needs the canonical CHIP enable-key
             // 000102030405060708090a0b0c0d0e0f plumbed through to the device's

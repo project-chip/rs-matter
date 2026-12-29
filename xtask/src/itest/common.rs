@@ -29,9 +29,8 @@ use log::{debug, info, warn};
 
 /// The default Git reference to use for the Chip repository.
 ///
-/// Move to `v1.6.1-branch` only together with the 1.6.1 IDL *and* raising
-/// `DEFAULT_MATTER_SPEC_VERSION` - which additionally requires Groupcast, see
-/// the note on that constant.
+/// TODO: Move to `v1.6.1-branch`, to match the IDL and
+/// `DEFAULT_MATTER_SPEC_VERSION`, which are at 1.6.1 already.
 pub const CHIP_DEFAULT_GITREF: &str = "f3af82eb6fd1aed968e04642cb8d2ac305f5a371"; // tip of `v1.6-branch`
 
 /// Local patches applied to the checked-out Chip tree after every checkout.

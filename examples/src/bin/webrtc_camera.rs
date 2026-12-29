@@ -102,12 +102,13 @@ use rs_matter::dm::clusters::app::zone_mgmt::{
 use rs_matter::dm::clusters::basic_info::BasicInfoConfig;
 use rs_matter::dm::clusters::decl::globals::{ICECandidateStruct, WebRTCEndReasonEnum};
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
+use rs_matter::dm::clusters::groupcast::{self, GroupcastHandler};
 use rs_matter::dm::clusters::groups::{self, ClusterHandler as _};
 use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_CAMERA;
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::unix::UnixNetifs;
-use rs_matter::dm::{DataModel, Dataver, Endpoint, Node};
+use rs_matter::dm::{Cluster, DataModel, Dataver, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
@@ -1366,9 +1367,16 @@ fn main() -> Result<(), Error> {
 
 const BASIC_INFO: BasicInfoConfig<'static> = TEST_DEV_DET;
 
+/// The node hosts a Groups server, so it must support listening to groups.
+const GROUPCAST_FEATURES: groupcast::Feature =
+    groupcast::Feature::LISTENER.union(groupcast::Feature::PER_GROUP);
+
+/// The Groupcast cluster of the root endpoint.
+const GROUPCAST_CLUSTER: Cluster<'static> = groupcast::cluster(GROUPCAST_FEATURES);
+
 const NODE: Node<'static> = Node {
     endpoints: &[
-        root_endpoint!(eth),
+        root_endpoint!(eth, acl(aux); GROUPCAST_CLUSTER),
         Endpoint::new(
             1,
             devices!(DEV_TYPE_CAMERA),
@@ -1401,6 +1409,13 @@ fn data_model<'a>(
         endpoints::EthSysHandlerBuilder::new()
             .netif_diag(&UnixNetifs)
             .build(matter, rand)
+            .chain(
+                |e, c| e == endpoints::ROOT_ENDPOINT_ID && c == GROUPCAST_CLUSTER.id,
+                rs_matter::dm::Async(
+                    GroupcastHandler::new(Dataver::new_rand(&mut rand), matter, GROUPCAST_FEATURES)
+                        .adapt(),
+                ),
+            )
             .chain(
                 |e, c| e == 1 && c == desc::DescHandler::CLUSTER.id,
                 rs_matter::dm::Async(desc::DescHandler::new(Dataver::new_rand(&mut rand)).adapt()),
