@@ -76,7 +76,6 @@ struct TestKeySet<'a> {
     epoch_start_time_1: Nullable<u64>,
     epoch_key_2: Nullable<Octets<'a>>,
     epoch_start_time_2: Nullable<u64>,
-    group_key_multicast_policy: Option<u8>,
 }
 
 impl<'a> TestKeySet<'a> {
@@ -91,7 +90,6 @@ impl<'a> TestKeySet<'a> {
             epoch_start_time_1: Nullable::some(2),
             epoch_key_2: Nullable::none(),
             epoch_start_time_2: Nullable::none(),
-            group_key_multicast_policy: None,
         }
     }
 
@@ -101,7 +99,6 @@ impl<'a> TestKeySet<'a> {
             epoch_key_0: Nullable::none(),
             epoch_key_1: Nullable::none(),
             epoch_key_2: Nullable::none(),
-            group_key_multicast_policy: Some(0),
             ..self.clone()
         }
     }

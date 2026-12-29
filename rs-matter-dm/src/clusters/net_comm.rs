@@ -88,17 +88,13 @@ fn network_read_into<P: TLVBuilderParent>(
     connected: bool,
     builder: NetworkInfoStructBuilder<P>,
 ) -> Result<P, Error> {
-    // `NetworkIdentifier` / `ClientIdentifier` are not part of
-    // `NetworkInfoStruct` in the Matter 1.6.0 data model: the Wi-Fi
-    // per-device-credentials surface moved to the separate
-    // `NetworkIdentityManagement` cluster. They exist again in the 1.6.1
-    // IDL, so the two lines below are kept, commented, to be restored
-    // together with `CSA_STANDARD_CLUSTERS_IDL_V1_6_1_0`.
+    // The Wi-Fi per-device-credentials feature is not supported, so there are
+    // no identifiers to report.
     Ok(builder
         .network_id(Octets::new(network_id))?
         .connected(connected)?
-        // .network_identifier(None)?
-        // .client_identifier(None)?
+        .network_identifier(None)?
+        .client_identifier(None)?
         .end()?)
 }
 
@@ -376,15 +372,14 @@ impl NetworkCommissioningStatusMap for NetworkCommissioningStatusEnum {
         index: Option<u8>,
         builder: NetworkConfigResponseBuilder<P>,
     ) -> Result<P, Error> {
-        // As with `NetworkInfoStruct`, `ClientIdentity` / `PossessionSignature`
-        // left `NetworkConfigResponse` in the 1.6.0 data model. Kept commented
-        // for the eventual move back to 1.6.1.
+        // `ClientIdentity` / `PossessionSignature` are left out for the same
+        // reason as in `network_read_into`
         Ok(builder
             .networking_status(*self)?
             .debug_text(None)?
             .network_index(index)?
-            // .client_identity(None)?
-            // .possession_signature(None)?
+            .client_identity(None)?
+            .possession_signature(None)?
             .end()?)
     }
 }
@@ -1699,21 +1694,15 @@ where
         status.read_into(index, response)
     }
 
-    // `QueryIdentity` is not a `NetworkCommissioning` command in the Matter
-    // 1.6.0 data model - it moved to the new (provisional)
-    // `NetworkIdentityManagement` cluster, along with the rest of the Wi-Fi
-    // per-device-credentials surface. The 1.6.1 IDL has it back on this
-    // cluster, so the implementation is kept here, commented, to be restored
-    // together with `CSA_STANDARD_CLUSTERS_IDL_V1_6_1_0`.
-    //
-    // fn handle_query_identity<P: TLVBuilderParent>(
-    //     &self,
-    //     _ctx: impl InvokeContext,
-    //     _request: QueryIdentityRequest<'_>,
-    //     _response: QueryIdentityResponseBuilder<P>,
-    // ) -> impl Future<Output = Result<P, Error>> {
-    //     ready(Err(ErrorCode::CommandNotFound.into()))
-    // }
+    // Part of the Wi-Fi per-device-credentials feature, which is not supported
+    fn handle_query_identity<P: TLVBuilderParent>(
+        &self,
+        _ctx: impl InvokeContext,
+        _request: QueryIdentityRequest<'_>,
+        _response: QueryIdentityResponseBuilder<P>,
+    ) -> impl Future<Output = Result<P, Error>> {
+        ready(Err(ErrorCode::CommandNotFound.into()))
+    }
 }
 
 impl<N, T> Debug for NetCommHandler<'_, N, T> {

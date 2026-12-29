@@ -501,9 +501,6 @@ async fn provision_group_keys<C: Crypto>(
                 .epoch_start_time_1(Nullable::none())?
                 .epoch_key_2(Nullable::none())?
                 .epoch_start_time_2(Nullable::none())?
-                .group_key_multicast_policy(
-                    rs_matter::dm::clusters::decl::group_key_management::GroupKeyMulticastPolicyEnum::PerGroupID,
-                )?
                 .end()?
                 .end()
         })
