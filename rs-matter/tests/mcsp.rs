@@ -51,6 +51,7 @@ use rs_matter::sc::mcsp::{MsgCounterSyncReq, MsgCounterSyncRsp};
 use rs_matter::sc::{OpCode, SecureChannel, PROTO_ID_SECURE_CHANNEL};
 use rs_matter::transport::network::{Address, NoNetwork};
 use rs_matter::transport::packet::PacketHdr;
+use rs_matter::transport::privacy;
 use rs_matter::transport::session::derive_group_session_id;
 use rs_matter::utils::futures::{select, Coalesce, Either};
 use rs_matter::utils::storage::{ParseBuf, Vec, WriteBuf};
@@ -76,6 +77,18 @@ const TEST_EPOCH_KEY: [u8; AEAD_CANON_KEY_LEN] = [
 /// and carries a non-zero synchronized counter.
 #[test]
 fn test_mcsp_responder() {
+    run_mcsp_responder(false);
+}
+
+/// The same, with the request's header privacy-encoded, as the CHIP SDK
+/// sends its group messages: the device has to reveal it with the group key
+/// before it can tell the request is for it.
+#[test]
+fn test_mcsp_responder_privacy() {
+    run_mcsp_responder(true);
+}
+
+fn run_mcsp_responder(privacy: bool) {
     init_env_logger();
 
     futures_lite::future::block_on(async {
@@ -117,6 +130,7 @@ fn test_mcsp_responder() {
             device_addr,
             &op_key,
             group_sess_id,
+            privacy,
             &crypto,
         );
 
@@ -232,6 +246,7 @@ async fn run_mcsp_peer<C: Crypto>(
     device_addr: Address,
     op_key: &CanonAeadKey,
     group_sess_id: u16,
+    privacy: bool,
     crypto: &C,
 ) -> Result<(), Error> {
     let mut rand = crypto.rand()?;
@@ -256,6 +271,7 @@ async fn run_mcsp_peer<C: Crypto>(
         req_ctr,
         req_exch_id,
         McspFrame::Req { challenge },
+        privacy,
     )?;
 
     let device_sockaddr = match device_addr {
@@ -309,6 +325,7 @@ async fn run_mcsp_peer<C: Crypto>(
         ack_ctr,
         rsp_exch_id,
         McspFrame::Ack { ack_ctr: rsp_ctr },
+        privacy,
     )?;
     socket
         .send_to(ack_slice, device_sockaddr)
@@ -329,8 +346,9 @@ enum McspFrame {
 }
 
 /// Compose a group-encrypted, control-flagged packet destined for the
-/// device node, returning the slice of `buf` that holds the full wire
-/// bytes ready for `send_to`.
+/// device node, privacy-encoded if `privacy`, returning the slice of `buf`
+/// that holds the full wire bytes ready for `send_to`.
+#[allow(clippy::too_many_arguments)]
 fn encode_mcsp_frame<'a, C: Crypto>(
     crypto: &C,
     op_key: &CanonAeadKey,
@@ -339,6 +357,7 @@ fn encode_mcsp_frame<'a, C: Crypto>(
     ctr: u32,
     exch_id: u16,
     frame: McspFrame,
+    privacy: bool,
 ) -> Result<&'a [u8], Error> {
     let mut wb = WriteBuf::new_with(buf, PacketHdr::HDR_RESERVE, PacketHdr::HDR_RESERVE);
 
@@ -347,6 +366,7 @@ fn encode_mcsp_frame<'a, C: Crypto>(
     hdr.plain.ctr = ctr;
     hdr.plain.set_group_session(true);
     hdr.plain.set_control_msg(true);
+    hdr.plain.set_privacy(privacy);
     hdr.plain.set_src_nodeid(Some(CONTROLLER_NODE_ID));
     hdr.plain.set_dst_unicast_nodeid(Some(DEVICE_NODE_ID));
 
@@ -376,6 +396,13 @@ fn encode_mcsp_frame<'a, C: Crypto>(
 
     let start = wb.get_start();
     let end = wb.get_tail();
+
+    if privacy {
+        let mut privacy_key = AEAD_KEY_ZEROED;
+        privacy::derive_privacy_key(crypto, op_key.reference(), &mut privacy_key)?;
+        privacy::apply(crypto, privacy_key.reference(), &mut buf[start..end])?;
+    }
+
     Ok(&buf[start..end])
 }
 

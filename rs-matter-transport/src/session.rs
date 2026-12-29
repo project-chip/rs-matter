@@ -54,6 +54,8 @@ use super::mrp::mrp_log;
 use super::network::Address;
 use super::packet::PacketHdr;
 use super::plain_hdr::PlainHdr;
+#[cfg(feature = "groups")]
+use super::privacy;
 use super::proto_hdr::ProtoHdr;
 #[cfg(feature = "groups")]
 use super::Packet;
@@ -1838,34 +1840,33 @@ impl Sessions {
         }
 
         let expected_sess_id = packet.header.plain.sess_id;
-        let msg_ctr = packet.header.plain.ctr;
         let is_control = packet.header.plain.is_control_msg();
+        // A privacy-encoded header has its counter and node IDs obfuscated:
+        // only the key that decrypts the message reveals them, so the group
+        // and the destination are matched once a candidate key revealed them
+        let privacy = packet.header.plain.is_privacy();
 
         debug!(
-            "Group: Attempting decrypt for PEER={:?} SID=0x{:04x}, GRP={:?}, DSTU={:?}, SRC=0x{:016x}, CTR={}, C={}",
+            "Group: Attempting decrypt for PEER={:?} SID=0x{:04x}, GRP={:?}, DSTU={:?}, SRC=0x{:016x}, CTR={}, C={}, P={}",
             packet.peer,
             expected_sess_id,
             dst_group_id,
             dst_unicast_nodeid,
             src_nodeid,
-            msg_ctr,
-            is_control
+            packet.header.plain.ctr,
+            is_control,
+            privacy
         );
 
-        // Parse the plain header to determine encrypted portion offset
-        let mut pb = ParseBuf::new(&mut packet.buf[packet.payload_start..]);
-        packet.header.plain.decode(&mut pb)?;
+        // Save the message so we can restore it between decryption attempts
+        let msg_len = packet.buf.len() - packet.payload_start;
+        let mut saved_msg = [0u8; 1280];
 
-        // Save the encrypted payload so we can restore it between decryption attempts
-        let encrypted_offset = pb.read_off();
-        let encrypted_len = pb.as_slice().len();
-        let mut saved_encrypted = [0u8; 1280];
-
-        if encrypted_len > saved_encrypted.len() {
+        if msg_len > saved_msg.len() {
             return Err(ErrorCode::BufferTooSmall.into());
         }
 
-        saved_encrypted[..encrypted_len].copy_from_slice(pb.as_slice());
+        saved_msg[..msg_len].copy_from_slice(&packet.buf[packet.payload_start..]);
 
         // Derive keys on-the-fly and try each one. When a key decrypts,
         // we remember its operational key material so we can copy it
@@ -1899,7 +1900,7 @@ impl Sessions {
             // node id doesn't match, to avoid pointlessly trying keys
             // that could not have secured a reply to us.
             if let Some(dst_node) = dst_unicast_nodeid {
-                if fabric.node_id() != dst_node {
+                if !privacy && fabric.node_id() != dst_node {
                     continue;
                 }
             }
@@ -1913,10 +1914,18 @@ impl Sessions {
                 // any mapping is a candidate — the request is bound to
                 // a key, not a group.
                 if let Some(gid) = dst_group_id {
-                    if map_entry.group_id != gid {
+                    if !privacy && map_entry.group_id != gid {
                         continue;
                     }
                 }
+
+                let is_for_us = |plain: &PlainHdr| {
+                    if dst_group_id.is_some() {
+                        plain.get_dst_groupcast_nodeid() == Some(map_entry.group_id)
+                    } else {
+                        plain.get_dst_unicast_nodeid() == Some(fabric_node_id)
+                    }
+                };
 
                 let Some(key_set_entry) = fabric.groups().key_set_get(map_entry.group_key_set_id)
                 else {
@@ -1952,15 +1961,18 @@ impl Sessions {
                     if let Some(payload_range) = Self::try_group_decrypt(
                         &crypto,
                         packet,
-                        &saved_encrypted[..encrypted_len],
-                        encrypted_offset,
+                        &saved_msg[..msg_len],
                         op_key_ref,
-                        src_nodeid,
+                        is_for_us,
                     ) {
                         // Copy the op key so it survives past `temp_key_set`.
                         let mut op_key_owned = crate::crypto::AEAD_KEY_ZEROED;
                         op_key_owned.load(op_key_ref);
-                        let effective_group_id = dst_group_id.unwrap_or(map_entry.group_id);
+                        let effective_group_id = packet
+                            .header
+                            .plain
+                            .get_dst_groupcast_nodeid()
+                            .unwrap_or(map_entry.group_id);
                         group_key_found = Some(GroupKeyFound {
                             fab_idx,
                             group_id: effective_group_id,
@@ -1998,6 +2010,14 @@ impl Sessions {
         } else {
             ErrorCode::NoSession
         })?;
+
+        // Read again: decrypting revealed them if they were obfuscated
+        let src_nodeid = packet
+            .header
+            .plain
+            .get_src_nodeid()
+            .ok_or(ErrorCode::InvalidData)?;
+        let msg_ctr = packet.header.plain.ctr;
 
         // Only data messages participate in this dedup: control
         // messages (`C = 1`) live on a separate control-counter space
@@ -2060,21 +2080,31 @@ impl Sessions {
         Ok((session, payload_range))
     }
 
-    /// Try to decrypt a group message with a candidate key.
-    /// Restores the ciphertext before attempting.
+    /// Try to decrypt a group message with a candidate key, if its header
+    /// says it is for us.
+    /// Restores the message before attempting, and reveals its header if it
+    /// is privacy-encoded.
     /// On success, returns the payload range; the packet buffer contains decrypted data.
     fn try_group_decrypt<const N: usize, C: Crypto>(
         crypto: C,
         packet: &mut Packet<N>,
-        saved_encrypted: &[u8],
-        encrypted_offset: usize,
+        saved_msg: &[u8],
         op_key: CanonAeadKeyRef<'_>,
-        src_nodeid: u64,
+        is_for_us: impl Fn(&PlainHdr) -> bool,
     ) -> Option<(usize, usize)> {
-        // Restore ciphertext
-        let start = packet.payload_start + encrypted_offset;
-        let encrypted_len = saved_encrypted.len();
-        packet.buf[start..start + encrypted_len].copy_from_slice(saved_encrypted);
+        // Restore message
+        let start = packet.payload_start;
+        let msg = &mut packet.buf[start..start + saved_msg.len()];
+        msg.copy_from_slice(saved_msg);
+
+        if packet.header.plain.is_privacy() {
+            let mut privacy_key = crate::crypto::AEAD_KEY_ZEROED;
+            if privacy::derive_privacy_key(&crypto, op_key, &mut privacy_key).is_err()
+                || privacy::apply(&crypto, privacy_key.reference(), msg).is_err()
+            {
+                return None;
+            }
+        }
 
         // Re-create ParseBuf and re-parse plain header
         let mut pb = ParseBuf::new(&mut packet.buf[packet.payload_start..]);
@@ -2082,6 +2112,12 @@ impl Sessions {
             error!("Plain header parse error");
             return None;
         }
+
+        if !is_for_us(&packet.header.plain) {
+            return None;
+        }
+
+        let src_nodeid = packet.header.plain.get_src_nodeid()?;
 
         if packet
             .header
@@ -3557,6 +3593,91 @@ mod tests {
 
         rx_plain.sess_id = 6;
         assert!(!sess.is_for_rx(&tcp(5540), &rx_plain));
+    }
+
+    /// A privacy-encoded group message: its header is revealed with the
+    /// privacy key of the group key that decrypts it, and it is only taken for
+    /// the group its revealed header names.
+    #[cfg(feature = "groups")]
+    #[test]
+    fn privacy_encoded_group_message_is_revealed_and_decrypted() {
+        use crate::crypto::CanonAeadKeyRef;
+
+        const OP_KEY: CanonAeadKeyRef = CanonAeadKeyRef::new(&[7; 16]);
+        const OTHER_KEY: CanonAeadKeyRef = CanonAeadKeyRef::new(&[8; 16]);
+        const SRC: u64 = 0x0102_0304_0506_0708;
+        const CTR: u32 = 0x0123_4567;
+        const GROUP: u16 = 0x0101;
+        const PAYLOAD: &[u8] = b"hello";
+
+        let mut hdr = PacketHdr::new();
+        hdr.plain.sess_id = 0x4242;
+        hdr.plain.ctr = CTR;
+        hdr.plain.set_group_session(true);
+        hdr.plain.set_privacy(true);
+        hdr.plain.set_src_nodeid(Some(SRC));
+        hdr.plain.set_dst_groupcast_nodeid(Some(GROUP));
+        hdr.proto.exch_id = 7;
+        hdr.proto.proto_opcode = 8;
+
+        let mut wire = [0u8; PacketHdr::HDR_RESERVE + PAYLOAD.len() + PacketHdr::TAIL_RESERVE];
+        let mut wb = WriteBuf::new_with(&mut wire, PacketHdr::HDR_RESERVE, PacketHdr::HDR_RESERVE);
+        unwrap!(wb.append(PAYLOAD));
+        unwrap!(hdr.encode(test_only_crypto(), Some(OP_KEY), SRC, &mut wb));
+        let (start, end) = (wb.get_start(), wb.get_tail());
+
+        let mut privacy_key = AEAD_KEY_ZEROED;
+        unwrap!(privacy::derive_privacy_key(
+            test_only_crypto(),
+            OP_KEY,
+            &mut privacy_key
+        ));
+        unwrap!(privacy::apply(
+            test_only_crypto(),
+            privacy_key.reference(),
+            &mut wire[start..end]
+        ));
+        let msg = &wire[start..end];
+
+        let mut packet = Packet::<1280>::new();
+        unwrap!(packet.buf.extend_from_slice(msg));
+        unwrap!(packet
+            .header
+            .plain
+            .decode(&mut ParseBuf::new(&mut packet.buf[..])));
+        assert_ne!(packet.header.plain.get_src_nodeid(), Some(SRC));
+
+        let for_group =
+            |group| move |plain: &PlainHdr| plain.get_dst_groupcast_nodeid() == Some(group);
+
+        assert!(Sessions::try_group_decrypt(
+            test_only_crypto(),
+            &mut packet,
+            msg,
+            OTHER_KEY,
+            for_group(GROUP)
+        )
+        .is_none());
+        assert!(Sessions::try_group_decrypt(
+            test_only_crypto(),
+            &mut packet,
+            msg,
+            OP_KEY,
+            for_group(GROUP + 1)
+        )
+        .is_none());
+
+        let (payload_start, payload_end) = unwrap!(Sessions::try_group_decrypt(
+            test_only_crypto(),
+            &mut packet,
+            msg,
+            OP_KEY,
+            for_group(GROUP)
+        ));
+        assert_eq!(packet.header.plain.get_src_nodeid(), Some(SRC));
+        assert_eq!(packet.header.plain.ctr, CTR);
+        assert_eq!(packet.header.proto.exch_id, 7);
+        assert_eq!(&packet.buf[payload_start..payload_end], PAYLOAD);
     }
 
     /// Group session IDs come from the group key, so a group session must only

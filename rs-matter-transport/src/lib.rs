@@ -112,6 +112,7 @@ pub mod mrp;
 pub mod network;
 pub mod packet;
 pub mod plain_hdr;
+pub mod privacy;
 pub mod proto;
 pub mod proto_hdr;
 pub mod session;
@@ -2450,6 +2451,15 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                 packet.payload_start = start;
                 packet.buf.truncate(end);
             };
+
+            // The source node ID of a privacy-encoded header is obfuscated, so
+            // it cannot pick a session: only a group key can reveal it
+            #[cfg(feature = "groups")]
+            if packet.header.plain.is_group_session() && packet.header.plain.is_privacy() {
+                group = true;
+
+                return Ok(false);
+            }
 
             if let Some(session) = sessions.get_for_rx(&packet.peer, &packet.header.plain) {
                 // Found existing session: decode, indicate packet payload slice and process further

@@ -39,10 +39,8 @@ bitflags::bitflags! {
         /// Control message. Messages with this bit use the peer's control
         /// message counter (not the data counter) for AEAD-nonce framing.
         const CONTROL_MSG = 0x40;
-        /// Privacy-encoded message. Not currently produced or accepted by
-        /// this crate; the bit is declared so an incoming value survives
-        /// a round-trip through the bitflag rather than triggering
-        /// `from_bits`-fails.
+        /// Privacy-encoded message (see [`crate::privacy`]). Accepted on
+        /// group messages, never produced by this crate.
         const PRIVACY = 0x80;
     }
 }
@@ -275,10 +273,20 @@ impl PlainHdr {
     }
 
     /// Whether the message declares itself privacy-encoded (Security Flags
-    /// `P` bit). This crate does not yet produce or accept such messages;
-    /// callers may use this to log or reject them explicitly.
+    /// `P` bit): until it is revealed, its counter and node IDs are not the
+    /// real ones.
     pub fn is_privacy(&self) -> bool {
         self.sec_flags.contains(SecFlags::PRIVACY)
+    }
+
+    /// Set or clear the privacy (`P`) bit on the outgoing message, whose
+    /// header must then be obfuscated with [`crate::privacy::apply`].
+    pub fn set_privacy(&mut self, privacy: bool) {
+        if privacy {
+            self.sec_flags |= SecFlags::PRIVACY;
+        } else {
+            self.sec_flags.remove(SecFlags::PRIVACY);
+        }
     }
 
     pub fn is_encrypted(&self) -> bool {
