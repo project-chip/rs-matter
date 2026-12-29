@@ -3504,7 +3504,13 @@ impl ITests {
             // file the test hangs on `wait_for_user_input` waiting for an
             // operator to commission the DUT_Commissioner from system_tests
             // (which doesn't act as a commissioner).
-            "TC_SC_3_5" => "--PICS src/app/tests/suites/certification/ci-pics-values",
+            //
+            // The test reads `NOCs` and sends `RemoveFabric` without naming an
+            // endpoint. OperationalCredentials is on the root endpoint, so pin
+            // the default there.
+            "TC_SC_3_5" => {
+                "--endpoint 0 --PICS src/app/tests/suites/certification/ci-pics-values"
+            }
             // TC_DA_1_9 ("device attestation: revocation [DUT-Commissioner]")
             // is a commissioner-side test: it spawns `chip-all-clusters-app`
             // with a series of revoked DAC/PAI configurations and uses the
