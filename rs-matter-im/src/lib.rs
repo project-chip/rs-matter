@@ -2495,7 +2495,7 @@ where
         // path (turned into `GroupcastTesting` events by the Groupcast
         // handler): a success per invoked concrete path, or - when nothing
         // was invocable at all (typically: access denied on every group
-        // endpoint) - a single failed-auth observation.
+        // endpoint) - a single one with the access denied.
         // (For invokes, `suppress_resp` is set exactly for group-addressed
         // requests - see the `respond` callers.)
         #[cfg(feature = "groups")]
@@ -2573,7 +2573,9 @@ where
             if !any_invoked {
                 // Nothing was invokable for this group message - report it
                 // as access-denied (the dominant cause: no ACL grant covers
-                // the group's endpoints)
+                // the group's endpoints). The result is still a success: it
+                // is about receiving the message, which was decrypted and
+                // authenticated. `FailedAuth` is for one that was not.
                 self.matter
                     .groupcast_testing()
                     .observe(crate::groupcast::TestingObservation {
@@ -2584,7 +2586,7 @@ where
                         cluster_id: None,
                         element_id: None,
                         access_allowed: Some(false),
-                        result: crate::groupcast::TestResult::FailedAuth,
+                        result: crate::groupcast::TestResult::Success,
                     });
             }
         }
