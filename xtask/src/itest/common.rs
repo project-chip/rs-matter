@@ -35,16 +35,23 @@ pub const CHIP_DEFAULT_GITREF: &str = "ded92fbdf7ccc7129b5cd1014899e4e037e5a43d"
 /// Local patches applied to the checked-out Chip tree after every checkout.
 ///
 /// Each entry is `(name, unified diff)`. The diffs fix *upstream test* bugs
-/// that rs-matter would otherwise have to skip or retry around; they are not
-/// workarounds for rs-matter behaviour. Every patch carries, in its own
-/// preamble, what it changes and why, and is meant to be dropped once the
-/// equivalent fix lands upstream and `CHIP_DEFAULT_GITREF` moves past it.
+/// that rs-matter would otherwise have to skip or retry around, or drop CI
+/// variants that describe a device we do not run; they are not workarounds for
+/// rs-matter behaviour. Every patch carries, in its own preamble, what it
+/// changes and why. A bug fix is meant to be dropped once the equivalent fix
+/// lands upstream and `CHIP_DEFAULT_GITREF` moves past it.
 ///
 /// Application is best-effort and idempotent, see [`ChipBuilder::apply_chip_patches`].
-const CHIP_PATCHES: &[(&str, &str)] = &[(
-    "groupcast-reset-before-mutation",
-    include_str!("../../patches/chip/groupcast-reset-before-mutation.patch"),
-)];
+const CHIP_PATCHES: &[(&str, &str)] = &[
+    (
+        "groupcast-reset-before-mutation",
+        include_str!("../../patches/chip/groupcast-reset-before-mutation.patch"),
+    ),
+    (
+        "onoff-drop-cooktop-variant",
+        include_str!("../../patches/chip/onoff-drop-cooktop-variant.patch"),
+    ),
+];
 
 /// The tooling that is checked for presence in the command line
 const REQUIRED_TOOLING: &[&str] = &[
