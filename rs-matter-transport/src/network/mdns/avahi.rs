@@ -246,7 +246,9 @@ impl AvahiMdns {
 
             if let Either::Second(()) = select(node.transport().wait_mdns(), restart).await {
                 info!("Avahi daemon restarted, registering the mDNS services again");
-                self.services.clear();
+
+                // Some may have been registered with the new daemon already
+                restarted.queue_during(self.forget_services()).await;
             }
 
             let mut services = HashSet::new();
@@ -500,6 +502,17 @@ impl AvahiMdns {
         }
 
         Ok(())
+    }
+
+    async fn forget_services(&mut self) {
+        for (service, path) in core::mem::take(&mut self.services) {
+            if let Err(e) = self.deregister(path.as_ref()).await {
+                debug!(
+                    "Entry group of mDNS service {:?} not freed: {:?}",
+                    service, e
+                );
+            }
+        }
     }
 
     async fn register(
