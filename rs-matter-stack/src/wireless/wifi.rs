@@ -888,8 +888,6 @@ where
             &self.handler,
             self.crypto.weak_rand()?,
         );
-        // The Network Commissioning handler keeps its connection manager dormant
-        // while not commissioned, and the commissioning net-ctl defers connects.
         let im = self.stack.im(
             &self.crypto,
             (&self.handler, combined),
