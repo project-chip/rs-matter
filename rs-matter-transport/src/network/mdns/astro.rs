@@ -30,7 +30,7 @@ use std::time::Duration;
 use crate::error::{Error, ErrorCode};
 use crate::network::mdns::{DottedName, MdnsRemoteService};
 use crate::network::MatterLocalService;
-use crate::utils::futures::{select, select3, Coalesce, Either};
+use crate::utils::futures::{select3, Coalesce};
 use crate::utils::storage;
 use crate::utils::timers::Timer;
 use crate::{MdnsResponder, Transport, TransportHost};
@@ -272,17 +272,18 @@ async fn lookup<T: Send + 'static>(
     transport: &Transport,
     lookup: impl FnOnce() -> T + Send + 'static,
 ) -> Option<T> {
-    let mut task = core::pin::pin!(blocking::unblock(lookup));
-    loop {
-        let tick = Timer::after_millis(BROWSE_POLL_INTERVAL_MS);
-        let result = select(&mut task, tick).await;
-        if !transport.mdns_resolve_in_flight() {
-            return None;
-        }
-        if let Either::First(answer) = result {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let _ = std::thread::spawn(move || sender.send(lookup()));
+
+    while transport.mdns_resolve_in_flight() {
+        if let Ok(answer) = receiver.try_recv() {
             return Some(answer);
         }
+
+        Timer::after_millis(BROWSE_POLL_INTERVAL_MS).await;
     }
+
+    None
 }
 
 fn resolve_addresses(service: Service) -> (Service, Vec<SocketAddr>) {
