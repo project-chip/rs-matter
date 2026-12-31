@@ -208,9 +208,11 @@ impl AvahiMdns {
         let connection = self.connection.clone();
 
         let responder = node.transport().mdns_responder();
-        let mut respond = pin!(self.run_respond(node));
-        let mut resolve = pin!(Self::run_resolve(node, &responder, &connection));
-        let mut browse = pin!(Self::run_browse(node, &responder, &connection));
+        // Boxed, as these futures are large, and the caller might keep this one in a
+        // fixed-size arena
+        let mut respond = Box::pin(self.run_respond(node));
+        let mut resolve = Box::pin(Self::run_resolve(node, &responder, &connection));
+        let mut browse = Box::pin(Self::run_browse(node, &responder, &connection));
 
         select3(&mut respond, &mut resolve, &mut browse)
             .coalesce()
