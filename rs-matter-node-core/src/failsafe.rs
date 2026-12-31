@@ -1826,7 +1826,10 @@ mod tests {
         assert_eq!(fabric.noc(), noc.as_slice());
         assert!(fabric.icac().is_empty());
         assert_eq!(fabric.secret_key().access(), key.access());
-        assert_eq!(fabric.ipk().epoch_key().access(), &TEST_IPK);
+        assert_eq!(
+            fabric.ipks().dest_id_keyset().epoch_key().access(),
+            &TEST_IPK
+        );
         assert_eq!(fabric.acl().len(), 1);
 
         // The context now follows the new fabric

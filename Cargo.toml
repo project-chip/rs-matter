@@ -89,7 +89,7 @@ rs-matter-codegen = { path = "rs-matter-codegen", version = "0.5.1" }
 
 # Used by the `rs-matter` crates
 aes = "0.9"
-astro-dnssd = "0.3"
+astro-dnssd = "0.3.10"
 async-channel = "2"
 async-compat = { version = "0.2", default-features = false }
 async-io = { version = "2", default-features = false }

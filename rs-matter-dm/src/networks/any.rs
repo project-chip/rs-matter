@@ -326,6 +326,10 @@ where
         dispatch!(self, ctl => ctl.net_type())
     }
 
+    fn supports_background_connect(&self) -> bool {
+        dispatch!(self, ctl => ctl.supports_background_connect())
+    }
+
     fn connect_max_time_seconds(&self) -> u8 {
         dispatch!(self, ctl => ctl.connect_max_time_seconds())
     }

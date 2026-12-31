@@ -113,6 +113,12 @@ pub trait InitDefault: Sized {
     fn init_default() -> impl Init<Self>;
 }
 
+impl InitDefault for u64 {
+    fn init_default() -> impl Init<Self> {
+        0
+    }
+}
+
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {

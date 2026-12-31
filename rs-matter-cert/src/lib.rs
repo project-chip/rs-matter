@@ -680,14 +680,23 @@ impl<'a> CertRef<'a> {
         })
     }
 
+    /// Subject fabric ID. Errors out if there is none: see
+    /// [`Self::get_fabric_id_opt`] for a CA cert, where it is optional.
     pub fn get_fabric_id(&self) -> Result<u64, CertError> {
-        let dn = self
-            .subject()?
+        Ok(self
+            .get_fabric_id_opt()?
+            .ok_or(CertErrorCode::InvalidFormat)?)
+    }
+
+    /// Subject fabric ID, or `None` if the subject DN does not have one,
+    /// as it may be in an RCAC or an ICAC (Matter Core spec, "Matter DN
+    /// Encoding Rules"). Errors out if it is there but malformed.
+    pub fn get_fabric_id_opt(&self) -> Result<Option<u64>, CertError> {
+        self.subject()?
             .iter()
             .do_try_find(|dn| Ok(dn.tag()? == DNTag::FabricId))?
-            .ok_or(CertErrorCode::InvalidFormat)?;
-
-        dn.uint()
+            .map(|dn| dn.uint())
+            .transpose()
     }
 
     /// Subject CA-ID — the `RootCaId` of an RCAC or the `IcaId` of an
@@ -1283,6 +1292,37 @@ mod tests {
         let mut buf = [0; 64];
         let mut wb = WriteBuf::new(&mut buf);
         assert!(write!(wb, "{cert}").is_ok());
+    }
+
+    #[test]
+    fn missing_fabric_id_differs_from_a_malformed_one() {
+        // A cert with only a subject, with an RCAC ID and then the given attribute
+        fn cert(attr: &[u8]) -> Vec<u8, 32> {
+            let mut cert = Vec::new();
+            for part in [&[0x15, 0x37, 6, 0x24, 20, 1], attr, &[0x18, 0x18]] {
+                unwrap!(cert.extend_from_slice(part));
+            }
+
+            cert
+        }
+
+        let missing = cert(&[]);
+        let missing = CertRef::new(TLVElement::new(&missing));
+        assert_eq!(missing.get_fabric_id_opt().unwrap(), None);
+        assert_eq!(
+            missing.get_fabric_id().unwrap_err().code(),
+            CertErrorCode::InvalidFormat
+        );
+
+        let number = cert(&[0x24, 21, 5]);
+        let number = CertRef::new(TLVElement::new(&number));
+        assert_eq!(number.get_fabric_id_opt().unwrap(), Some(5));
+        assert_eq!(number.get_fabric_id().unwrap(), 5);
+
+        let string = cert(&[0x2C, 21, 1, b'5']);
+        let string = CertRef::new(TLVElement::new(&string));
+        assert!(string.get_fabric_id_opt().is_err());
+        assert!(string.get_fabric_id().is_err());
     }
 
     #[test]
