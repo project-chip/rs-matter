@@ -47,9 +47,23 @@ fn bitmap(b: &Bitmap, context: &IdlGenerateContext) -> TokenStream {
     let items = b
         .entries
         .iter()
-        .map(|c| {
-            let constant_name = ident(&idl_id_to_constant_name(&c.id));
-            let constant_value = Literal::i64_unsuffixed(c.code as i64);
+        .flat_map(|c| {
+            let name = idl_id_to_constant_name(&c.id);
+
+            // The IDL does not say what the values of a multi-bit field mean,
+            // so also generate a constant for each of its bits
+            let bits = (0..u64::BITS)
+                .map(|bit| 1 << bit)
+                .filter(|bit| c.code.count_ones() > 1 && c.code & bit != 0)
+                .enumerate()
+                .map(|(index, bit)| (format!("{name}_BIT{}", index + 1), bit))
+                .collect::<Vec<_>>();
+
+            core::iter::once((name, c.code)).chain(bits)
+        })
+        .map(|(name, value)| {
+            let constant_name = ident(&name);
+            let constant_value = Literal::i64_unsuffixed(value as i64);
             quote!(
               const #constant_name = #constant_value;
             )
@@ -148,6 +162,36 @@ mod test {
                 #[cfg(feature = "defmt")]
                 rs_matter_crate::reexport::defmt::bitflags! { # [repr (transparent)] # [derive (Default)] pub struct OnOffControlBitmap : u8 { const ACCEPT_ONLY_WHEN_ON = 1 ; const _INTERNAL_ALL_BITS = !0 ; } }
                 rs_matter_crate::bitflags_tlv!(OnOffControlBitmap, u8);
+            )
+        );
+    }
+
+    #[test]
+    fn test_multi_bit_bitmap_entries() {
+        let idl = parse_idl(
+            "
+              cluster WindowCovering = 258 {
+                revision 5;
+
+                bitmap OperationalStatus : bitmap8 {
+                  kGlobal = 0x3;
+                  kLift = 0xC;
+                  kSingle = 0x10;
+                }
+              }
+        ",
+        );
+        let cluster = get_cluster_named(&idl, "WindowCovering").expect("Cluster exists");
+        let context = IdlGenerateContext::new("rs_matter_crate");
+
+        assert_tokenstreams_eq!(
+            &bitmaps(&cluster.entities.bitmaps, &context),
+            &quote!(
+                #[cfg(not(feature = "defmt"))]
+                rs_matter_crate::reexport::bitflags::bitflags! { # [repr (transparent)] # [derive (Default , Debug , Copy , Clone , Eq , PartialEq , Hash)] pub struct OperationalStatus : u8 { const GLOBAL = 3 ; const GLOBAL_BIT1 = 1 ; const GLOBAL_BIT2 = 2 ; const LIFT = 12 ; const LIFT_BIT1 = 4 ; const LIFT_BIT2 = 8 ; const SINGLE = 16 ; const _INTERNAL_ALL_BITS = !0 ; } }
+                #[cfg(feature = "defmt")]
+                rs_matter_crate::reexport::defmt::bitflags! { # [repr (transparent)] # [derive (Default)] pub struct OperationalStatus : u8 { const GLOBAL = 3 ; const GLOBAL_BIT1 = 1 ; const GLOBAL_BIT2 = 2 ; const LIFT = 12 ; const LIFT_BIT1 = 4 ; const LIFT_BIT2 = 8 ; const SINGLE = 16 ; const _INTERNAL_ALL_BITS = !0 ; } }
+                rs_matter_crate::bitflags_tlv!(OperationalStatus, u8);
             )
         );
     }

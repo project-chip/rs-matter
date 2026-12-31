@@ -395,7 +395,7 @@ pub(crate) const SYS_TESTS: &[&str] = &[
     // Python system tests upstream that we do not run:
     // "TC_BRBINFO_2_1",  // Skipped: driven against CHIP's `${BRIDGE_APP}`; rs-matter has no bridge DUT.
     // "TC_BRBINFO_3_1",  // Skipped: bridged devices, and it carries no CI runner metadata at all - not wired for automated runs.
-    // "TC_DD_1_5",       // Skipped: NFC onboarding. `DiscoveryCapabilities` (see `pairing.rs`) has no NFC/NTL bit.
+    // "TC_DD_1_5",       // Skipped: NFC onboarding payload - needs an NFC reader and manual steps.
     // "TC_DD_3_24",      // Skipped: NFC commissioning of an unpowered DUT - needs NFC plus physical power control.
     "TC_SC_5_1",
     "TC_SC_5_2",

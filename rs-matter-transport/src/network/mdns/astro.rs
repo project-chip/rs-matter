@@ -19,10 +19,12 @@
 //! Supports both service advertisement (responder) and service discovery (querier).
 //! (On Linux requires the Avahi daemon to be installed and running; does not work with `systemd-resolved`.)
 
-use astro_dnssd::{DNSServiceBuilder, RegisteredDnsService, ServiceBrowserBuilder};
+use astro_dnssd::{
+    DNSServiceBuilder, RegisteredDnsService, Service, ServiceBrowserBuilder, ServiceEventType,
+};
 
 use std::collections::{HashMap, HashSet};
-use std::net::{IpAddr, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use crate::error::{Error, ErrorCode};
@@ -31,12 +33,9 @@ use crate::network::MatterLocalService;
 use crate::utils::futures::{select3, Coalesce};
 use crate::utils::storage;
 use crate::utils::timers::Timer;
-use crate::MdnsResponder;
-use crate::TransportHost;
+use crate::{MdnsResponder, Transport, TransportHost};
 
-/// mDNS interval (ms) between non-blocking polls of the OS browser while a
-/// commissionable browse is in flight; we yield to the executor in between so
-/// the Matter transport (running on the same executor) is not starved.
+/// Interval between non-blocking polls of the OS browser while resolving or browsing.
 const BROWSE_POLL_INTERVAL_MS: u64 = 50;
 
 /// An mDNS implementation for Matter utilizing the `astro-dnssd` crate.
@@ -97,7 +96,7 @@ impl AstroMdns {
         }
     }
 
-    /// Service operational-resolve requests.
+    /// Resolve a requested operational or commissionable instance.
     ///
     /// `astro-dnssd` has no targeted "resolve this instance" call, so we browse
     /// the requested service's type and match its instance label, then resolve
@@ -123,32 +122,26 @@ impl AstroMdns {
 
             while node.transport().mdns_resolve_in_flight() {
                 match browser.recv_timeout(Duration::ZERO) {
-                    Ok(svc) if svc.name == label => {
-                        // Collect *all* resolved addresses; the transport picks
-                        // the most preferred (IPv6 first) via `score_ip_address`.
-                        let host_with_port = format!("{}:{}", svc.hostname, svc.port);
-                        let ips: Vec<IpAddr> = host_with_port
-                            .to_socket_addrs()
-                            .map(|addrs| addrs.map(|addr| addr.ip()).collect())
-                            .unwrap_or_default();
+                    Ok(svc)
+                        if svc.event_type == ServiceEventType::Added
+                            && svc.name == label
+                            && !svc.hostname.is_empty() =>
+                    {
+                        let Some((svc, addrs)) =
+                            lookup(node.transport(), move || resolve_addresses(svc)).await
+                        else {
+                            break;
+                        };
 
-                        if !ips.is_empty() {
-                            let mut txt: Vec<(&str, &str)> = Vec::new();
-                            if let Some(ref txt_record) = svc.txt_record {
-                                for (key, value) in txt_record {
-                                    txt.push((key, value));
-                                }
-                            }
+                        if !addrs.is_empty() {
                             // Match is by the full instance name we requested.
                             node.transport().try_deposit_mdns_resolve(
                                 &MdnsRemoteService {
                                     instance_name: DottedName(name_buf.as_str()),
                                     port: Some(svc.port),
-                                    addrs: ips.iter().copied(),
-                                    txt: txt.iter().copied(),
-                                    // DNS-SD reports the interface index; use it
-                                    // as the scope id for a link-local result.
-                                    scope_id: link_local_scope_id(&ips, svc.interface_index),
+                                    addrs: addrs.iter().map(SocketAddr::ip),
+                                    txt: txt_iter(&svc),
+                                    scope_id: link_local_scope_id(&addrs, svc.interface_index),
                                 },
                                 // The DNS-SD daemon owns the host A/AAAA records; this
                                 // backend never sees the local interface addresses.
@@ -156,7 +149,7 @@ impl AstroMdns {
                             );
                         }
                     }
-                    Ok(_) => {} // a different instance of the same type
+                    Ok(_) => {} // A different instance, a removal or an unresolved service.
                     Err(astro_dnssd::BrowseError::Timeout) => {}
                     Err(e) => debug!("Browse error: {:?}", e),
                 }
@@ -166,12 +159,10 @@ impl AstroMdns {
         }
     }
 
-    /// Service commissionable-browse requests via the system DNS-SD daemon.
+    /// Browse operational or commissionable instances via the system DNS-SD daemon.
     ///
-    /// `astro-dnssd` does not support subtype-filtered browse, so we browse all
-    /// `_matterc._udp` services and let the deposit apply the full filter. The
-    /// daemon's browser is polled non-blocking with a yield in between, and only
-    /// while the browse is in flight, so the Matter transport is not starved.
+    /// Browse matches on instance names and TXT records, both already supplied
+    /// by `astro-dnssd`. Only a subsequent resolve needs the host addresses.
     async fn run_browse(
         node: &dyn TransportHost,
         responder: &MdnsResponder<'_>,
@@ -188,40 +179,17 @@ impl AstroMdns {
 
             while node.transport().mdns_browse_in_flight() {
                 match browser.recv_timeout(Duration::ZERO) {
-                    // Resolve address + TXT and deposit; the filter/exclude checks
-                    // happen inside the deposit. `to_socket_addrs` is a brief
-                    // blocking lookup, acceptable on the commissioning-browse path.
-                    Ok(service) => {
-                        // Collect *all* resolved addresses (see the resolve path);
-                        // the transport prefers IPv6 via `score_ip_address`.
-                        let host_with_port = format!("{}:{}", service.hostname, service.port);
-                        let ips: Vec<IpAddr> = host_with_port
-                            .to_socket_addrs()
-                            .map(|addrs| addrs.map(|addr| addr.ip()).collect())
-                            .unwrap_or_default();
-
-                        if !ips.is_empty() {
-                            let mut txt: Vec<(&str, &str)> = Vec::new();
-                            if let Some(ref txt_record) = service.txt_record {
-                                for (key, value) in txt_record {
-                                    txt.push((key, value));
-                                }
-                            }
-
-                            node.transport()
-                                .try_deposit_mdns_browse(&MdnsRemoteService {
-                                    instance_name: DottedName(service.name.as_str()),
-                                    port: Some(service.port),
-                                    addrs: ips.iter().copied(),
-                                    txt: txt.iter().copied(),
-                                    // DNS-SD reports the interface index; use it
-                                    // as the scope id for a link-local result.
-                                    scope_id: link_local_scope_id(&ips, service.interface_index),
-                                });
-                        } else {
-                            warn!("Could not resolve hostname: {}", service.hostname);
-                        }
+                    Ok(service) if service.event_type == ServiceEventType::Added => {
+                        node.transport()
+                            .try_deposit_mdns_browse(&MdnsRemoteService {
+                                instance_name: DottedName(service.name.as_str()),
+                                port: None,
+                                addrs: core::iter::empty::<IpAddr>(),
+                                txt: txt_iter(&service),
+                                scope_id: 0,
+                            });
                     }
+                    Ok(_) => {}
                     Err(astro_dnssd::BrowseError::Timeout) => {}
                     Err(e) => debug!("Browse error: {:?}", e),
                 }
@@ -298,17 +266,121 @@ impl AstroMdns {
     }
 }
 
-/// The IPv6 scope id (interface index) to attach to a resolved result, or `0`
-/// (the unscoped sentinel) when not applicable. The scope only matters for a
-/// link-local (`fe80::`) IPv6 address, so it is taken from the DNS-SD service's
-/// reported `interface_index` only when one of the resolved `ips` is link-local.
-fn link_local_scope_id(ips: &[IpAddr], interface_index: Option<u32>) -> u32 {
-    let has_link_local = ips
-        .iter()
-        .any(|ip| matches!(ip, IpAddr::V6(v6) if v6.is_unicast_link_local()));
+/// Keep the executor free to run the transport's timeout. If the caller leaves,
+/// let the responder take the next request even if the OS lookup is still running.
+async fn lookup<T: Send + 'static>(
+    transport: &Transport,
+    lookup: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let _ = std::thread::spawn(move || sender.send(lookup()));
 
-    match interface_index {
-        Some(idx) if has_link_local && idx > 0 => idx,
-        _ => 0,
+    while transport.mdns_resolve_in_flight() {
+        if let Ok(answer) = receiver.try_recv() {
+            return Some(answer);
+        }
+
+        Timer::after_millis(BROWSE_POLL_INTERVAL_MS).await;
+    }
+
+    None
+}
+
+fn resolve_addresses(service: Service) -> (Service, Vec<SocketAddr>) {
+    // Apple DNS-SD resolves on the discovery interface and returns the first
+    // batch of addresses without waiting for an absent address family.
+    #[cfg(target_vendor = "apple")]
+    let addresses =
+        service.resolve_socket_addrs(Duration::from_millis(Transport::RESOLVE_TIMEOUT_MS.into()));
+    #[cfg(not(target_vendor = "apple"))]
+    let addresses = {
+        use std::net::ToSocketAddrs;
+        (service.hostname.as_str(), service.port)
+            .to_socket_addrs()
+            .map(Iterator::collect)
+    };
+
+    (service, addresses.unwrap_or_default())
+}
+
+fn txt_iter(service: &Service) -> impl Iterator<Item = (&str, &str)> + Clone {
+    service
+        .txt_record
+        .iter()
+        .flatten()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+}
+
+/// Prefer the resolved link-local address's scope. Use the discovery
+/// interface only if the resolver did not supply a scope.
+fn link_local_scope_id(addrs: &[SocketAddr], interface_index: Option<u32>) -> u32 {
+    let mut scope = 0;
+    for addr in addrs {
+        let SocketAddr::V6(v6) = addr else { continue };
+        if v6.ip().is_unicast_link_local() {
+            if v6.scope_id() != 0 {
+                return v6.scope_id();
+            }
+            scope = interface_index.unwrap_or(0);
+        }
+    }
+    scope
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use core::pin::pin;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use futures_lite::future::{block_on, poll_once};
+
+    use super::{link_local_scope_id, lookup};
+    use crate::error::ErrorCode;
+    use crate::network::MatterRemoteService;
+    use crate::Transport;
+
+    #[test]
+    fn link_local_scope_prefers_the_resolved_interface() {
+        let global = "[2001:db8::1]:5540".parse().unwrap();
+        let unscoped = "[fe80::1]:5540".parse().unwrap();
+        let scoped = "[fe80::2%7]:5540".parse().unwrap();
+
+        assert_eq!(link_local_scope_id(&[global], Some(3)), 0);
+        assert_eq!(link_local_scope_id(&[unscoped], Some(3)), 3);
+        assert_eq!(link_local_scope_id(&[unscoped, scoped], Some(3)), 7);
+    }
+
+    #[test]
+    fn resolve_times_out_while_os_lookup_is_blocked() {
+        let transport = Transport::new(None);
+        let responder = transport.mdns_responder();
+        let service = MatterRemoteService::Operational {
+            compressed_fabric_id: 0x1122,
+            node_id: 0x3344,
+        };
+
+        block_on(async {
+            let mut request = pin!(transport.resolve(service, 50));
+            assert!(poll_once(request.as_mut()).await.is_none());
+            responder.wait_resolve_request().await;
+
+            // Hold the worker until both the caller and responder have moved on.
+            // Bound the wait so a regression fails instead of hanging the test.
+            let (started, ready) = mpsc::channel();
+            let (release, gate) = mpsc::channel();
+            let limit = Duration::from_secs(5);
+            let mut pending = pin!(lookup(&transport, move || {
+                started.send(()).unwrap();
+                gate.recv_timeout(limit)
+            }));
+            assert!(poll_once(pending.as_mut()).await.is_none());
+            ready.recv_timeout(limit).unwrap();
+
+            assert_eq!(request.await.unwrap_err().code(), ErrorCode::NotFound);
+            assert!(pending.await.is_none());
+            release.send(()).unwrap();
+        });
     }
 }
