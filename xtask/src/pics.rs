@@ -1102,11 +1102,17 @@ impl NodeInfo {
         // does define `NTL` and `PAF` bits, but those only let an onboarding payload
         // carry them; they do not make the stack support either one.
         //
-        // These are facts about the rs-matter version, not about the node, so they
-        // do not come from the dump. Revisit if rs-matter gains the corresponding
-        // transports. Note this says nothing about `MCORE.DD.NFC` - a
-        // passive tag can carry the onboarding payload without the stack
-        // supporting NTL, which is why that one remains a question.
+        // For PAF this is a fact about the rs-matter version, not about the node, so
+        // it does not come from the dump. Revisit if rs-matter gains a PAF transport.
+        //
+        // NTL does not need a transport in rs-matter: its first phase runs on the
+        // product's NFC subsystem, and the node takes over with
+        // `Matter::resume_commissioning`. The dump does not say whether a product
+        // does this, so `false` assumes that it does not. Revisit when one does.
+        //
+        // Note this says nothing about `MCORE.DD.NFC` - a passive tag can carry the
+        // onboarding payload without the product supporting NTL, which is why that
+        // one remains a question.
         //
         // `MCORE.COM.PAF` is gated on `MCORE.DD.DISCOVERY_PAF`, so leaving it at
         // the template's `true` claims PAF commissioning over a transport
