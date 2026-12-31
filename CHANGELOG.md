@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Fix: `Vec::resize` fills a `Vec` of bytes with a `memset` (#739)
 * Fix: `NocGenerator` and `IcacGenerator` accept CA certificates without a fabric ID (#734)
 * Fix: CASE refuses an ICAC with a malformed fabric ID (#734)
 * Fix: opening several commissioning windows during non-concurrent commissioning no longer runs out of bump memory (#736)
