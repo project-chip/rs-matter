@@ -369,6 +369,10 @@ impl NetCtl for EnabledRecorder {
         self.net_ctl.net_type()
     }
 
+    fn supports_background_connect(&self) -> bool {
+        self.net_ctl.supports_background_connect()
+    }
+
     fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
         self.enabled.lock().unwrap().push(enabled);
 

@@ -92,6 +92,15 @@ where
         }
     }
 
+    fn supports_background_connect(&self) -> bool {
+        match self {
+            // Even a device with saved networks must wait for the commissioner's
+            // ConnectNetwork. A background connect would trigger the handover too.
+            Self::Commissioning(_) => false,
+            Self::Operational(q) => q.supports_background_connect(),
+        }
+    }
+
     fn connect_max_time_seconds(&self) -> u8 {
         match self {
             Self::Commissioning(_) => 0,
