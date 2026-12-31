@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* New: for a bitmap field of several bits, `codegen` also generates a constant for each bit: `OperationalStatus::LIFT` of Window Covering now comes with `LIFT_BIT1` and `LIFT_BIT2`. This also changes how `Debug` prints such bitmaps (#741)
 * Fix: `astro-dnssd` skips host lookups when browsing and resolves addresses off the Matter executor, using the discovery interface on Apple platforms (#738)
 * Fix: `Vec::resize` fills a `Vec` of bytes with a `memset` (#739)
 * Fix: `NocGenerator` and `IcacGenerator` accept CA certificates without a fabric ID (#734)
