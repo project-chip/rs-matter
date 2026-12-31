@@ -501,7 +501,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
 
         if let Some(icac) = icac {
             // If ICAC is present handle it
-            if let Ok(fid) = icac.get_fabric_id() {
+            if let Some(fid) = icac.get_fabric_id_opt()? {
                 if fid != fabric.fabric_id() {
                     Err(ErrorCode::Invalid)?;
                 }
@@ -920,5 +920,161 @@ mod resume {
             .map_err(|_| ErrorCode::InvalidData)?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use crate::cert::gen::{CertGenerator, CertType, IssuerDN, SubjectDN, VALID_FOREVER};
+    use crate::cert::MAX_CERT_TLV_AND_ASN1_LEN;
+    use crate::crypto::{
+        test_only_crypto, CanonPkcPublicKey, CanonPkcSecretKey, CanonPkcSignature, PublicKey,
+        SecretKey, SigningSecretKey,
+    };
+    use crate::fabric::Fabrics;
+
+    use super::*;
+
+    const FABRIC_ID: u64 = 0xABCD_EF12_3456;
+    const NODE_ID: u64 = 1;
+    const RCAC_ID: u64 = 10;
+    const ICAC_ID: u64 = 20;
+
+    /// Put a string in place of the number of the subject's fabric ID
+    fn malform_fabric_id(cert: &mut [u8]) {
+        // Context tag 21, as a u64 and as a UTF-8 string of 7 octets, both 10 octets long
+        let mut number = [0x27, 21, 0, 0, 0, 0, 0, 0, 0, 0];
+        number[2..].copy_from_slice(&FABRIC_ID.to_le_bytes());
+        let string = *b"\x2C\x15\x070000000";
+
+        // The subject comes after the issuer
+        let pos = cert.windows(10).rposition(|w| w == number).unwrap();
+        cert[pos..][..10].copy_from_slice(&string);
+    }
+
+    #[test]
+    fn icac_with_malformed_fabric_id_is_refused() {
+        let crypto = test_only_crypto();
+
+        let rcac_key = crypto.generate_secret_key().unwrap();
+        let icac_key = crypto.generate_secret_key().unwrap();
+        let noc_key = crypto.generate_secret_key().unwrap();
+
+        let [rcac_pub, icac_pub, noc_pub] = [&rcac_key, &icac_key, &noc_key].map(|key| {
+            let mut pub_key = CanonPkcPublicKey::new();
+            key.pub_key().unwrap().write_canon(&mut pub_key).unwrap();
+            pub_key
+        });
+
+        let ca = |ca_id| SubjectDN {
+            node_id: None,
+            fabric_id: Some(FABRIC_ID),
+            cat_ids: &[],
+            ca_id: Some(ca_id),
+        };
+        let issuer = |ca_id| IssuerDN {
+            ca_id: Some(ca_id),
+            fabric_id: Some(FABRIC_ID),
+            is_rcac: ca_id == RCAC_ID,
+        };
+
+        let mut rcac = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+        let len = CertGenerator::new(&mut rcac)
+            .generate(
+                &crypto,
+                CertType::Rcac,
+                &[1],
+                VALID_FOREVER,
+                ca(RCAC_ID),
+                issuer(RCAC_ID),
+                rcac_pub.reference(),
+                None,
+                &rcac_key,
+            )
+            .unwrap();
+        let rcac = &rcac[..len];
+
+        let mut icac = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+        let len = CertGenerator::new(&mut icac)
+            .generate(
+                &crypto,
+                CertType::Icac,
+                &[1],
+                VALID_FOREVER,
+                ca(ICAC_ID),
+                issuer(RCAC_ID),
+                icac_pub.reference(),
+                Some(rcac_pub.reference()),
+                &rcac_key,
+            )
+            .unwrap();
+        let icac = &mut icac[..len];
+
+        let mut noc = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+        let len = CertGenerator::new(&mut noc)
+            .generate(
+                &crypto,
+                CertType::Noc,
+                &[1],
+                VALID_FOREVER,
+                SubjectDN {
+                    node_id: Some(NODE_ID),
+                    ca_id: None,
+                    ..ca(ICAC_ID)
+                },
+                issuer(ICAC_ID),
+                noc_pub.reference(),
+                Some(icac_pub.reference()),
+                &icac_key,
+            )
+            .unwrap();
+        let noc = &noc[..len];
+
+        let mut secret_key = CanonPkcSecretKey::new();
+        noc_key.write_canon(&mut secret_key).unwrap();
+
+        let mut fabrics = Fabrics::new();
+        let fabric = fabrics
+            .add(
+                &crypto,
+                secret_key.reference(),
+                rcac,
+                noc,
+                icac,
+                None,
+                0xFFF1,
+                NODE_ID,
+            )
+            .unwrap();
+
+        let validate = |icac: &[u8]| {
+            CaseP::new().validate_certs(
+                &crypto,
+                UtcTime::LastKnown(0),
+                fabric,
+                &CertRef::new(TLVElement::new(noc)),
+                Some(&CertRef::new(TLVElement::new(icac))),
+                &mut [0; MAX_CERT_TLV_AND_ASN1_LEN],
+            )
+        };
+
+        validate(icac).unwrap();
+
+        malform_fabric_id(icac);
+
+        // Sign it again, so that only the fabric ID is wrong
+        let mut asn1 = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+        let len = CertRef::new(TLVElement::new(icac))
+            .as_asn1(&mut asn1)
+            .unwrap();
+        let mut signature = CanonPkcSignature::new();
+        rcac_key.sign(&asn1[..len], &mut signature).unwrap();
+
+        // The signature is the last element, ahead of the end of the cert
+        let end = icac.len() - 1;
+        icac[end - signature.access().len()..end].copy_from_slice(signature.access());
+
+        assert_eq!(validate(icac).unwrap_err().code(), ErrorCode::InvalidData);
     }
 }
