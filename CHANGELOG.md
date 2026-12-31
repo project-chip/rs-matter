@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Breaking: `rs-matter-stack`'s `Options::reports` takes a `ReportDataHandler` for the reports of the node's own subscriptions; `RunOptions` has a `Reports` type, which `into_parts` returns (#726)
 * Fix: `AddOrUpdateWiFiNetwork` answers `CONSTRAINT_ERROR` for an SSID or credentials of an invalid length (#724)
 * Fix: `AddOrUpdateThreadNetwork` answers `OutOfRange` for a dataset that is malformed or lacks the channel, PAN ID, extended PAN ID or network key, and `CONSTRAINT_ERROR` for one over 254 bytes. The `Thread` store refuses such a dataset too (#724)
+* New: the IPK (group key set ID 0) holds up to 3 epoch keys, set with `KeySetWrite`; CASE responder accepts any of them and initiator sends Sigma1 with the second newest (#719)
+  * Breaking: `Fabric::ipk` is now `Fabric::ipks`; `Fabric::is_dest_id` and `Fabrics::get_by_dest_id` are now `get_keyset_by_dest_id`
+* Fix: `KeySetWrite` answers `INVALID_COMMAND` for `CacheAndSync`, which is not supported (#719)
 * Breaking: `Networks`, `WirelessNetwork` and their helpers return `NetworksError`, now an error type with a `NetworksErrorCode` (#720)
   * Breaking: the closures given to `Networks` and `HandoverNetworks::for_each` no longer fail; those that iterate return `ControlFlow<()>`
   * Breaking: `Persist::run` and `FabricPersist::run` return `PersistError`
