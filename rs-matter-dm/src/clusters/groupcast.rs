@@ -67,8 +67,8 @@ pub const KEY_SET_ID_INVALID: u16 = 0xFFFF;
 ///
 /// Per the Matter Core spec, the per-fabric limit is half of this - which is
 /// exactly the per-fabric group-table capacity - and the spec minimum for
-/// this attribute is 10, so a Groupcast-enabled node should be built with
-/// `max-groups-per-fabric-5` or larger.
+/// this attribute is 10, so a Groupcast-enabled node should not be built with
+/// `max-groups-per-fabric-4`. The default with the `groups` feature is 5.
 pub const MAX_MEMBERSHIP_COUNT: u16 = (2 * MAX_GROUPS_PER_FABRIC) as u16;
 
 /// The value of the `MaxMcastAddrCount` attribute.
@@ -208,8 +208,9 @@ impl<'a> GroupcastHandler<'a> {
     }
 
     /// Whether the invoking client has been granted the `Administer`
-    /// privilege on this cluster (required for the `UseAuxiliaryACL` field
-    /// of `JoinGroup`, which is otherwise a `Manage`-privilege command).
+    /// privilege on this cluster. The `Key` field of `JoinGroup` and
+    /// `UpdateGroupKey`, and the `UseAuxiliaryACL` field of `JoinGroup`,
+    /// require it, while the commands themselves need just `Manage`.
     fn accessor_is_admin(&self, ctx: &impl InvokeContext) -> Result<bool, Error> {
         let accessor = Accessor::for_operation(ctx, self.matter)?;
         let cmd = ctx.cmd();
@@ -609,9 +610,9 @@ impl ClusterHandler for GroupcastHandler<'_> {
             return Err(ErrorCode::ConstraintError.into());
         }
 
-        // The `UseAuxiliaryACL` field requires the `Administer` privilege
-        // (the command itself needs just `Manage`)
-        if use_auxiliary_acl.is_some() && !self.accessor_is_admin(&ctx)? {
+        // The `Key` and `UseAuxiliaryACL` fields require the `Administer`
+        // privilege (the command itself needs just `Manage`)
+        if (key.is_some() || use_auxiliary_acl.is_some()) && !self.accessor_is_admin(&ctx)? {
             return Err(ErrorCode::UnsupportedAccess.into());
         }
 
@@ -853,6 +854,10 @@ impl ClusterHandler for GroupcastHandler<'_> {
             }
         }
 
+        // The `Key` field requires the `Administer` privilege (the command
+        // itself needs just `Manage`)
+        let key_allowed = key.is_none() || self.accessor_is_admin(&ctx)?;
+
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
 
         ctx.transaction_id().with_state(self.matter, |state| {
@@ -860,6 +865,10 @@ impl ClusterHandler for GroupcastHandler<'_> {
 
             if fabric.groups().get(group_id).is_none() {
                 return Err(ErrorCode::NotFound.into());
+            }
+
+            if !key_allowed {
+                return Err(ErrorCode::UnsupportedAccess.into());
             }
 
             Self::bind_key_set(fabric, group_id, key_set_id, key.as_ref().map(|k| k.0))

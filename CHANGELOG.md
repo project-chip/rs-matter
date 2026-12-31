@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Fix: the changes of the Group Key Management cluster's `GroupKeyMap` are not reported to subscribers, as of revision 4 of the cluster. The attribute is still in the priming report
   * New: `Quality::CHANGES_OMITTED` for such attributes
   * Breaking: `expand_read` takes a `changes_only` argument, which leaves them out
+* Fix: the `Key` field of the Groupcast cluster's `JoinGroup` and `UpdateGroupKey` needs the Administer privilege, or the command fails with `UNSUPPORTED_ACCESS`
 * New: `root_endpoint!` takes additional clusters after a `;`, e.g. `root_endpoint!(eth, acl(aux); my_groupcast_cluster)`
 * New: group messages with a privacy-encoded header (Security Flags `P`) are accepted: the header is revealed with the privacy key of the group key that decrypts the message. The CHIP SDK sets `P` on every group message it sends, so its groupcast commands were dropped before. New `transport::privacy` module, and `PlainHdr::set_privacy`
 * Fix: the futures of `AvahiMdns` are on the heap, so that the examples built with `--features avahi` no longer run out of bump memory (#751)
