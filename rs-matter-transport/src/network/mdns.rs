@@ -60,6 +60,22 @@ pub const MDNS_SOCKET_DEFAULT_BIND_ADDR: SocketAddr =
 
 use super::tcp::TcpCapability;
 
+/// Wait until the D-Bus service which `owner_changed` follows has (re)started.
+#[cfg(feature = "zbus")]
+async fn wait_daemon_restarted(owner_changed: &mut zbus::proxy::OwnerChangedStream<'_>) {
+    use futures_lite::StreamExt;
+
+    loop {
+        match owner_changed.next().await {
+            Some(Some(_)) => break,
+            // Gone, but not back yet
+            Some(None) => (),
+            // The D-Bus connection is closed
+            None => core::future::pending().await,
+        }
+    }
+}
+
 impl MatterLocalService {
     /// Build a full mDNS service description for this Matter service, including
     /// the service name, type, protocol, port, subtypes, and TXT records.

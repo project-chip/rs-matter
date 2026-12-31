@@ -29,9 +29,9 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 use zbus::Connection;
 
 use crate::error::Error;
-use crate::network::mdns::{DottedName, MdnsRemoteService};
+use crate::network::mdns::{wait_daemon_restarted, DottedName, MdnsRemoteService};
 use crate::network::MatterLocalService;
-use crate::utils::futures::{select3, Coalesce};
+use crate::utils::futures::{select, select3, Coalesce, Either};
 use crate::utils::storage;
 use crate::utils::timers::{Duration, Timer};
 use crate::utils::zbus_proxies::resolve::manager::ManagerProxy;
@@ -105,9 +105,15 @@ impl ResolveMdns {
 
     /// Publish the local Matter services and keep them in sync with the stack.
     async fn run_respond(&mut self, node: &dyn TransportHost) -> Result<(), Error> {
-        loop {
-            node.transport().wait_mdns().await;
+        let resolve = ManagerProxy::new(&self.connection).await?;
 
+        // Follow the daemon before registering anything, so that no restart is missed
+        let mut owner_changed = resolve.inner().receive_owner_changed().await?;
+
+        // The daemon might have restarted since a previous run
+        self.forget_services().await;
+
+        loop {
             let mut services = HashSet::new();
             node.mdns_services(&mut |service| {
                 services.insert(service);
@@ -120,6 +126,17 @@ impl ResolveMdns {
             self.update_services(node, &services).await?;
 
             info!("mDNS services updated");
+
+            let changed = node.transport().wait_mdns();
+            let restarted = wait_daemon_restarted(&mut owner_changed);
+
+            if let Either::Second(()) = select(changed, restarted).await {
+                info!("systemd-resolved restarted, registering the mDNS services again");
+
+                // Some may have been registered with the new daemon already, and registering
+                // these again fails
+                self.forget_services().await;
+            }
         }
     }
 
@@ -293,7 +310,10 @@ impl ResolveMdns {
 
             if let Some((service, path)) = removed {
                 info!("Deregistering mDNS service: {:?}", service);
-                self.deregister(path.as_ref()).await?;
+                if let Err(e) = self.deregister(path.as_ref()).await {
+                    // E.g. gone already, as the daemon has restarted
+                    warn!("mDNS service {:?} not deregistered: {:?}", service, e);
+                }
                 self.services.remove(&service.clone());
             } else {
                 break;
@@ -301,6 +321,15 @@ impl ResolveMdns {
         }
 
         Ok(())
+    }
+
+    /// Unregister all services, so that these are registered again.
+    async fn forget_services(&mut self) {
+        for (service, path) in core::mem::take(&mut self.services) {
+            if let Err(e) = self.deregister(path.as_ref()).await {
+                debug!("mDNS service {:?} not deregistered: {:?}", service, e);
+            }
+        }
     }
 
     async fn register(
