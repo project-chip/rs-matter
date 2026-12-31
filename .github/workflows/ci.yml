@@ -150,6 +150,10 @@ jobs:
         if: matrix.features == 'os' && matrix.crypto-backend == 'rustcrypto'
         run: cd rs-matter-stack; cargo test --features send-sync,async-io
 
+      - name: Test - Astro mDNS
+        if: matrix.features == 'os' && matrix.crypto-backend == 'rustcrypto'
+        run: cargo test -p rs-matter-transport --lib --features astro-dnssd -- network::mdns::astro::tests
+
       - name: Test - Large Buffers
         if: matrix.features == 'os' && matrix.crypto-backend == 'rustcrypto'
         run: |
