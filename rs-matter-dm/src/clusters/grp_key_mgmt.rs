@@ -307,10 +307,8 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         let group_key_set_id = key_set.group_key_set_id()?;
         let group_key_security_policy = key_set.group_key_security_policy()?;
 
-        // The IPK has no stored policy and reads back as `TrustFirst`
-        if group_key_set_id == 0
-            && group_key_security_policy != GroupKeySecurityPolicyEnum::TrustFirst
-        {
+        // The `CacheAndSync` feature is not supported
+        if group_key_security_policy != GroupKeySecurityPolicyEnum::TrustFirst {
             return Err(ErrorCode::InvalidCommand.into());
         }
 

@@ -834,8 +834,6 @@ impl Fabric {
         );
 
         if let Some(epoch_key) = epoch_key {
-            // A single IPK epoch key replaces the whole set
-            self.ipk_additional.clear();
             self.ipk
                 .update(&crypto, epoch_key, &self.compressed_fabric_id)?;
         }
@@ -3331,39 +3329,6 @@ pub(crate) mod tests {
             dest_id.access(),
             dest_id_with_keyset(&crypto, fabric, 0, &random, 0x99).access()
         );
-    }
-
-    /// Setting a single IPK (AddNOC / UpdateNOC) replaces all the epoch keys.
-    #[test]
-    fn update_with_ipk_replaces_all_ipk_epoch_keys() {
-        let crypto = test_only_crypto();
-        let mut fabrics = Fabrics::new();
-
-        add_fabric(&crypto, &mut fabrics, 0xa, 0x1a);
-        add_ipk_epoch_keys(&crypto, &mut fabrics, idx(1));
-
-        let fabric = fabrics.get_mut(idx(1)).unwrap();
-        assert_eq!(fabric.ipks().len(), 3);
-
-        let new_ipk = [0x11u8; AEAD_CANON_KEY_LEN];
-        let root_ca: std::vec::Vec<u8> = fabric.root_ca().to_vec();
-        let noc: std::vec::Vec<u8> = fabric.noc().to_vec();
-        let secret_key = CanonPkcSecretKey::new_from_ref(fabric.secret_key());
-        fabric
-            .update(
-                &crypto,
-                Some(&root_ca),
-                &noc,
-                &[],
-                secret_key.reference(),
-                Some(CanonAeadKeyRef::new(&new_ipk)),
-                None,
-                None,
-            )
-            .unwrap();
-
-        assert_eq!(fabric.ipks().len(), 1);
-        assert_eq!(fabric.ipks().get(0).unwrap().epoch_key().access(), &new_ipk);
     }
 
     /// All IPK epoch keys, with their start times, survive a store / load.

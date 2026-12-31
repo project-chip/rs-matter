@@ -397,14 +397,16 @@ fn test_key_sets() {
         },
         ImStatusErrorCode::ConstraintError.into(),
     );
-    // The IPK has no stored security policy; only `TrustFirst` is accepted
-    write(
-        TestKeySet {
-            group_key_security_policy: 1,
-            ..TestKeySet::new(0)
-        },
-        ImStatusErrorCode::InvalidCommand.into(),
-    );
+    // `CacheAndSync` is not supported, for any key set
+    for id in [0, 0x01a] {
+        write(
+            TestKeySet {
+                group_key_security_policy: 1,
+                ..TestKeySet::new(id)
+            },
+            ImStatusErrorCode::InvalidCommand.into(),
+        );
+    }
     read(0, Some(ipk([Some(1), Some(2), Some(3)])));
 
     // ... and the other key set is untouched
