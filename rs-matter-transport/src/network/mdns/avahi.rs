@@ -32,7 +32,7 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 use zbus::{Connection, Proxy};
 
 use crate::error::Error;
-use crate::network::mdns::{DottedName, MdnsRemoteService};
+use crate::network::mdns::{wait_daemon_restarted, DottedName, MdnsRemoteService};
 use crate::network::MatterLocalService;
 use crate::utils::futures::{select, select3, Coalesce, Either, Either3};
 use crate::utils::storage;
@@ -193,6 +193,9 @@ pub struct AvahiMdns {
 
 impl AvahiMdns {
     /// Create a new instance of the Avahi mDNS implementation.
+    ///
+    /// Do not share `connection` with another instance: Avahi reuses the paths of the entry
+    /// groups after a restart, so one instance could free those of the other.
     pub fn new(connection: Connection) -> Self {
         Self {
             services: HashMap::new(),
@@ -219,14 +222,17 @@ impl AvahiMdns {
 
     /// Publish the local Matter services and keep them in sync with the stack.
     async fn run_respond(&mut self, node: &dyn TransportHost) -> Result<(), Error> {
-        {
-            let avahi = Server2Proxy::new(&self.connection).await?;
-            info!("Avahi API version: {}", avahi.get_apiversion().await?);
-        }
+        let avahi = Server2Proxy::new(&self.connection).await?;
+
+        // Follow the daemon before registering anything, so that no restart is missed
+        let mut owner_changed = avahi.inner().receive_owner_changed().await?;
+
+        info!("Avahi API version: {}", avahi.get_apiversion().await?);
+
+        // The daemon might have restarted since a previous run
+        self.forget_services().await;
 
         loop {
-            node.transport().wait_mdns().await;
-
             let mut services = HashSet::new();
             node.mdns_services(&mut |service| {
                 services.insert(service);
@@ -239,6 +245,16 @@ impl AvahiMdns {
             self.update_services(node, &services).await?;
 
             info!("mDNS services updated");
+
+            let changed = node.transport().wait_mdns();
+            let restarted = wait_daemon_restarted(&mut owner_changed);
+
+            if let Either::Second(()) = select(changed, restarted).await {
+                info!("Avahi daemon restarted, registering the mDNS services again");
+
+                // Some may have been registered with the new daemon already
+                self.forget_services().await;
+            }
         }
     }
 
@@ -468,7 +484,10 @@ impl AvahiMdns {
 
             if let Some((service, path)) = removed {
                 info!("Deregistering mDNS service: {:?}", service);
-                self.deregister(path.as_ref()).await?;
+                if let Err(e) = self.deregister(path.as_ref()).await {
+                    // E.g. gone already, as the daemon has restarted
+                    warn!("mDNS service {:?} not deregistered: {:?}", service, e);
+                }
                 self.services.remove(&service.clone());
             } else {
                 break;
@@ -476,6 +495,18 @@ impl AvahiMdns {
         }
 
         Ok(())
+    }
+
+    /// Free the entry groups of all services, so that these are registered again.
+    async fn forget_services(&mut self) {
+        for (service, path) in core::mem::take(&mut self.services) {
+            if let Err(e) = self.deregister(path.as_ref()).await {
+                debug!(
+                    "Entry group of mDNS service {:?} not freed: {:?}",
+                    service, e
+                );
+            }
+        }
     }
 
     async fn register(

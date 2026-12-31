@@ -22,7 +22,7 @@ use core::pin::pin;
 
 use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
-use std::sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError};
+use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -44,6 +44,9 @@ use crate::TransportHost;
 /// Interval (ms) at which the async side drains discovered services from the
 /// browser thread and re-checks whether the query is still in flight.
 const QUERY_POLL_INTERVAL_MS: u64 = 100;
+
+/// How long to wait before registering a failed service again.
+const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 /// Collect a discovered service's TXT records into owned `(key, value)` pairs.
 fn txt_pairs(svc: &ServiceDiscovery) -> Vec<(String, String)> {
@@ -272,10 +275,6 @@ impl ZeroconfMdns {
                 let (sender, receiver) = sync_channel(1);
 
                 // Spawning a thread for each service is not ideal, but unavoidable with the current API of `zeroconf`
-                //
-                // TODO: What is worse is that if the thread exits with an error, we wouldn't know and we would currently
-                // be left with a dangling `MdnsEntry` in the hashmap table
-
                 let _ = std::thread::spawn(move || zeroconf_service.run(receiver));
 
                 self.services.insert(service.clone(), MdnsEntry(sender));
@@ -353,10 +352,32 @@ impl SendableZeroconfMdnsService {
         })
     }
 
-    /// Run the service by polling it
+    /// Keep the service registered until told to stop, retrying when the registration
+    /// fails or is lost.
+    ///
     /// Due to the current design of `zeroconf`, this must be run in a separate thread.
-    fn run(self, receiver: Receiver<()>) -> Result<(), Error> {
-        let mut mdns_service = zeroconf::MdnsService::new(self.service_type, self.port);
+    fn run(self, receiver: Receiver<()>) {
+        while let Err(e) = self.run_once(&receiver) {
+            warn!(
+                "mDNS service {} failed with {:?}, retrying in {}s...",
+                self.name,
+                e,
+                RETRY_INTERVAL.as_secs()
+            );
+
+            if !matches!(
+                receiver.recv_timeout(RETRY_INTERVAL),
+                Err(RecvTimeoutError::Timeout)
+            ) {
+                break;
+            }
+        }
+    }
+
+    /// Register the service and poll it. Returns `Ok` once told to stop, and an error if the
+    /// registration fails or is lost.
+    fn run_once(&self, receiver: &Receiver<()>) -> Result<(), Error> {
+        let mut mdns_service = zeroconf::MdnsService::new(self.service_type.clone(), self.port);
 
         let mut txt_record = zeroconf::TxtRecord::new();
         for (k, v) in &self.txt_kvs {
@@ -364,17 +385,29 @@ impl SendableZeroconfMdnsService {
             txt_record.insert(k, v).map_err(mdns_error)?;
         }
 
+        // Polling does not fail when Avahi goes away. This callback could tell, but
+        // `zeroconf` 0.18 does not call it in that case.
+        let (failed_tx, failed) = sync_channel(1);
+
         mdns_service.set_name(&self.name);
         mdns_service.set_txt_record(txt_record);
-        mdns_service.set_registered_callback(Box::new(|_, _| {}));
+        mdns_service.set_registered_callback(Box::new(move |result, _| {
+            if let Err(e) = result {
+                let _ = failed_tx.try_send(e);
+            }
+        }));
 
         let event_loop = mdns_service.register().map_err(mdns_error)?;
 
         // Stop on a sent `()` or on disconnect (the `MdnsEntry` was dropped);
         // see the matching note in `spawn_browser`.
         while matches!(receiver.try_recv(), Err(TryRecvError::Empty)) {
+            if let Ok(e) = failed.try_recv() {
+                return Err(mdns_error(e));
+            }
+
             event_loop
-                .poll(std::time::Duration::from_secs(1))
+                .poll(Duration::from_secs(1))
                 .map_err(mdns_error)?;
         }
 

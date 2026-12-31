@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * Breaking: `expand_read` takes a `changes_only` argument, which leaves them out
 * New: `root_endpoint!` takes additional clusters after a `;`, e.g. `root_endpoint!(eth, acl(aux); my_groupcast_cluster)`
 * New: group messages with a privacy-encoded header (Security Flags `P`) are accepted: the header is revealed with the privacy key of the group key that decrypts the message. The CHIP SDK sets `P` on every group message it sends, so its groupcast commands were dropped before. New `transport::privacy` module, and `PlainHdr::set_privacy`
+* Fix: `AvahiMdns` and `ResolveMdns` register their services again when the daemon restarts, and `ZeroconfMdns` retries failed registrations (#740)
 * New: for a bitmap field of several bits, `codegen` also generates a constant for each bit: `OperationalStatus::LIFT` of Window Covering now comes with `LIFT_BIT1` and `LIFT_BIT2`. This also changes how `Debug` prints such bitmaps (#741)
 * Fix: `astro-dnssd` skips host lookups when browsing and resolves addresses off the Matter executor, using the discovery interface on Apple platforms (#738)
 * Fix: `Vec::resize` fills a `Vec` of bytes with a `memset` (#739)
