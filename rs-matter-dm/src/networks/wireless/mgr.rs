@@ -204,6 +204,12 @@ where
                         break;
                     }
 
+                    // The link may already be down. Count this as a failed attempt
+                    // so we back off after a round instead of retrying without yielding.
+                    if !net_ctl.connected()? {
+                        break;
+                    }
+
                     failed_count = 0;
                     round_delay_ms = MGR_ROUND_DELAY_MIN_MS;
 
@@ -555,6 +561,7 @@ mod tests {
         /// succeeds, or hangs if `connect_hangs`.
         connect_fails_remaining: CellMutex<u32>,
         connect_hangs: bool,
+        drop_first_connection: bool,
         connect_calls: CellMutex<u32>,
         /// The SSID of the last `connect` call (successful or not) - what a
         /// `NetCtlWithStatusImpl` would report as `LastNetworkID`. Seedable
@@ -569,6 +576,7 @@ mod tests {
                 connected: CellMutex::new(false),
                 connect_fails_remaining: CellMutex::new(0),
                 connect_hangs: false,
+                drop_first_connection: false,
                 connect_calls: CellMutex::new(0),
                 last_network_id: Mutex::new(Vec::new()),
             }
@@ -621,7 +629,8 @@ mod tests {
             } else if self.connect_hangs {
                 core::future::pending().await
             } else {
-                self.connected.lock(|connected| *connected = true);
+                let dropped = self.drop_first_connection && self.connect_calls.lock(|n| *n == 1);
+                self.connected.lock(|connected| *connected = !dropped);
                 Ok(())
             }
         }
@@ -925,6 +934,25 @@ mod tests {
             Either::First(_) => panic!("manager future exited unexpectedly"),
             Either::Second(()) => {}
         }
+    }
+
+    #[test]
+    fn run_connect_backs_off_when_the_link_is_already_down() {
+        let networks = make_networks(&[(b"Stored", b"Pass")], true);
+        let mut net_ctl = FakeNetCtl::new();
+        // A second attempt would succeed, so an immediate retry fails the test without spinning.
+        net_ctl.drop_first_connection = true;
+        let mut buf = [0u8; MAX_CREDS_SIZE];
+
+        block_on(async {
+            let connect = pin!(TestMgr::run_connect(&networks, &net_ctl, &mut buf, |_| {
+                panic!("Reported a connection that was already down")
+            }));
+
+            drive_until(connect, || net_ctl.connect_calls.lock(|calls| *calls > 0)).await;
+        });
+
+        assert_eq!(net_ctl.connect_calls.lock(|calls| *calls), 1);
     }
 
     #[test]

@@ -30,6 +30,7 @@ use rs_matter::crypto::{
 };
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM};
 use rs_matter::error::{Error, ErrorCode};
+use rs_matter::group_keys::GroupEpochKeyEntry;
 use rs_matter::onboard::cac::RcacGenerator;
 use rs_matter::onboard::noc::NocGenerator;
 use rs_matter::respond::Responder;
@@ -131,7 +132,7 @@ fn is_sigma2(data: &[u8]) -> bool {
 /// not advertise is inherited from that hint.
 #[test]
 fn test_case_handshake() {
-    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(false, 0, 1);
+    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(false, 0, 1, false);
 }
 
 /// Test that retransmitting Sigma2 produces the same packet and still completes CASE.
@@ -140,13 +141,13 @@ fn test_case_handshake() {
 /// Dropping the responder's first Sigma2 forces that path.
 #[test]
 fn test_case_handshake_with_sigma2_retransmission() {
-    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(true, 0, 1);
+    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(true, 0, 1, false);
 }
 
 /// Test that one-shot CASE sessions do not cause BUSY when they fill the session table of the device.
 #[test]
 fn test_case_one_shot_sessions_on_full_session_table() {
-    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(false, 0, MAX_SESSIONS);
+    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(false, 0, MAX_SESSIONS, false);
 }
 
 /// Test that a Sigma1 for a node the device is not gets `NoSharedTrustRoots`, and that the
@@ -156,7 +157,7 @@ fn test_case_one_shot_sessions_on_full_session_table() {
 /// handshake after them only completes if no handler is left waiting for a Sigma3.
 #[test]
 fn test_case_no_shared_trust_roots() {
-    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(false, RESPONDER_HANDLERS + 1, 1);
+    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(false, RESPONDER_HANDLERS + 1, 1, false);
 }
 
 /// Test that handshakes started together, more than the device has handlers, all complete.
@@ -165,13 +166,22 @@ fn test_case_no_shared_trust_roots() {
 /// no handler. Those must not keep the Sigma3s from being read.
 #[test]
 fn test_case_handshakes_beyond_the_handlers() {
-    run_case_handshake_test::<1, 6>(false, 0, 1);
+    run_case_handshake_test::<1, 6>(false, 0, 1, false);
+}
+
+/// Test CASE with different IPK epoch keys on each side: the initiator has
+/// only the newest, which the responder must find (its key set 2, not the
+/// key set 1 it would use itself) and use for the rest of the handshake.
+#[test]
+fn test_case_handshake_with_multiple_ipk_epoch_keys() {
+    run_case_handshake_test::<RESPONDER_HANDLERS, 1>(false, 0, 1, true);
 }
 
 fn run_case_handshake_test<const HANDLERS: usize, const PARALLEL: usize>(
     drop_first_sigma2: bool,
     rejected: usize,
     handshakes: usize,
+    ipk_epoch_keys: bool,
 ) {
     init_env_logger();
 
@@ -261,7 +271,7 @@ fn run_case_handshake_test<const HANDLERS: usize, const PARALLEL: usize>(
             .generate(&crypto, device_csr, DEVICE_NODE_ID, &[], VALID_FOREVER)
             .unwrap();
 
-        device_matter.with_state(|state| {
+        let device_fab_idx = device_matter.with_state(|state| {
             state
                 .fabrics
                 .add(
@@ -274,8 +284,35 @@ fn run_case_handshake_test<const HANDLERS: usize, const PARALLEL: usize>(
                     0xFFF1,
                     CONTROLLER_NODE_ID,
                 )
-                .unwrap();
+                .unwrap()
+                .fab_idx()
         });
+
+        if ipk_epoch_keys {
+            // The device has 3 IPK epoch keys, the controller only the newest
+            let epoch_key = |key: CanonAeadKeyRef<'_>, start| GroupEpochKeyEntry {
+                epoch_key: CanonAeadKey::new_from_ref(key),
+                epoch_start_time: start,
+            };
+            let ipk1 = [0x6bu8; AEAD_CANON_KEY_LEN];
+            let ipk2 = [0x7cu8; AEAD_CANON_KEY_LEN];
+            let epoch_keys = [
+                epoch_key(ipk_ref, 1000),
+                epoch_key(CanonAeadKeyRef::new(&ipk1), 2000),
+                epoch_key(CanonAeadKeyRef::new(&ipk2), 3000),
+            ];
+
+            for (matter, fab_idx, keys, dest_id_keysetidx) in [
+                (&controller_matter, controller_fab_idx, &epoch_keys[2..], 0),
+                (&device_matter, device_fab_idx, &epoch_keys[..], 1),
+            ] {
+                matter.with_state(|state| {
+                    let fabric = state.fabrics.get_mut(fab_idx).unwrap();
+                    fabric.set_ipk_epoch_keys(&crypto, keys).unwrap();
+                    assert_eq!(fabric.ipks().dest_id_keysetidx(), dest_id_keysetidx);
+                });
+            }
+        }
 
         // ---- 4. Bind UDP sockets ----
 

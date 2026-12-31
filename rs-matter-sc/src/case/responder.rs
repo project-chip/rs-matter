@@ -187,19 +187,21 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
             return Ok(false);
         }
 
-        let local_fabric_idx = exchange.with_state(self.matter, |state| {
+        // The matching fabric and the index of the IPK key set the
+        // initiator used, which the rest of the handshake must use too
+        let local_match = exchange.with_state(self.matter, |state| {
             Ok(state
                 .fabrics
-                .get_by_dest_id(self.crypto, req.initiator_random.0, req.dest_id.0)
-                .map(|fabric| fabric.fab_idx()))
+                .get_keyset_by_dest_id(self.crypto, req.initiator_random.0, req.dest_id.0)
+                .map(|(fabric, ipk_keysetidx)| (fabric.fab_idx(), ipk_keysetidx)))
         })?;
 
-        if local_fabric_idx.is_none() {
+        let Some((local_fabric_idx, ipk_keysetidx)) = local_match else {
             warn!("No fabric and node ID match the CASE Sigma1 destination ID");
             complete_with_status(exchange, SCStatusCodes::NoSharedTrustRoots, &[]).await?;
 
             return Ok(false);
-        }
+        };
 
         let local_sessid =
             exchange.with_state(self.matter, |state| Ok(state.sessions.get_next_sess_id()))?;
@@ -217,7 +219,8 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
             self.crypto,
             req.initiator_sessid,
             local_sessid,
-            unwrap!(local_fabric_idx).get(),
+            local_fabric_idx.get(),
+            ipk_keysetidx,
             req.peer_pub_key.0.try_into()?,
             exchange.rx()?.payload(),
             our_random,
@@ -363,17 +366,16 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                 let decrypted = &mut decrypted[..encrypted.len()];
                 decrypted.copy_from_slice(encrypted);
 
-                let len =
-                    match self
-                        .casep
-                        .sigma3_decrypt(self.crypto, fabric.ipk().op_key(), decrypted)
-                    {
-                        Ok(len) => len,
-                        Err(e) => {
-                            warn!("Sigma3 AEAD decrypt failed: {:?}", e);
-                            return Ok(SCStatusCodes::InvalidParameter);
-                        }
-                    };
+                let len = match self
+                    .casep
+                    .sigma3_decrypt(self.crypto, fabric.ipks(), decrypted)
+                {
+                    Ok(len) => len,
+                    Err(e) => {
+                        warn!("Sigma3 AEAD decrypt failed: {:?}", e);
+                        return Ok(SCStatusCodes::InvalidParameter);
+                    }
+                };
                 let decrypted = &decrypted[..len];
                 let decrypted_req: Sigma3Decrypt<'_> = match get_root_node_struct(decrypted)
                     .and_then(|n| Sigma3Decrypt::from_tlv(&n))
@@ -425,11 +427,8 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
 
                     let mut session_keys = MaybeUninit::<CaseSessionKeys>::uninit(); // TODO MEDIM BUFFER
                     let session_keys = session_keys.init_with(CaseSessionKeys::init());
-                    self.casep.compute_session_keys(
-                        self.crypto,
-                        fabric.ipk().op_key(),
-                        session_keys,
-                    )?;
+                    self.casep
+                        .compute_session_keys(self.crypto, fabric.ipks(), session_keys)?;
 
                     let peer_addr = sess.get_peer_addr();
 
