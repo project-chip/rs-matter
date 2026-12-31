@@ -16,6 +16,7 @@
  */
 
 use rand_core::Rng;
+use rs_matter_crypto::group_keys::{IpkKeySets, KeySet};
 
 use crate::cert::CertRef;
 use crate::crypto::{
@@ -81,6 +82,9 @@ pub struct CaseP<'a, C: Crypto + 'a> {
     our_pub_key: CanonPkcPublicKey,
     /// The peer's ephemeral public key
     peer_pub_key: CanonPkcPublicKey,
+    /// Index of the IPK key set in use
+    ipk_keysetidx: u8,
+
     /// The `ResumptionID` in effect for this session — minted by the
     /// responder in [`Self::start`] and left zeroed on the initiator
     /// side. Retained here (rather than passed through as a local
@@ -103,6 +107,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
             shared_secret: PKC_SHARED_SECRET_ZEROED,
             our_pub_key: PKC_PUBLIC_KEY_ZEROED,
             peer_pub_key: PKC_PUBLIC_KEY_ZEROED,
+            ipk_keysetidx: 0,
             resumption_id: CASE_RESUMPTION_ID_ZEROED,
             tt: Optional::none(),
         }
@@ -117,6 +122,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
             shared_secret <- CanonPkcSharedSecret::init(),
             our_pub_key <- CanonPkcPublicKey::init(),
             peer_pub_key <- CanonPkcPublicKey::init(),
+            ipk_keysetidx: 0,
             resumption_id <- CaseResumptionId::init(),
             tt <- Optional::init_none(),
         })
@@ -129,6 +135,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         peer_sessid: u16,
         local_sessid: u16,
         local_fabric_idx: u8,
+        ipk_keysetidx: u8,
         peer_pub_key: CanonPkcPublicKeyRef<'_>,
         request: &[u8],
         our_random_out: &mut CaseRandom,
@@ -138,6 +145,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         self.peer_sessid = peer_sessid;
         self.local_sessid = local_sessid;
         self.local_fabric_idx = local_fabric_idx;
+        self.ipk_keysetidx = ipk_keysetidx;
 
         self.peer_pub_key.load(peer_pub_key);
 
@@ -195,6 +203,8 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let secret_key = crypto.generate_secret_key()?;
         secret_key.pub_key()?.write_canon(&mut self.our_pub_key)?;
 
+        self.ipk_keysetidx = fabric.ipks().dest_id_keysetidx();
+
         // Generate initiator random
         let mut rand = crypto.rand()?;
         rand.fill_bytes(initiator_random_out.access_mut());
@@ -244,7 +254,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let mut sigma2_key = AEAD_KEY_ZEROED;
         self.compute_sigma2_key(
             crypto,
-            fabric.ipk().op_key(),
+            self.ipk(fabric.ipks())?.op_key(),
             peer_random,
             peer_eph_pub_key,
             tt_hash.reference(),
@@ -332,7 +342,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let mut sigma2_key = AEAD_KEY_ZEROED;
         self.compute_sigma2_key(
             crypto,
-            fabric.ipk().op_key(),
+            self.ipk(fabric.ipks())?.op_key(),
             our_random,
             self.our_pub_key.reference(),
             our_hash,
@@ -404,6 +414,12 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         fabric_secret.sign(tw.as_slice(), signature)?;
 
         Ok(())
+    }
+
+    /// The IPK key set of this handshake; an error if it is gone since.
+    fn ipk<'k>(&self, ipks: IpkKeySets<'k>) -> Result<&'k KeySet, Error> {
+        ipks.get(self.ipk_keysetidx)
+            .ok_or(ErrorCode::InvalidData.into())
     }
 
     /// Get the Sigma2 key
@@ -485,7 +501,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
 
         if let Some(icac) = icac {
             // If ICAC is present handle it
-            if let Ok(fid) = icac.get_fabric_id() {
+            if let Some(fid) = icac.get_fabric_id_opt()? {
                 if fid != fabric.fabric_id() {
                     Err(ErrorCode::Invalid)?;
                 }
@@ -544,8 +560,8 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     /// Get the session keys
     ///
     /// # Arguments
-    /// - `ipk` - The IPK
-    /// - `key` - The output buffer to write the session keys to
+    /// - `ipks` - The fabric's IPK key sets; the one matched in Sigma1 is used
+    /// - `keys` - The output buffer to write the session keys to
     ///
     /// # Returns
     /// - `Ok(())` - If the session keys were successfully derived
@@ -553,7 +569,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     pub fn compute_session_keys(
         &mut self,
         crypto: &C,
-        ipk: CanonAeadKeyRef<'_>,
+        ipks: IpkKeySets<'_>,
         keys: &mut CaseSessionKeys,
     ) -> Result<(), Error> {
         const SEKEYS_INFO: [u8; 11] = [
@@ -566,7 +582,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         let mut salt = CryptoSensitive::<{ AEAD_CANON_KEY_LEN + HASH_LEN }>::new();
 
         let salt_access: &mut [u8] = salt.access_mut();
-        salt_access[..AEAD_CANON_KEY_LEN].copy_from_slice(ipk.access());
+        salt_access[..AEAD_CANON_KEY_LEN].copy_from_slice(self.ipk(ipks)?.op_key().access());
         salt_access[AEAD_CANON_KEY_LEN..].copy_from_slice(tt_hash.access());
 
         //        println!("Session Key: salt: {:x?}, len: {}", salt, salt.len());
@@ -653,7 +669,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
         out: &mut [u8],
     ) -> Result<usize, Error> {
         let mut sigma3_key = AEAD_KEY_ZEROED;
-        self.compute_sigma3_key(crypto, fabric.ipk().op_key(), &mut sigma3_key)?;
+        self.compute_sigma3_key(crypto, self.ipk(fabric.ipks())?.op_key(), &mut sigma3_key)?;
 
         let mut tw = WriteBuf::new(out);
 
@@ -684,7 +700,7 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     /// Get the Sigma3 decrypted data
     ///
     /// # Arguments
-    /// - `ipk` - The IPK
+    /// - `ipks` - The fabric's IPK key sets; the one matched in Sigma1 is used
     /// - `encrypted` - The encrypted data to decrypt
     ///
     /// # Returns
@@ -693,11 +709,11 @@ impl<'a, C: Crypto + 'a> CaseP<'a, C> {
     pub fn sigma3_decrypt(
         &mut self,
         crypto: &C,
-        ipk: CanonAeadKeyRef<'_>,
+        ipks: IpkKeySets<'_>,
         encrypted: &mut [u8],
     ) -> Result<usize, Error> {
         let mut sigma3_key = AEAD_KEY_ZEROED;
-        self.compute_sigma3_key(crypto, ipk, &mut sigma3_key)?;
+        self.compute_sigma3_key(crypto, self.ipk(ipks)?.op_key(), &mut sigma3_key)?;
         // println!("Sigma3 Key: {:x?}", sigma3_key);
 
         let encrypted_len = encrypted.len();
@@ -904,5 +920,161 @@ mod resume {
             .map_err(|_| ErrorCode::InvalidData)?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use crate::cert::gen::{CertGenerator, CertType, IssuerDN, SubjectDN, VALID_FOREVER};
+    use crate::cert::MAX_CERT_TLV_AND_ASN1_LEN;
+    use crate::crypto::{
+        test_only_crypto, CanonPkcPublicKey, CanonPkcSecretKey, CanonPkcSignature, PublicKey,
+        SecretKey, SigningSecretKey,
+    };
+    use crate::fabric::Fabrics;
+
+    use super::*;
+
+    const FABRIC_ID: u64 = 0xABCD_EF12_3456;
+    const NODE_ID: u64 = 1;
+    const RCAC_ID: u64 = 10;
+    const ICAC_ID: u64 = 20;
+
+    /// Put a string in place of the number of the subject's fabric ID
+    fn malform_fabric_id(cert: &mut [u8]) {
+        // Context tag 21, as a u64 and as a UTF-8 string of 7 octets, both 10 octets long
+        let mut number = [0x27, 21, 0, 0, 0, 0, 0, 0, 0, 0];
+        number[2..].copy_from_slice(&FABRIC_ID.to_le_bytes());
+        let string = *b"\x2C\x15\x070000000";
+
+        // The subject comes after the issuer
+        let pos = cert.windows(10).rposition(|w| w == number).unwrap();
+        cert[pos..][..10].copy_from_slice(&string);
+    }
+
+    #[test]
+    fn icac_with_malformed_fabric_id_is_refused() {
+        let crypto = test_only_crypto();
+
+        let rcac_key = crypto.generate_secret_key().unwrap();
+        let icac_key = crypto.generate_secret_key().unwrap();
+        let noc_key = crypto.generate_secret_key().unwrap();
+
+        let [rcac_pub, icac_pub, noc_pub] = [&rcac_key, &icac_key, &noc_key].map(|key| {
+            let mut pub_key = CanonPkcPublicKey::new();
+            key.pub_key().unwrap().write_canon(&mut pub_key).unwrap();
+            pub_key
+        });
+
+        let ca = |ca_id| SubjectDN {
+            node_id: None,
+            fabric_id: Some(FABRIC_ID),
+            cat_ids: &[],
+            ca_id: Some(ca_id),
+        };
+        let issuer = |ca_id| IssuerDN {
+            ca_id: Some(ca_id),
+            fabric_id: Some(FABRIC_ID),
+            is_rcac: ca_id == RCAC_ID,
+        };
+
+        let mut rcac = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+        let len = CertGenerator::new(&mut rcac)
+            .generate(
+                &crypto,
+                CertType::Rcac,
+                &[1],
+                VALID_FOREVER,
+                ca(RCAC_ID),
+                issuer(RCAC_ID),
+                rcac_pub.reference(),
+                None,
+                &rcac_key,
+            )
+            .unwrap();
+        let rcac = &rcac[..len];
+
+        let mut icac = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+        let len = CertGenerator::new(&mut icac)
+            .generate(
+                &crypto,
+                CertType::Icac,
+                &[1],
+                VALID_FOREVER,
+                ca(ICAC_ID),
+                issuer(RCAC_ID),
+                icac_pub.reference(),
+                Some(rcac_pub.reference()),
+                &rcac_key,
+            )
+            .unwrap();
+        let icac = &mut icac[..len];
+
+        let mut noc = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+        let len = CertGenerator::new(&mut noc)
+            .generate(
+                &crypto,
+                CertType::Noc,
+                &[1],
+                VALID_FOREVER,
+                SubjectDN {
+                    node_id: Some(NODE_ID),
+                    ca_id: None,
+                    ..ca(ICAC_ID)
+                },
+                issuer(ICAC_ID),
+                noc_pub.reference(),
+                Some(icac_pub.reference()),
+                &icac_key,
+            )
+            .unwrap();
+        let noc = &noc[..len];
+
+        let mut secret_key = CanonPkcSecretKey::new();
+        noc_key.write_canon(&mut secret_key).unwrap();
+
+        let mut fabrics = Fabrics::new();
+        let fabric = fabrics
+            .add(
+                &crypto,
+                secret_key.reference(),
+                rcac,
+                noc,
+                icac,
+                None,
+                0xFFF1,
+                NODE_ID,
+            )
+            .unwrap();
+
+        let validate = |icac: &[u8]| {
+            CaseP::new().validate_certs(
+                &crypto,
+                UtcTime::LastKnown(0),
+                fabric,
+                &CertRef::new(TLVElement::new(noc)),
+                Some(&CertRef::new(TLVElement::new(icac))),
+                &mut [0; MAX_CERT_TLV_AND_ASN1_LEN],
+            )
+        };
+
+        validate(icac).unwrap();
+
+        malform_fabric_id(icac);
+
+        // Sign it again, so that only the fabric ID is wrong
+        let mut asn1 = [0; MAX_CERT_TLV_AND_ASN1_LEN];
+        let len = CertRef::new(TLVElement::new(icac))
+            .as_asn1(&mut asn1)
+            .unwrap();
+        let mut signature = CanonPkcSignature::new();
+        rcac_key.sign(&asn1[..len], &mut signature).unwrap();
+
+        // The signature is the last element, ahead of the end of the cert
+        let end = icac.len() - 1;
+        icac[end - signature.access().len()..end].copy_from_slice(signature.access());
+
+        assert_eq!(validate(icac).unwrap_err().code(), ErrorCode::InvalidData);
     }
 }

@@ -7,9 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 * Fix: `AvahiMdns` and `ResolveMdns` register their services again when the daemon restarts, and `ZeroconfMdns` retries failed registrations (#740)
+* Fix: `astro-dnssd` skips host lookups when browsing and resolves addresses off the Matter executor, using the discovery interface on Apple platforms (#738)
+* Fix: `Vec::resize` fills a `Vec` of bytes with a `memset` (#739)
+* Fix: `NocGenerator` and `IcacGenerator` accept CA certificates without a fabric ID (#734)
+* Fix: CASE refuses an ICAC with a malformed fabric ID (#734)
+* Fix: opening several commissioning windows during non-concurrent commissioning no longer runs out of bump memory (#736)
+* Fix: reopening a commissioning window on a device with a saved Thread or Wi-Fi network keeps BLE running during non-concurrent commissioning (#732)
+* Fix: `Matter::factory_reset` resets the reboot count too, in memory and in the key-value store (#729)
 * Breaking: `rs-matter-stack`'s `Options::reports` takes a `ReportDataHandler` for the reports of the node's own subscriptions; `RunOptions` has a `Reports` type, which `into_parts` returns (#726)
 * Fix: `AddOrUpdateWiFiNetwork` answers `CONSTRAINT_ERROR` for an SSID or credentials of an invalid length (#724)
 * Fix: `AddOrUpdateThreadNetwork` answers `OutOfRange` for a dataset that is malformed or lacks the channel, PAN ID, extended PAN ID or network key, and `CONSTRAINT_ERROR` for one over 254 bytes. The `Thread` store refuses such a dataset too (#724)
+* New: the IPK (group key set ID 0) holds up to 3 epoch keys, set with `KeySetWrite`; CASE responder accepts any of them and initiator sends Sigma1 with the second newest (#719)
+  * Breaking: `Fabric::ipk` is now `Fabric::ipks`; `Fabric::is_dest_id` and `Fabrics::get_by_dest_id` are now `get_keyset_by_dest_id`
+* Fix: `KeySetWrite` answers `INVALID_COMMAND` for `CacheAndSync`, which is not supported (#719)
 * Breaking: `Networks`, `WirelessNetwork` and their helpers return `NetworksError`, now an error type with a `NetworksErrorCode` (#720)
   * Breaking: the closures given to `Networks` and `HandoverNetworks::for_each` no longer fail; those that iterate return `ControlFlow<()>`
   * Breaking: `Persist::run` and `FabricPersist::run` return `PersistError`
