@@ -30,7 +30,7 @@ use log::{debug, info, warn};
 /// The default Git reference to use for the Chip repository.
 ///
 /// Keep it on the release that the IDL and `DEFAULT_MATTER_SPEC_VERSION` are at.
-pub const CHIP_DEFAULT_GITREF: &str = "ded92fbdf7ccc7129b5cd1014899e4e037e5a43d"; // tip of `v1.6.1-branch`
+pub const CHIP_DEFAULT_GITREF: &str = "3bcdd56ba54fb88b2afb4bfef575014671df7aa7"; // `v1.6.1.0`
 
 /// Local patches applied to the checked-out Chip tree after every checkout.
 ///
