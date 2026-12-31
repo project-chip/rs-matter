@@ -376,6 +376,42 @@ impl ChipBuilder {
             );
         }
 
+        // Probe the wheel, a representative pytest dep (`zeroconf`), and
+        // `nest_asyncio` (see the explicit install below). If any is missing we
+        // re-run `build_python.sh` (idempotent with `-c no`) and re-install
+        // `nest_asyncio`.
+        let probe = Command::new(venv_dir.join("bin/python3"))
+            .arg("-c")
+            .arg("import matter.testing.metadata, matter.testing.tasks, zeroconf, nest_asyncio")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        // Also rebuild when the checkout moved (the wheel is generated from the
+        // chip sources, so a tip bump can make the installed wheel stale even
+        // though the probe imports still succeed).
+        if !force_rebuild
+            && !self.checkout_changed.get()
+            && probe.map(|s| s.success()).unwrap_or(false)
+        {
+            info!("CHIP Python wheel and test requirements already installed in pigweed venv");
+            return Ok(());
+        }
+
+        warn!("Building CHIP Python wheel (this may take several minutes)...");
+
+        // `build_python.sh` starts with `ensurepip --upgrade`, which replaces an
+        // older pip and thereby removes `bin/pip`, as `ensurepip` only installs
+        // `bin/pip3`. The venv of an earlier build, such as one from the CI cache,
+        // has an older pip. Upgrade it here, so that the script leaves it alone and
+        // the alias below survives.
+        run_command_with(
+            Command::new(venv_dir.join("bin/python3"))
+                .current_dir(chip_dir)
+                .args(["-m", "ensurepip", "--upgrade"]),
+            self.print_cmd_output,
+            !self.print_cmd_output,
+        )?;
+
         // `build_python.sh` hard-codes `<venv>/bin/pip`, but on Ubuntu 24.04 /
         // Python 3.12 the pigweed venv ends up with `bin/pip3` and no bare
         // `bin/pip`, so that step dies with exit 127 ("No such file or
@@ -399,29 +435,6 @@ impl ChipBuilder {
                     .with_context(|| format!("Failed to symlink {}", pip.display()))?;
             }
         }
-
-        // Probe the wheel, a representative pytest dep (`zeroconf`), and
-        // `nest_asyncio` (see the explicit install below). If any is missing we
-        // re-run `build_python.sh` (idempotent with `-c no`) and re-install
-        // `nest_asyncio`.
-        let probe = Command::new(venv_dir.join("bin/python3"))
-            .arg("-c")
-            .arg("import matter.testing.metadata, matter.testing.tasks, zeroconf, nest_asyncio")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        // Also rebuild when the checkout moved (the wheel is generated from the
-        // chip sources, so a tip bump can make the installed wheel stale even
-        // though the probe imports still succeed).
-        if !force_rebuild
-            && !self.checkout_changed.get()
-            && probe.map(|s| s.success()).unwrap_or(false)
-        {
-            info!("CHIP Python wheel and test requirements already installed in pigweed venv");
-            return Ok(());
-        }
-
-        warn!("Building CHIP Python wheel (this may take several minutes)...");
 
         // `-i <venv>` installs the wheel into the existing venv; `-c no`
         // keeps the venv (preserves mobly etc.) instead of recreating it.
