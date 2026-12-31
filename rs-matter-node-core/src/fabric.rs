@@ -228,9 +228,9 @@ mod groups {
         } else if #[cfg(feature = "max-groups-per-fabric-4")] {
             /// Max number of group key map entries per fabric.
             pub const MAX_GROUPS_PER_FABRIC: usize = 4;
-        } else if #[cfg(feature = "groups")] { // Matter requires a minimum of 4 group table entries per fabric
+        } else if #[cfg(feature = "groups")] { // The Groupcast cluster requires a minimum of 5 groups per fabric
             /// Max number of group key map entries per fabric.
-            pub const MAX_GROUPS_PER_FABRIC: usize = 4;
+            pub const MAX_GROUPS_PER_FABRIC: usize = 5;
         } else { // The certification tests write one group key map entry
             /// Max number of group key map entries per fabric.
             pub const MAX_GROUPS_PER_FABRIC: usize = 1;
