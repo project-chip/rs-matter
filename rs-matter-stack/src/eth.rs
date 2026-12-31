@@ -26,6 +26,7 @@ use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm::root_endpoint;
 use rs_matter_dm_core::persist::KvBlobStoreAccess;
 use rs_matter_dm_core::{DataModel, Endpoint};
+use rs_matter_im::ReportDataHandler;
 use rs_matter_transport::network::NoNetwork;
 use rs_matter_utils::error::Error;
 use rs_matter_utils::futures::{select4, Coalesce};
@@ -195,7 +196,7 @@ where
 
         self.matter().reset_transport()?;
 
-        let (gen_diag, comm_policy, user) = options.into_parts();
+        let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
         let net_task = pin_alloc!(
             self.bump,
@@ -206,7 +207,8 @@ where
                 &kv,
                 &gen_diag,
                 &comm_policy,
-                user
+                user,
+                reports
             )
         );
 
@@ -214,7 +216,7 @@ where
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn run_ethernet<'t, N, C, H, K, X>(
+    fn run_ethernet<'t, N, C, H, K, X, R>(
         &'t self,
         ethernet: &'t mut N,
         crypto: C,
@@ -223,6 +225,7 @@ where
         gen_diag: &'t dyn GenDiag,
         comm_policy: &'t dyn CommPolicy,
         user: X,
+        reports: R,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
     where
         N: EthernetDriver + 't,
@@ -230,6 +233,7 @@ where
         H: DataModel + 't,
         K: KvBlobStoreAccess + 't,
         X: UserTask + 't,
+        R: ReportDataHandler + 't,
     {
         EthernetDriver::run(
             ethernet,
@@ -241,12 +245,13 @@ where
                 handler,
                 kv,
                 user_task: user,
+                reports,
             },
         )
     }
 }
 
-struct MatterStackEthernetTask<'a, const B: usize, S, E, C, H, K, X>
+struct MatterStackEthernetTask<'a, const B: usize, S, E, C, H, K, X, R>
 where
     S: StackNetwork,
     E: Embedding,
@@ -254,6 +259,7 @@ where
     H: DataModel,
     K: KvBlobStoreAccess,
     X: UserTask,
+    R: ReportDataHandler,
 {
     stack: &'a MatterStack<'a, B, S, E>,
     gen_diag: &'a dyn GenDiag,
@@ -262,10 +268,11 @@ where
     handler: H,
     kv: K,
     user_task: X,
+    reports: R,
 }
 
-impl<const B: usize, S, E, C, H, K, X> EthernetTask
-    for MatterStackEthernetTask<'_, B, S, E, C, H, K, X>
+impl<const B: usize, S, E, C, H, K, X, R> EthernetTask
+    for MatterStackEthernetTask<'_, B, S, E, C, H, K, X, R>
 where
     S: StackNetwork,
     E: Embedding,
@@ -273,6 +280,7 @@ where
     H: DataModel,
     K: KvBlobStoreAccess,
     X: UserTask,
+    R: ReportDataHandler,
 {
     async fn run<N, I, D, M>(
         &mut self,
@@ -304,9 +312,12 @@ where
             &self.handler,
             self.crypto.weak_rand()?,
         );
-        let im = self
-            .stack
-            .im(&self.crypto, (&self.handler, combined), &self.kv);
+        let im = self.stack.im(
+            &self.crypto,
+            (&self.handler, combined),
+            &self.kv,
+            &self.reports,
+        );
 
         let mut net_task = pin_alloc!(
             self.stack.bump,
