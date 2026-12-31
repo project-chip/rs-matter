@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Breaking: the supported Matter specification version is now 1.6.1, and the clusters are generated from its IDL. A node with a Groups or a Binding server now needs the Groupcast cluster on its root endpoint
 * The `DEV_TYPE_*` constants have the device type revisions of Matter 1.6.1. Most of the new revisions require the Groupcast cluster on the root endpoint
 * Fix: the `GroupcastTesting` event for a group command which the ACL denies has the result `Success` with `AccessAllowed` false, rather than `FailedAuth`. `AccessAllowed` is null for a group without endpoints
-* Fix: the changes of the Group Key Management cluster's `GroupKeyMap` are not reported to subscribers, as of revision 4 of the cluster. The attribute is still in the priming report
+* Fix: the changes of the attributes with the Changes Omitted quality, such as `GroupKeyMap`, `NOCs`, `UpTime` and the diagnostics counters, are not reported to subscribers. The attributes are still in the priming report
   * New: `Quality::CHANGES_OMITTED` for such attributes
   * Breaking: `expand_read` takes a `changes_only` argument, which leaves them out
 * Fix: the `Key` field of the Groupcast cluster's `JoinGroup` and `UpdateGroupKey` needs the Administer privilege, or the command fails with `UNSUPPORTED_ACCESS`
