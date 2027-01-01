@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -53,6 +53,32 @@ pub trait Interface {
 
     /// GetBlob method
     fn get_blob(&self, name: &str) -> zbus::Result<Vec<u8>>;
+
+    // The `NAN*` methods and signals only exist if wpa-supplicant is built with `CONFIG_NAN_USD`
+
+    /// NANCancelPublish method
+    #[zbus(name = "NANCancelPublish")]
+    fn nan_cancel_publish(&self, publish_id: u32) -> zbus::Result<()>;
+
+    /// NANCancelSubscribe method
+    #[zbus(name = "NANCancelSubscribe")]
+    fn nan_cancel_subscribe(&self, subscribe_id: u32) -> zbus::Result<()>;
+
+    /// NANPublish method
+    #[zbus(name = "NANPublish")]
+    fn nan_publish(&self, args: HashMap<&str, &Value<'_>>) -> zbus::Result<u32>;
+
+    /// NANSubscribe method
+    #[zbus(name = "NANSubscribe")]
+    fn nan_subscribe(&self, args: HashMap<&str, &Value<'_>>) -> zbus::Result<u32>;
+
+    /// NANTransmit method
+    #[zbus(name = "NANTransmit")]
+    fn nan_transmit(&self, args: HashMap<&str, &Value<'_>>) -> zbus::Result<()>;
+
+    /// NANUpdatePublish method
+    #[zbus(name = "NANUpdatePublish")]
+    fn nan_update_publish(&self, args: HashMap<&str, &Value<'_>>) -> zbus::Result<()>;
 
     /// NetworkReply method
     fn network_reply(&self, network: &ObjectPath<'_>, field: &str, value: &str)
@@ -142,6 +168,26 @@ pub trait Interface {
     /// EAP signal
     #[zbus(signal, name = "EAP")]
     fn eap(&self, status: &str, parameter: &str) -> zbus::Result<()>;
+
+    /// NANDiscoveryResult signal
+    #[zbus(signal, name = "NANDiscoveryResult")]
+    fn nan_discovery_result(&self, args: HashMap<&str, Value<'_>>) -> zbus::Result<()>;
+
+    /// NANPublishTerminated signal
+    #[zbus(signal, name = "NANPublishTerminated")]
+    fn nan_publish_terminated(&self, publish_id: u32, reason: &str) -> zbus::Result<()>;
+
+    /// NANReceive signal
+    #[zbus(signal, name = "NANReceive")]
+    fn nan_receive(&self, args: HashMap<&str, Value<'_>>) -> zbus::Result<()>;
+
+    /// NANReplied signal
+    #[zbus(signal, name = "NANReplied")]
+    fn nan_replied(&self, args: HashMap<&str, Value<'_>>) -> zbus::Result<()>;
+
+    /// NANSubscribeTerminated signal
+    #[zbus(signal, name = "NANSubscribeTerminated")]
+    fn nan_subscribe_terminated(&self, subscribe_id: u32, reason: &str) -> zbus::Result<()>;
 
     /// NetworkRequest signal
     #[zbus(signal)]

@@ -33,6 +33,9 @@ use crate::utils::sync::Notification;
 use crate::utils::timers::{Instant, Timer};
 
 mod session;
+// PAF over the D-Bus API of wpa-supplicant
+#[cfg(all(feature = "zbus", unix))]
+pub mod wpa_supp;
 
 /// The maximum size of a PAFTP segment, including its header.
 pub const MAX_PAFTP_SEGMENT_SIZE: usize = 350;
