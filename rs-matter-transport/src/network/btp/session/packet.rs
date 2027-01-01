@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -431,10 +431,12 @@ impl HandshakeReq {
     }
 
     /// Return an iterator over the versions supported by the BTP handshake request.
+    ///
+    /// There are up to 8 of them, of 4 bits each. The first 0 ends the list.
     pub fn versions(&self) -> impl Iterator<Item = u8> + '_ {
-        (0..7u8)
-            .map(|index| ((self.versions >> (index * 4)) & 0xff) as u8)
-            .filter(|version| *version > 0)
+        (0..8u8)
+            .map(|index| ((self.versions >> (index * 4)) & 0x0f) as u8)
+            .take_while(|version| *version > 0)
     }
 
     /// Set the versions supported by the BTP handshake request.

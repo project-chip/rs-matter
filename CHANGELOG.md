@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Fix: BTP selects version 4 when the peer offers other versions too, and refuses a peer which does not offer it (#755)
 * Fix: the `StepColorTemperature` command of Color Control no longer panics when its bounds are out of the range of the device (#758)
 * Fix: `max-groups-per-fabric-8` gives 8 groups per fabric rather than 9. A fabric stored with 9 groups can no longer be loaded after the update, and is skipped (#752)
 * Breaking: the supported Matter specification version is now 1.6.1, and the clusters are generated from its IDL. A node with a Groups or a Binding server now needs the Groupcast cluster on its root endpoint (#749)
