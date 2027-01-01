@@ -22,9 +22,15 @@
 //! though, unless it is set up to use another daemon, this driver should work next to it.
 //!
 //! - A commissionee calls [`run_publisher`]
-//! - A commissioner calls [`Subscription::new`] with the discriminator of the device, and
-//!   then [`Subscription::run`]. If it only has a part of the discriminator, as with a manual
-//!   pairing code, it calls [`scan`] first.
+//! - A commissioner calls [`Subscription::new`] with what it knows of the device, and then
+//!   [`Subscription::run`]. To only list the devices around, it calls [`scan`].
+//!
+//! `wpa-supplicant` answers all commissioners, whichever device they look for. The device
+//! then ignores the others for [`PAUSE_SECS`], during which they do not find it. To be
+//! available sooner, [`run_publisher`] publishes the device again when it is not the one
+//! that the commissioner looks for, when no session starts, and when the session ends.
+
+use core::cell::Cell;
 
 use std::collections::HashMap;
 
@@ -39,7 +45,7 @@ use crate::network::btp::AdvData;
 use crate::network::mdns::CommissionableFilter;
 use crate::network::PafAddr;
 use crate::utils::futures::{select, select3, Coalesce, Either};
-use crate::utils::timers::Timer;
+use crate::utils::timers::{Duration, Instant, Timer};
 use crate::utils::zbus_proxies::wpa_supp::interface::{
     InterfaceProxy, NANDiscoveryResultStream, NANReceiveStream,
 };
@@ -61,11 +67,22 @@ const PUBLISH_TTL_SECS: u16 = 15 * 60;
 /// How long to wait before publishing a device again.
 const REPUBLISH_DELAY_MS: u64 = 500;
 
-/// For how long a device which somebody answered ignores everybody else.
+/// For how long a device that a commissioner found ignores the others, unless it is
+/// published again.
 pub const PAUSE_SECS: u16 = 60;
 
-/// The error for an argument that wpa-supplicant does not know.
-const INVALID_ARGS_ERROR: &str = "fi.w1.wpa_supplicant1.InvalidArgs";
+/// How long a commissioner which found the device has to start a session, before the device
+/// is published again for the others.
+const SESSION_START_SECS: u64 = if cfg!(test) { 1 } else { 10 };
+
+/// How often to check whether the session ended.
+const SESSION_CHECK_SECS: u64 = 1;
+
+/// How long to wait before using wpa-supplicant again after it restarted or failed.
+const RETRY_DELAY_SECS: u64 = 1;
+
+/// How long to wait for a device to confirm that it selected us, when it does not do so.
+const CONFIRM_MS: u64 = 1000;
 
 /// The channels on which a device is published.
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -88,7 +105,9 @@ impl Default for Channels<'_> {
 /// Publish this device as commissionable, and serve the sessions of the commissioners with
 /// `paftp`.
 ///
-/// Returns only on errors. The device is no longer published once the future is dropped.
+/// Returns an error if the device cannot be published in the first place, or when the D-Bus
+/// connection is closed. Afterwards, e.g. if wpa-supplicant restarts, the device is published
+/// again as soon as possible. The device is no longer published once the future is dropped.
 ///
 /// # Arguments
 /// - `connection`: The connection to the D-Bus system bus
@@ -103,10 +122,57 @@ pub async fn run_publisher(
     adv_data: &AdvData,
     paftp: &Paftp,
 ) -> Result<(), Error> {
+    // Follow the daemon before using it, so that no restart is missed
+    let supplicant = WPASupplicantProxy::new(connection).await?;
+    let mut owner_changed = supplicant.inner().receive_owner_changed().await?;
+
+    let published = Cell::new(false);
+    let mut started = false;
+
+    loop {
+        let result = select(
+            publish(connection, ifname, channels, adv_data, paftp, &published),
+            owner_changed.next(),
+        )
+        .await;
+
+        paftp.reset();
+
+        let was_published = published.replace(false);
+        started |= was_published;
+
+        match result {
+            Either::First(Err(err)) if !started || connection.is_closed() => break Err(err),
+            Either::First(Err(err)) if was_published => {
+                warn!("Cannot publish over Wi-Fi PAF, trying again: {:?}", err)
+            }
+            // Once is enough
+            Either::First(Err(err)) => debug!("Still cannot publish over Wi-Fi PAF: {:?}", err),
+            Either::First(Ok(())) => (),
+            Either::Second(Some(_)) => {
+                info!("wpa-supplicant stopped or restarted, publishing over Wi-Fi PAF again")
+            }
+            Either::Second(None) => break Err(ErrorCode::NoNetworkInterface.into()),
+        }
+
+        Timer::after_secs(RETRY_DELAY_SECS).await;
+    }
+}
+
+/// Publish this device until wpa-supplicant fails, and set `published` once it is.
+async fn publish(
+    connection: &Connection,
+    ifname: &str,
+    channels: Channels<'_>,
+    adv_data: &AdvData,
+    paftp: &Paftp,
+    published: &Cell<bool>,
+) -> Result<(), Error> {
     let interface = interface(connection, ifname).await?;
 
     // Before publishing, so as not to miss any
     let mut received = interface.receive_nan_receive().await?;
+    let mut replied = interface.receive_nan_replied().await?;
     let mut terminated = interface.receive_nan_publish_terminated().await?;
 
     loop {
@@ -115,10 +181,22 @@ pub async fn run_publisher(
 
         let service = Service::publish(&interface, channels, adv_data).await?;
 
-        info!(
-            "Publishing the Matter service over Wi-Fi PAF on {}, ID {}",
-            ifname, service.id
-        );
+        if published.replace(true) {
+            debug!("Published again over Wi-Fi PAF, ID {}", service.id);
+        } else {
+            info!(
+                "Publishing the Matter service over Wi-Fi PAF on {}, ID {}",
+                ifname, service.id
+            );
+        }
+
+        // When a commissioner found the device, which ignores the others since then
+        let found_at = Cell::new(None);
+        let on_found = || {
+            if found_at.get().is_none() {
+                found_at.set(Some(Instant::now()));
+            }
+        };
 
         let ended = async {
             loop {
@@ -136,26 +214,45 @@ pub async fn run_publisher(
             }
         };
 
+        let looked_for_another = async {
+            loop {
+                let signal = replied.next().await.ok_or(ErrorCode::NoNetworkInterface)?;
+                let args = signal.args()?;
+
+                if get_u32(&args.args, "publish_id") != Some(service.id) {
+                    continue;
+                }
+
+                let wanted =
+                    get_info(&args.args).and_then(|info| AdvData::parse_paf_service_info(&info));
+
+                if wanted.is_some_and(|wanted| wanted.discriminator() != adv_data.discriminator())
+                    && !paftp.has_session()
+                {
+                    debug!("A commissioner looks for another device over Wi-Fi PAF");
+
+                    break Ok(());
+                }
+
+                on_found();
+            }
+        };
+
         select3(
-            ended,
-            process_incoming(&mut received, service.id, paftp),
+            select(ended, looked_for_another).coalesce(),
+            process_incoming(&mut received, service.id, paftp, on_found),
             select(
                 async {
-                    loop {
-                        // Another commissioner might come
-                        if let Err(err) = process_outgoing(&interface, paftp).await {
-                            warn!("PAFTP: closing the session, cannot send: {:?}", err);
-                            paftp.reset();
-                        }
+                    if let Err(err) = process_outgoing(&interface, paftp).await {
+                        warn!("PAFTP: closing the session, cannot send: {:?}", err);
                     }
+
+                    Ok(())
                 },
                 async {
-                    loop {
-                        paftp.wait_timeout().await;
+                    wait_session_ended(paftp, &found_at).await;
 
-                        warn!("PAFTP: closing the session, the peer does not answer");
-                        paftp.reset();
-                    }
+                    Ok(())
                 },
             )
             .coalesce(),
@@ -163,8 +260,42 @@ pub async fn run_publisher(
         .coalesce()
         .await?;
 
-        // In case wpa-supplicant ends it at once each time
+        // The commissioners which look for another device keep asking, so leave them some time.
+        // This is also for when wpa-supplicant ends the publication at once each time.
         Timer::after_millis(REPUBLISH_DELAY_MS).await;
+    }
+}
+
+/// Wait until the session of the publisher ends, or until the commissioner which found the
+/// device is late to start one.
+async fn wait_session_ended(paftp: &Paftp, found_at: &Cell<Option<Instant>>) {
+    let mut had_session = false;
+
+    loop {
+        Timer::after_secs(SESSION_CHECK_SECS).await;
+
+        if paftp.timeout() {
+            warn!("PAFTP: closing the session, the peer does not answer");
+            break;
+        }
+
+        let has_session = paftp.has_session();
+
+        if had_session && !has_session {
+            debug!("PAFTP: the session ended");
+            break;
+        }
+
+        let late = found_at
+            .get()
+            .is_some_and(|at| at.elapsed() >= Duration::from_secs(SESSION_START_SECS));
+
+        if !has_session && late {
+            debug!("PAFTP: no session was started by who found this device");
+            break;
+        }
+
+        had_session = has_session;
     }
 }
 
@@ -174,9 +305,9 @@ pub async fn run_publisher(
 /// Returns the first value that `on_found` returns, or `NoNetworkInterface` if there is none
 /// before the timeout.
 ///
-/// Unless wpa-supplicant supports the `discovery_only` argument, a device which is found
-/// ignores new subscriptions for [`PAUSE_SECS`]. So, the timeout of a [`Subscription`] that
-/// follows should be longer than that.
+/// A device which is found, even if it does not match, then ignores new subscriptions for up
+/// to [`PAUSE_SECS`]. So, do not call this to start a session: [`Subscription::new`] takes a
+/// filter too, and keeps the same subscription.
 ///
 /// # Arguments
 /// - `connection`: The connection to the D-Bus system bus
@@ -222,22 +353,24 @@ pub struct Subscription<'a> {
 }
 
 impl<'a> Subscription<'a> {
-    /// Look for the device with this discriminator.
+    /// Look for a device which matches `filter`, to start a session with it.
     ///
-    /// Returns `NoNetworkInterface` if it is not found before the timeout.
+    /// Returns `NoNetworkInterface` if there is none before the timeout. As a device that
+    /// another commissioner found ignores us for up to [`PAUSE_SECS`], the timeout should be
+    /// longer than that.
     ///
     /// # Arguments
     /// - `connection`: The connection to the D-Bus system bus
     /// - `ifname`: The name of the Wi-Fi interface
     /// - `freq`: The frequency of the channel to look on, in MHz. Usually [`DEFAULT_FREQ`].
-    /// - `discriminator`: The complete discriminator, of 12 bits. Devices ignore commissioners
-    ///   which look for another one.
+    /// - `filter`: Which device to look for. If possible, with the complete discriminator: the
+    ///   other devices then know that we do not look for them.
     /// - `timeout_secs`: How long to look for
     pub async fn new(
         connection: &'a Connection,
         ifname: &str,
         freq: u16,
-        discriminator: u16,
+        filter: &CommissionableFilter,
         timeout_secs: u16,
     ) -> Result<Self, Error> {
         let interface = interface(connection, ifname).await?;
@@ -249,12 +382,46 @@ impl<'a> Subscription<'a> {
 
         // The subscription also has to last for the session that follows
         let ttl_secs = timeout_secs.saturating_add(PUBLISH_TTL_SECS);
-        let service = Service::subscribe(&interface, freq, discriminator, ttl_secs).await?;
+        let service = match filter.discriminator {
+            Some(discriminator) => {
+                Service::subscribe(&interface, freq, discriminator, ttl_secs).await?
+            }
+            None => Service::subscribe_passive(&interface, freq, ttl_secs).await?,
+        };
 
-        let peer = discover(&service, &mut discovered, timeout_secs, |peer, adv_data| {
-            (adv_data.discriminator() == discriminator).then_some(peer)
-        })
-        .await?;
+        let candidate = Cell::new(None::<(PafAddr, Instant)>);
+
+        // All commissioners receive the first announcement of a device, but it only selects one.
+        // It then answers each of our requests, if it is us. Otherwise, it gets another ID once
+        // it is available again.
+        let found = discover(&service, &mut discovered, timeout_secs, |peer, adv_data| {
+            if !adv_data.matches(filter) {
+                return None;
+            }
+
+            match candidate.get() {
+                Some((known, _)) if known == peer => return Some(peer),
+                // Stay with the first device
+                Some((known, _)) if known.mac != peer.mac => (),
+                _ => candidate.set(Some((peer, Instant::now()))),
+            }
+
+            None
+        });
+
+        let unconfirmed = async {
+            loop {
+                Timer::after_millis(CONFIRM_MS / 10).await;
+
+                if let Some((peer, at)) = candidate.get() {
+                    if at.elapsed() >= Duration::from_millis(CONFIRM_MS) {
+                        break Ok(peer);
+                    }
+                }
+            }
+        };
+
+        let peer = select(found, unconfirmed).coalesce().await?;
 
         info!("Found the device {} over Wi-Fi PAF", peer);
 
@@ -279,6 +446,7 @@ impl<'a> Subscription<'a> {
     pub async fn run(mut self, paftp: &Paftp) -> Result<(), Error> {
         let interface = self.service.interface.clone();
         let mut terminated = interface.receive_nan_subscribe_terminated().await?;
+        let mut owner_changed = interface.inner().receive_owner_changed().await?;
         let id = self.service.id;
 
         paftp.connect(self.peer);
@@ -299,9 +467,17 @@ impl<'a> Subscription<'a> {
             }
         };
 
+        let stopped = async {
+            owner_changed.next().await;
+
+            warn!("wpa-supplicant stopped or restarted");
+
+            Err(ErrorCode::NoNetworkInterface.into())
+        };
+
         let result = select3(
-            ended,
-            process_incoming(&mut self.received, id, paftp),
+            select(ended, stopped).coalesce(),
+            process_incoming(&mut self.received, id, paftp, || ()),
             select(process_outgoing(&interface, paftp), async {
                 paftp.wait_timeout().await;
 
@@ -373,21 +549,8 @@ impl<'a> Service<'a> {
     ) -> Result<Self, Error> {
         let mut args = service_args(freq, ttl_secs, None);
         args.insert("active", false.into());
-        // Do not answer the devices
-        args.insert("discovery_only", true.into());
 
-        let id = match interface.nan_subscribe(by_ref(&args)).await {
-            Err(zbus::Error::MethodError(name, _, _)) if name.as_str() == INVALID_ARGS_ERROR => {
-                warn!(
-                    "This wpa-supplicant cannot only look for devices: those found might ignore us for {}s",
-                    PAUSE_SECS
-                );
-
-                args.remove("discovery_only");
-                interface.nan_subscribe(by_ref(&args)).await
-            }
-            result => result,
-        }?;
+        let id = interface.nan_subscribe(by_ref(&args)).await?;
 
         Ok(Self::subscribed(interface, id))
     }
@@ -505,10 +668,13 @@ where
 }
 
 /// Feed the packets received for the service with this ID to `paftp`.
+///
+/// Calls `on_found` when the peer only tells that it found the service.
 async fn process_incoming(
     received: &mut NANReceiveStream,
     id: u32,
     paftp: &Paftp,
+    on_found: impl Fn(),
 ) -> Result<(), Error> {
     loop {
         let signal = received.next().await.ok_or(ErrorCode::NoNetworkInterface)?;
@@ -518,8 +684,13 @@ async fn process_incoming(
             continue;
         };
 
-        if peer.id == id {
-            paftp.process_incoming(peer, &data)?;
+        if peer.id != id {
+            continue;
+        }
+
+        match data {
+            Some(data) => paftp.process_incoming(peer, &data)?,
+            None => on_found(),
         }
     }
 }
@@ -561,15 +732,15 @@ fn parse_discovered(args: &HashMap<&str, Value<'_>>) -> Option<(PafAddr, AdvData
 }
 
 /// Parse the arguments of the `NANReceive` signal.
-/// Returns `None` if there is no packet in it.
-fn parse_received(args: &HashMap<&str, Value<'_>>) -> Option<(PafAddr, Vec<u8>)> {
+/// Returns the peer, and the packet if there is one.
+fn parse_received(args: &HashMap<&str, Value<'_>>) -> Option<(PafAddr, Option<Vec<u8>>)> {
     let peer = PafAddr {
         mac: get_mac(args)?,
         id: get_u32(args, "id")?,
         peer_id: get_u32(args, "peer_id")?,
     };
 
-    Some((peer, get_info(args)?))
+    Some((peer, get_info(args).filter(|info| !info.is_empty())))
 }
 
 fn get_u32(args: &HashMap<&str, Value<'_>>, key: &str) -> Option<u32> {
@@ -605,7 +776,7 @@ fn parse_mac(str: &str) -> Option<[u8; 6]> {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod test {
     use std::os::unix::net::UnixStream;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{Arc, Mutex, Weak};
 
     use zbus::connection::Builder;
     use zbus::fdo;
@@ -628,23 +799,22 @@ mod test {
         connection: Option<Connection>,
         /// The ID and arguments of the service which is published or subscribed to
         service: Option<(u32, Args)>,
+        /// The node and the ID of the subscriber that the publisher selected.
+        /// It ignores the others, as long as it is not published again.
+        selected: Option<(usize, u32)>,
         next_id: u32,
         cancelled: Vec<u32>,
         fail_transmit: bool,
-        /// Whether `discovery_only` is supported
-        discovery_only: bool,
     }
 
-    /// The publisher is node 0, and the subscriber node 1
-    type Nodes = Arc<[Mutex<Node>; 2]>;
-
-    #[derive(Debug, zbus::DBusError)]
-    #[zbus(prefix = "fi.w1.wpa_supplicant1")]
-    enum SupplicantError {
-        #[zbus(error)]
-        ZBus(zbus::Error),
-        InvalidArgs(String),
+    impl Node {
+        fn service_id(&self) -> Option<u32> {
+            self.service.as_ref().map(|service| service.0)
+        }
     }
+
+    /// The publisher is node 0, and the others are subscribers
+    type Nodes = Arc<[Mutex<Node>; 3]>;
 
     /// The global object of a simulated wpa-supplicant
     struct Supplicant;
@@ -674,6 +844,7 @@ mod test {
             node.next_id += 1;
             let id = node.next_id + 10 * self.index as u32;
             node.service = Some((id, args));
+            node.selected = None;
 
             id
         }
@@ -681,7 +852,7 @@ mod test {
         fn cancel(&self, id: u32) {
             let mut node = self.nodes[self.index].lock().unwrap();
 
-            if node.service.as_ref().is_some_and(|service| service.0 == id) {
+            if node.service_id() == Some(id) {
                 node.service = None;
             }
             node.cancelled.push(id);
@@ -693,9 +864,12 @@ mod test {
     }
 
     async fn emit(nodes: &Nodes, index: usize, signal: &str, args: &HashMap<&str, Value<'_>>) {
-        let connection = nodes[index].lock().unwrap().connection.clone().unwrap();
+        let Some(connection) = nodes[index].lock().unwrap().connection.clone() else {
+            return;
+        };
 
-        connection
+        // Fails at the end of the test
+        let _ = connection
             .emit_signal(
                 None::<&str>,
                 PATH,
@@ -703,8 +877,110 @@ mod test {
                 signal,
                 &(args,),
             )
-            .await
-            .unwrap();
+            .await;
+    }
+
+    /// What happens over the air, as with the real wpa-supplicant
+    async fn run_radio(nodes: Weak<[Mutex<Node>; 3]>) {
+        for tick in 0usize.. {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+
+            let Some(nodes) = nodes.upgrade() else {
+                break;
+            };
+
+            // Not always the same one first
+            let order = if tick % 2 == 0 { [1, 2] } else { [2, 1] };
+
+            // The announcements, which all subscribers receive
+            if tick % 10 == 0 && nodes[0].lock().unwrap().selected.is_none() {
+                for index in order {
+                    discovered(&nodes, index).await;
+                }
+            }
+
+            for index in order {
+                let subscriber = {
+                    let node = nodes[index].lock().unwrap();
+
+                    node.service.as_ref().map(|(id, args)| {
+                        (
+                            *id,
+                            bool::try_from(&args["active"]).unwrap(),
+                            args.get("ssi").map(|ssi| ssi.try_clone().unwrap()),
+                        )
+                    })
+                };
+
+                let Some((id, active, info)) = subscriber else {
+                    continue;
+                };
+
+                let publish_id = {
+                    let mut node = nodes[0].lock().unwrap();
+
+                    let Some(publish_id) = node.service_id() else {
+                        continue;
+                    };
+
+                    match node.selected {
+                        Some(selected) if selected != (index, id) => continue,
+                        // Passive subscribers only answer the announcements
+                        Some(_) if !active => continue,
+                        None if !active && tick % 10 != 0 => continue,
+                        _ => node.selected = Some((index, id)),
+                    }
+
+                    publish_id
+                };
+
+                let mut args = HashMap::from([("peer_addr", Interface::mac(index).into())]);
+
+                if active {
+                    args.insert("publish_id", publish_id.into());
+                    args.insert("subscribe_id", id.into());
+                    args.insert("srv_proto_type", SERVICE_PROTO_MATTER.into());
+                    args.insert("ssi", Vec::<u8>::try_from(info.unwrap()).unwrap().into());
+                    emit(&nodes, 0, "NANReplied", &args).await;
+
+                    discovered(&nodes, index).await;
+                } else {
+                    args.insert("id", publish_id.into());
+                    args.insert("peer_id", id.into());
+                    emit(&nodes, 0, "NANReceive", &args).await;
+                }
+            }
+        }
+    }
+
+    /// The subscriber `index` receives what the publisher publishes
+    async fn discovered(nodes: &Nodes, index: usize) {
+        let Some(id) = nodes[index].lock().unwrap().service_id() else {
+            return;
+        };
+
+        let published = nodes[0]
+            .lock()
+            .unwrap()
+            .service
+            .as_ref()
+            .map(|(id, args)| (*id, args["ssi"].try_clone().unwrap()));
+
+        let Some((publish_id, info)) = published else {
+            return;
+        };
+
+        let args = HashMap::from([
+            ("subscribe_id", id.into()),
+            ("publish_id", publish_id.into()),
+            ("peer_addr", Interface::mac(0).into()),
+            ("fsd", true.into()),
+            ("fsd_gas", false.into()),
+            ("srv_proto_type", SERVICE_PROTO_MATTER.into()),
+            ("ssi", Vec::<u8>::try_from(info).unwrap().into()),
+        ]);
+
+        emit(nodes, index, "NANDiscoveryResult", &args).await;
     }
 
     #[interface(name = "fi.w1.wpa_supplicant1.Interface")]
@@ -715,48 +991,8 @@ mod test {
         }
 
         #[zbus(name = "NANSubscribe")]
-        async fn nan_subscribe(&self, args: Args) -> Result<u32, SupplicantError> {
-            if args.contains_key("discovery_only")
-                && !self.nodes[self.index].lock().unwrap().discovery_only
-            {
-                return Err(SupplicantError::InvalidArgs("discovery_only".into()));
-            }
-
-            let id = self.start(args);
-
-            let published =
-                self.nodes[0]
-                    .lock()
-                    .unwrap()
-                    .service
-                    .as_ref()
-                    .map(|(publish_id, args)| {
-                        (
-                            *publish_id,
-                            Vec::<u8>::try_from(args["ssi"].try_clone().unwrap()).unwrap(),
-                        )
-                    });
-
-            if let Some((publish_id, info)) = published {
-                let args = HashMap::from([
-                    ("subscribe_id", id.into()),
-                    ("publish_id", publish_id.into()),
-                    ("peer_addr", Self::mac(0).into()),
-                    ("fsd", true.into()),
-                    ("fsd_gas", false.into()),
-                    ("srv_proto_type", SERVICE_PROTO_MATTER.into()),
-                    ("ssi", info.into()),
-                ]);
-
-                // Later, as the caller does not know the ID yet
-                let nodes = self.nodes.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                    futures_lite::future::block_on(emit(&nodes, 1, "NANDiscoveryResult", &args));
-                });
-            }
-
-            Ok(id)
+        fn nan_subscribe(&self, args: Args) -> u32 {
+            self.start(args)
         }
 
         #[zbus(name = "NANCancelPublish")]
@@ -776,15 +1012,23 @@ mod test {
             let to = <&str>::try_from(&args["peer_addr"]).unwrap();
             let info = Vec::<u8>::try_from(args["ssi"].try_clone().unwrap()).unwrap();
 
-            let peer = 1 - self.index;
-            assert_eq!(to, Self::mac(peer));
+            let peer = parse_mac(to).unwrap()[5] as usize;
 
             {
                 let node = self.nodes[self.index].lock().unwrap();
 
-                if node.fail_transmit || node.service.as_ref().map(|service| service.0) != Some(id)
-                {
+                if node.fail_transmit || node.service_id() != Some(id) {
                     return Err(fdo::Error::Failed("failed to transmit follow-up".into()));
+                }
+            }
+
+            {
+                let node = self.nodes[peer].lock().unwrap();
+                let selected = node.selected.unwrap_or((self.index, id));
+
+                if node.service_id() != Some(peer_id) || selected != (self.index, id) {
+                    // Lost
+                    return Ok(());
                 }
             }
 
@@ -801,12 +1045,12 @@ mod test {
         }
     }
 
-    /// Two nodes in reach of each other, and the connections to their wpa-supplicants
-    async fn nodes() -> (Nodes, [Connection; 2]) {
+    /// Nodes in reach of each other, and the connections to their wpa-supplicants
+    async fn nodes() -> (Nodes, [Connection; 3]) {
         let nodes = Nodes::default();
         let mut connections = Vec::new();
 
-        for index in 0..2 {
+        for index in 0..3 {
             let (client, server) = UnixStream::pair().unwrap();
             let guid = Guid::generate();
 
@@ -833,6 +1077,9 @@ mod test {
             connections.push(client);
         }
 
+        let radio = Arc::downgrade(&nodes);
+        std::thread::spawn(move || futures_lite::future::block_on(run_radio(radio)));
+
         (nodes, connections.try_into().unwrap())
     }
 
@@ -840,7 +1087,7 @@ mod test {
         AdvData::parse_paf_service_info(&[0, 0xbc, 0x0a, 0x01, 0x80, 0xf1, 0xff]).unwrap()
     }
 
-    /// Run `f` against a publisher, for at most 10 seconds
+    /// Run `f` against a publisher, for at most 20 seconds
     async fn with_publisher<F>(connection: &Connection, paftp: &Paftp, f: F)
     where
         F: core::future::Future<Output = ()>,
@@ -853,7 +1100,7 @@ mod test {
 
         let publisher = run_publisher(connection, "wlan0", channels, &adv_data, paftp);
 
-        match select3(publisher, f, Timer::after_secs(10)).await {
+        match select3(publisher, f, Timer::after_secs(20)).await {
             crate::utils::futures::Either3::First(result) => panic!("{result:?}"),
             crate::utils::futures::Either3::Second(()) => (),
             crate::utils::futures::Either3::Third(_) => panic!("timeout"),
@@ -862,11 +1109,38 @@ mod test {
 
     async fn published(nodes: &Nodes) -> u32 {
         loop {
-            if let Some((id, _)) = nodes[0].lock().unwrap().service.as_ref() {
-                break *id;
+            if let Some(id) = nodes[0].lock().unwrap().service_id() {
+                break id;
             }
 
             Timer::after_millis(10).await;
+        }
+    }
+
+    fn filter(discriminator: u16) -> CommissionableFilter {
+        CommissionableFilter {
+            discriminator: Some(discriminator),
+            ..Default::default()
+        }
+    }
+
+    /// Find the device, and wait until the session is established
+    async fn start_session(connection: &Connection, paftp: &Paftp) {
+        let subscription =
+            Subscription::new(connection, "wlan0", DEFAULT_FREQ, &filter(DISCRIMINATOR), 8)
+                .await
+                .unwrap();
+        let peer = subscription.peer();
+
+        let established = async {
+            while !paftp.is_session_established(peer) {
+                Timer::after_millis(10).await;
+            }
+        };
+
+        match select(subscription.run(paftp), established).await {
+            Either::First(result) => panic!("{result:?}"),
+            Either::Second(()) => (),
         }
     }
 
@@ -906,7 +1180,7 @@ mod test {
     #[test]
     fn discovery_and_session() {
         block_on(async {
-            let (nodes, [publ_conn, sub_conn]) = nodes().await;
+            let (nodes, [publ_conn, sub_conn, _]) = nodes().await;
             let (publ, sub) = (Paftp::new(), Paftp::new());
 
             with_publisher(&publ_conn, &publ, async {
@@ -923,19 +1197,13 @@ mod test {
                     assert_eq!(args["freq_list"].value_signature().to_string(), "aq");
                 }
 
-                // As with a manual pairing code
+                // As with a manual pairing code. Not with `scan` first, which would use another
+                // subscription, that the device ignores.
                 let filter = CommissionableFilter {
                     short_discriminator: Some(0xa),
                     ..Default::default()
                 };
-                let found = scan(&sub_conn, "wlan0", DEFAULT_FREQ, &filter, 5, |adv_data| {
-                    Some(adv_data.discriminator())
-                })
-                .await
-                .unwrap();
-                assert_eq!(found, DISCRIMINATOR);
-
-                let subscription = Subscription::new(&sub_conn, "wlan0", DEFAULT_FREQ, found, 5)
+                let subscription = Subscription::new(&sub_conn, "wlan0", DEFAULT_FREQ, &filter, 5)
                     .await
                     .unwrap();
                 let peer = subscription.peer();
@@ -964,8 +1232,7 @@ mod test {
                     Either::Second(()) => (),
                 }
 
-                // Both the scan and the subscription are cancelled
-                while nodes[1].lock().unwrap().cancelled != [11, 12] {
+                while nodes[1].lock().unwrap().cancelled != [11] {
                     Timer::after_millis(10).await;
                 }
             })
@@ -980,37 +1247,38 @@ mod test {
     #[test]
     fn device_not_found() {
         block_on(async {
-            let (_nodes, [publ_conn, sub_conn]) = nodes().await;
+            let (_nodes, [publ_conn, sub_conn, _]) = nodes().await;
             let publ = Paftp::new();
 
             with_publisher(&publ_conn, &publ, async {
-                let result = Subscription::new(&sub_conn, "wlan0", DEFAULT_FREQ, 1, 1).await;
+                let result =
+                    Subscription::new(&sub_conn, "wlan0", DEFAULT_FREQ, &filter(1), 1).await;
 
                 assert!(matches!(
                     result.map(|_| ()).unwrap_err().code(),
                     ErrorCode::NoNetworkInterface
                 ));
 
-                assert!(Subscription::new(&sub_conn, "wlan1", DEFAULT_FREQ, 1, 1)
-                    .await
-                    .is_err());
+                assert!(
+                    Subscription::new(&sub_conn, "wlan1", DEFAULT_FREQ, &filter(1), 1)
+                        .await
+                        .is_err()
+                );
             })
             .await;
         });
     }
 
-    /// A failure to send ends the session of the subscriber, but the device stays published
+    /// A failure to send ends the session, and the device is then available again
     #[test]
     fn transmit_failures() {
         block_on(async {
-            let (nodes, [publ_conn, sub_conn]) = nodes().await;
+            let (nodes, [publ_conn, sub_conn, _]) = nodes().await;
             let (publ, sub) = (Paftp::new(), Paftp::new());
 
             with_publisher(&publ_conn, &publ, async {
-                let id = published(&nodes).await;
-
                 let subscribe = || async {
-                    Subscription::new(&sub_conn, "wlan0", DEFAULT_FREQ, DISCRIMINATOR, 5)
+                    Subscription::new(&sub_conn, "wlan0", DEFAULT_FREQ, &filter(DISCRIMINATOR), 5)
                         .await
                         .unwrap()
                 };
@@ -1025,58 +1293,79 @@ mod test {
                 let peer = subscription.peer();
                 select(subscription.run(&sub), Timer::after_millis(300)).await;
                 assert!(!sub.is_session_established(peer));
-                assert_eq!(published(&nodes).await, id);
 
                 nodes[0].lock().unwrap().fail_transmit = false;
-                let subscription = subscribe().await;
-                let peer = subscription.peer();
-                select(subscription.run(&sub), async {
-                    while !sub.is_session_established(peer) {
-                        Timer::after_millis(10).await;
-                    }
-                })
-                .await;
-                assert!(sub.is_session_established(peer));
+                start_session(&sub_conn, &sub).await;
             })
             .await;
         });
     }
 
-    /// A wpa-supplicant with and without support for `discovery_only`
+    /// The device is available again after a session, and after somebody only looked at it
     #[test]
-    fn scan_arguments() {
+    fn reconnection() {
         block_on(async {
-            let (nodes, [publ_conn, sub_conn]) = nodes().await;
-            let publ = Paftp::new();
+            let (nodes, [publ_conn, sub_conn, other_conn]) = nodes().await;
+            let (publ, sub) = (Paftp::new(), Paftp::new());
+            publ.set_timeouts(1, 2);
 
             with_publisher(&publ_conn, &publ, async {
-                published(&nodes).await;
+                let check = |_: &AdvData| {
+                    let node = nodes[2].lock().unwrap();
+                    let args = &node.service.as_ref().unwrap().1;
 
-                for discovery_only in [false, true] {
-                    nodes[1].lock().unwrap().discovery_only = discovery_only;
+                    assert_eq!(bool::try_from(&args["active"]), Ok(false));
+                    assert!(!args.contains_key("ssi"));
 
-                    let check = |_: &AdvData| {
-                        let node = nodes[1].lock().unwrap();
-                        let args = &node.service.as_ref().unwrap().1;
+                    Some(())
+                };
 
-                        assert_eq!(args.contains_key("discovery_only"), discovery_only);
-                        assert_eq!(bool::try_from(&args["active"]), Ok(false));
-                        assert!(!args.contains_key("ssi"));
+                scan(
+                    &other_conn,
+                    "wlan0",
+                    DEFAULT_FREQ,
+                    &Default::default(),
+                    5,
+                    check,
+                )
+                .await
+                .unwrap();
 
-                        Some(())
-                    };
+                start_session(&sub_conn, &sub).await;
+                let id = published(&nodes).await;
 
-                    scan(
-                        &sub_conn,
-                        "wlan0",
-                        DEFAULT_FREQ,
-                        &Default::default(),
-                        5,
-                        check,
-                    )
-                    .await
-                    .unwrap();
-                }
+                start_session(&other_conn, &sub).await;
+                assert_ne!(published(&nodes).await, id);
+            })
+            .await;
+        });
+    }
+
+    /// A commissioner that looks for another device does not prevent others from finding this one
+    #[test]
+    fn other_commissioner() {
+        block_on(async {
+            let (nodes, [publ_conn, sub_conn, other_conn]) = nodes().await;
+            let (publ, sub) = (Paftp::new(), Paftp::new());
+
+            with_publisher(&publ_conn, &publ, async {
+                let other = async {
+                    let filter = filter(1);
+                    let result =
+                        Subscription::new(&other_conn, "wlan0", DEFAULT_FREQ, &filter, 20).await;
+
+                    panic!("{:?}", result.map(|_| ()));
+                };
+
+                let session = async {
+                    while nodes[0].lock().unwrap().selected.is_none() {
+                        Timer::after_millis(10).await;
+                    }
+
+                    start_session(&sub_conn, &sub).await;
+                };
+
+                select(other, session).await;
             })
             .await;
         });
@@ -1086,7 +1375,7 @@ mod test {
     #[test]
     fn publication_ends() {
         block_on(async {
-            let (nodes, [publ_conn, _sub_conn]) = nodes().await;
+            let (nodes, [publ_conn, ..]) = nodes().await;
             let publ = Paftp::new();
 
             with_publisher(&publ_conn, &publ, async {

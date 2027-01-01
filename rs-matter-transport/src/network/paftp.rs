@@ -118,6 +118,11 @@ impl Paftp {
             .lock(|inner| inner.session.is_established() && inner.session.peer() == Some(peer))
     }
 
+    /// Whether there is a session, even if its handshake is not over.
+    pub fn has_session(&self) -> bool {
+        self.inner.lock(|inner| inner.session.peer().is_some())
+    }
+
     /// Set the timeouts after which an ACK is sent, and after which the session times out
     /// when the peer does not send one.
     #[cfg(test)]
