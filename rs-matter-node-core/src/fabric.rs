@@ -215,7 +215,7 @@ mod groups {
             pub const MAX_GROUPS_PER_FABRIC: usize = 12;
         } else if #[cfg(feature = "max-groups-per-fabric-8")] {
             /// Max number of group key map entries per fabric.
-            pub const MAX_GROUPS_PER_FABRIC: usize = 9;
+            pub const MAX_GROUPS_PER_FABRIC: usize = 8;
         } else if #[cfg(feature = "max-groups-per-fabric-7")] {
             /// Max number of group key map entries per fabric.
             pub const MAX_GROUPS_PER_FABRIC: usize = 7;
