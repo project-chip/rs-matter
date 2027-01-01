@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -41,6 +41,7 @@ use rs_matter::dm::clusters::decl::level_control::{
 use rs_matter::dm::clusters::decl::on_off as on_off_cluster;
 use rs_matter::dm::clusters::decl::scenes_management::FULL_CLUSTER as SCENES_FULL_CLUSTER;
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
+use rs_matter::dm::clusters::groupcast::{self, GroupcastHandler};
 use rs_matter::dm::clusters::groups::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::scenes::{ScenesHandler, ScenesState};
 use rs_matter::dm::clusters::unit_testing::{
@@ -251,6 +252,13 @@ fn main() -> Result<(), Error> {
     futures_lite::future::block_on(all.coalesce())
 }
 
+/// The node hosts a Groups server, so it must support listening to groups.
+const GROUPCAST_FEATURES: groupcast::Feature =
+    groupcast::Feature::LISTENER.union(groupcast::Feature::PER_GROUP);
+
+/// The Groupcast cluster of the root endpoint.
+const GROUPCAST_CLUSTER: Cluster<'static> = groupcast::cluster(GROUPCAST_FEATURES);
+
 /// The Node meta-data describing our Matter device.
 ///
 /// EP1 carries the Extended Color Light device type (so OnOff +
@@ -261,7 +269,7 @@ fn main() -> Result<(), Error> {
 /// under test on the SAME endpoint - have a DUT to run against.
 const NODE: Node<'static> = Node {
     endpoints: &[
-        root_endpoint!(eth),
+        root_endpoint!(eth, acl(aux); GROUPCAST_CLUSTER),
         Endpoint::new(
             1,
             devices!(DEV_TYPE_EXTENDED_COLOR_LIGHT),
@@ -304,6 +312,13 @@ where
         endpoints::EthSysHandlerBuilder::new()
             .netif_diag(&SysNetifs)
             .build(matter, rand)
+            .chain(
+                |e, c| e == endpoints::ROOT_ENDPOINT_ID && c == GROUPCAST_CLUSTER.id,
+                Async(
+                    GroupcastHandler::new(Dataver::new_rand(&mut rand), matter, GROUPCAST_FEATURES)
+                        .adapt(),
+                ),
+            )
             .chain(
                 |e, c| e == 1 && c == desc::DescHandler::CLUSTER.id,
                 Async(desc::DescHandler::new(Dataver::new_rand(&mut rand)).adapt()),

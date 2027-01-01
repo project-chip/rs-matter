@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -42,6 +42,7 @@ use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::level_control::LevelControlHooks;
 use rs_matter::dm::clusters::app::on_off::{self, test::TestOnOffDeviceLogic, OnOffHooks};
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
+use rs_matter::dm::clusters::groupcast::{self, GroupcastHandler};
 use rs_matter::dm::clusters::groups::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::net_comm::{
     NetCtl, NetCtlStatus, NetworkType, Networks, WirelessCreds,
@@ -55,7 +56,7 @@ use rs_matter::dm::networks::wireless::{
     NetCtlState, NetCtlWithStatusImpl, ThreadNetworks, WifiNetworks,
 };
 use rs_matter::dm::networks::{NetChangeNotif, SysNetifs};
-use rs_matter::dm::{Async, DataModel, Dataver, Endpoint, Node};
+use rs_matter::dm::{Async, Cluster, DataModel, Dataver, Endpoint, Node};
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
@@ -330,10 +331,17 @@ fn run_thread() -> Result<(), Error> {
     futures_lite::future::block_on(all.coalesce())
 }
 
+/// The node hosts a Groups server, so it must support listening to groups.
+const GROUPCAST_FEATURES: groupcast::Feature =
+    groupcast::Feature::LISTENER.union(groupcast::Feature::PER_GROUP);
+
+/// The Groupcast cluster of the root endpoint.
+const GROUPCAST_CLUSTER: Cluster<'static> = groupcast::cluster(GROUPCAST_FEATURES);
+
 /// The Node meta-data for the Wi-Fi flavour.
 const NODE_WIFI: Node<'static> = Node {
     endpoints: &[
-        root_endpoint!(wifi),
+        root_endpoint!(wifi, acl(aux); GROUPCAST_CLUSTER),
         Endpoint::new(
             1,
             devices!(DEV_TYPE_ON_OFF_LIGHT),
@@ -349,7 +357,7 @@ const NODE_WIFI: Node<'static> = Node {
 /// The Node meta-data for the Thread flavour.
 const NODE_THREAD: Node<'static> = Node {
     endpoints: &[
-        root_endpoint!(thread),
+        root_endpoint!(thread, acl(aux); GROUPCAST_CLUSTER),
         Endpoint::new(
             1,
             devices!(DEV_TYPE_ON_OFF_LIGHT),
@@ -378,6 +386,13 @@ where
         endpoints::WifiSysHandlerBuilder::new(networks, net_ctl, wifi_diag)
             .netif_diag(&SysNetifs)
             .build(matter, rand)
+            .chain(
+                |e, c| e == endpoints::ROOT_ENDPOINT_ID && c == GROUPCAST_CLUSTER.id,
+                Async(
+                    GroupcastHandler::new(Dataver::new_rand(&mut rand), matter, GROUPCAST_FEATURES)
+                        .adapt(),
+                ),
+            )
             .chain(
                 |e, c| e == 1 && c == desc::DescHandler::CLUSTER.id,
                 Async(desc::DescHandler::new(Dataver::new_rand(&mut rand)).adapt()),
@@ -409,6 +424,13 @@ where
         endpoints::ThreadSysHandlerBuilder::new(networks, net_ctl, thread_diag)
             .netif_diag(&SysNetifs)
             .build(matter, rand)
+            .chain(
+                |e, c| e == endpoints::ROOT_ENDPOINT_ID && c == GROUPCAST_CLUSTER.id,
+                Async(
+                    GroupcastHandler::new(Dataver::new_rand(&mut rand), matter, GROUPCAST_FEATURES)
+                        .adapt(),
+                ),
+            )
             .chain(
                 |e, c| e == 1 && c == desc::DescHandler::CLUSTER.id,
                 Async(desc::DescHandler::new(Dataver::new_rand(&mut rand)).adapt()),

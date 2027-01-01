@@ -36,8 +36,9 @@ max-groups-per-fabric-12 = ["rs-matter-node-core/max-groups-per-fabric-12"]
 max-groups-per-fabric-8 = ["rs-matter-node-core/max-groups-per-fabric-8"]
 max-groups-per-fabric-7 = ["rs-matter-node-core/max-groups-per-fabric-7"]
 max-groups-per-fabric-6 = ["rs-matter-node-core/max-groups-per-fabric-6"]
+# Default number of groups per fabric (the Groupcast cluster requires a minimum of 5).
 max-groups-per-fabric-5 = ["rs-matter-node-core/max-groups-per-fabric-5"]
-# Default number of groups per fabric (Matter requires a minimum of 4 group table entries per fabric).
+# Matter requires a minimum of 4 group table entries per fabric without the Groupcast cluster.
 max-groups-per-fabric-4 = ["rs-matter-node-core/max-groups-per-fabric-4"]
 
 # Number of group keys per fabric.
