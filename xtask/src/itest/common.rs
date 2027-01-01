@@ -412,13 +412,24 @@ impl ChipBuilder {
             !self.print_cmd_output,
         )?;
 
-        // `build_python.sh` also patches the installed `hypercorn`, and fails if the
-        // venv has it from an earlier build, already patched. Uninstall it, so that
-        // the script installs it afresh. This succeeds also when it is not installed.
+        // Uninstall what `build_python.sh` does not replace in the venv of an earlier
+        // build. This succeeds also for a package that is not installed.
+        //
+        // - `hypercorn`: the script patches it once installed, and fails if it is
+        //   already patched
+        // - the CHIP wheels: their version is always the same, so pip keeps the
+        //   installed ones, which may be from another CHIP ref
         run_command_with(
             Command::new(venv_dir.join("bin/python3"))
                 .current_dir(chip_dir)
-                .args(["-m", "pip", "uninstall", "-y", "hypercorn"]),
+                .args(["-m", "pip", "uninstall", "-y"])
+                .args([
+                    "hypercorn",
+                    "matter-clusters",
+                    "matter-core",
+                    "matter-repl",
+                    "matter-testing",
+                ]),
             self.print_cmd_output,
             !self.print_cmd_output,
         )?;
