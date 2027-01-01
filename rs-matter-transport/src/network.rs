@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -28,6 +28,7 @@ use crate::utils::sync::MaybeSend;
 
 pub mod btp;
 pub mod mdns;
+pub mod paftp;
 pub mod tcp;
 pub mod udp;
 
@@ -140,12 +141,78 @@ impl defmt::Format for BtAddr {
     }
 }
 
-/// An enum representing a network address for all supported protocols by the Matter specification (UDP, TCP and BTP).
+/// The address of a peer reached over Wi-Fi Public Action Frames (PAF).
+///
+/// The same device has another address for each attempt to reach it, as the IDs differ.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+pub struct PafAddr {
+    /// The MAC address of the peer
+    pub mac: [u8; 6],
+    /// The ID of our own publish or subscribe instance
+    pub id: u32,
+    /// The ID of the subscribe or publish instance of the peer
+    pub peer_id: u32,
+}
+
+impl PafAddr {
+    /// An unspecified address.
+    pub const fn new() -> Self {
+        Self {
+            mac: [0; 6],
+            id: 0,
+            peer_id: 0,
+        }
+    }
+}
+
+impl Default for PafAddr {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Display for PafAddr {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} ({}/{})",
+            self.mac[0],
+            self.mac[1],
+            self.mac[2],
+            self.mac[3],
+            self.mac[4],
+            self.mac[5],
+            self.id,
+            self.peer_id
+        )
+    }
+}
+
+#[cfg(feature = "defmt")]
+impl defmt::Format for PafAddr {
+    fn format(&self, f: defmt::Formatter<'_>) {
+        defmt::write!(
+            f,
+            "{:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X} ({}/{})",
+            self.mac[0],
+            self.mac[1],
+            self.mac[2],
+            self.mac[3],
+            self.mac[4],
+            self.mac[5],
+            self.id,
+            self.peer_id
+        )
+    }
+}
+
+/// An enum representing a network address for all supported protocols by the Matter specification (UDP, TCP, BTP and PAFTP).
 #[derive(Eq, PartialEq, Copy, Clone)]
 pub enum Address {
     Udp(SocketAddr),
     Tcp(SocketAddr),
     Btp(BtAddr),
+    Paf(PafAddr),
 }
 
 impl Address {
@@ -154,7 +221,7 @@ impl Address {
     }
 
     pub const fn is_reliable(&self) -> bool {
-        matches!(self, Self::Tcp(_) | Self::Btp(_))
+        matches!(self, Self::Tcp(_) | Self::Btp(_) | Self::Paf(_))
     }
 
     pub const fn is_udp(&self) -> bool {
@@ -169,9 +236,13 @@ impl Address {
         matches!(self, Self::Btp(_))
     }
 
+    pub const fn is_paf(&self) -> bool {
+        matches!(self, Self::Paf(_))
+    }
+
     /// Return this address with its IP canonicalized: an IPv4-mapped IPv6
     /// address (`::ffff:a.b.c.d`) is rewritten to its true IPv4 form, leaving
-    /// genuine IPv4 / IPv6 / BTP addresses unchanged.
+    /// genuine IPv4 / IPv6 / BTP / PAF addresses unchanged.
     ///
     /// This matters because a dual-stack IPv6 socket reports an IPv4 peer's
     /// packets to `recv_from` in IPv4-mapped form, whereas the same peer is
@@ -213,6 +284,13 @@ impl Address {
             _ => None,
         }
     }
+
+    pub const fn paf(self) -> Option<PafAddr> {
+        match self {
+            Self::Paf(addr) => Some(addr),
+            _ => None,
+        }
+    }
 }
 
 /// Canonicalize a [`SocketAddr`]: an IPv4-mapped IPv6 address
@@ -242,6 +320,7 @@ impl Display for Address {
             Address::Udp(addr) => write!(f, "UDP {}", addr),
             Address::Tcp(addr) => write!(f, "TCP {}", addr),
             Address::Btp(addr) => write!(f, "BTP {}", addr),
+            Address::Paf(addr) => write!(f, "PAF {}", addr),
         }
     }
 }
@@ -252,6 +331,7 @@ impl Debug for Address {
             Address::Udp(addr) => writeln!(f, "{}", addr),
             Address::Tcp(addr) => writeln!(f, "{}", addr),
             Address::Btp(addr) => writeln!(f, "{:?}", addr),
+            Address::Paf(addr) => writeln!(f, "{:?}", addr),
         }
     }
 }
@@ -263,6 +343,7 @@ impl defmt::Format for Address {
             Address::Udp(addr) => defmt::write!(f, "UDP {}", addr),
             Address::Tcp(addr) => defmt::write!(f, "TCP {}", addr),
             Address::Btp(addr) => defmt::write!(f, "BTP {}", addr),
+            Address::Paf(addr) => defmt::write!(f, "PAF {}", addr),
         }
     }
 }
