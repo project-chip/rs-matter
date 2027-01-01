@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -50,6 +50,9 @@ pub(crate) const BTP_ACK_SEND_TIMEOUT_SECS: u8 = 2;
 /// The maximum amount of time no unique data has been sent over a BTP session before the
 /// Central Device must close the BTP session.
 pub(crate) const BTP_CONN_IDLE_TIMEOUT_SECS: u8 = 30;
+
+/// The only existing version of BTP.
+const BTP_VERSION: u8 = 4;
 
 /// Represents the sending window of a BTP session, as per the Matter Core spec.
 #[derive(Debug)]
@@ -645,7 +648,15 @@ impl Session {
 
         let req = HandshakeReq::from(payload.iter().copied())?;
 
-        let version = req.versions().min().unwrap_or(4);
+        let version = BTP_VERSION;
+
+        if !req.versions().any(|supported| supported == version) {
+            warn!(
+                "RX handshake integrity failure: The peer does not support BTP version {}",
+                version
+            );
+            Err(ErrorCode::InvalidData)?;
+        }
 
         let mtu = if req.mtu == 0 {
             gatt_mtu
@@ -763,7 +774,7 @@ impl Session {
         let window_size = Self::initial_window_size(mtu - GATT_HEADER_SIZE as u16);
 
         let req = HandshakeReq {
-            versions: 4,
+            versions: BTP_VERSION as u32,
             mtu,
             window_size,
         };

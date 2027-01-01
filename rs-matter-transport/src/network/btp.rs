@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -676,7 +676,7 @@ mod test {
         );
 
         // Expected MTU in response is 0xc8 - 3 = 0xc5
-        expect_outgoing(&btp, &[0x65, 0x6c, 0x05, 0xc5, 0x00, 0x05]);
+        expect_outgoing(&btp, &[0x65, 0x6c, 0x04, 0xc5, 0x00, 0x05]);
 
         block_on(Timer::after_secs(3));
 
@@ -694,7 +694,7 @@ mod test {
         );
 
         // Expected MTU is the minimum one (0x14)
-        expect_outgoing(&btp, &[0x65, 0x6c, 0x05, 0x14, 0x00, 0x05]);
+        expect_outgoing(&btp, &[0x65, 0x6c, 0x04, 0x14, 0x00, 0x05]);
     }
 
     /// When the peer reports another MTU than our GATT MTU, the session takes the smaller
@@ -708,7 +708,7 @@ mod test {
             Some(0x100),
             &[0x65, 0x6c, 0x54, 0x00, 0x00, 0x00, 0xf7, 0x00, 0x05],
         );
-        expect_outgoing(&btp, &[0x65, 0x6c, 0x05, 0xf4, 0x00, 0x05]);
+        expect_outgoing(&btp, &[0x65, 0x6c, 0x04, 0xf4, 0x00, 0x05]);
 
         // GATT MTU 0xc8, peer 0x100: 0xc8 - 3 = 0xc5
         let btp = Btp::new();
@@ -717,7 +717,7 @@ mod test {
             Some(0xc8),
             &[0x65, 0x6c, 0x54, 0x00, 0x00, 0x00, 0x00, 0x01, 0x05],
         );
-        expect_outgoing(&btp, &[0x65, 0x6c, 0x05, 0xc5, 0x00, 0x05]);
+        expect_outgoing(&btp, &[0x65, 0x6c, 0x04, 0xc5, 0x00, 0x05]);
 
         // Peer below the minimum: the minimum (0x14)
         let btp = Btp::new();
@@ -726,7 +726,7 @@ mod test {
             Some(0x100),
             &[0x65, 0x6c, 0x54, 0x00, 0x00, 0x00, 0x02, 0x00, 0x05],
         );
-        expect_outgoing(&btp, &[0x65, 0x6c, 0x05, 0x14, 0x00, 0x05]);
+        expect_outgoing(&btp, &[0x65, 0x6c, 0x04, 0x14, 0x00, 0x05]);
 
         // Strict mode: the minimum (0x14)
         let btp = Btp::new();
@@ -736,7 +736,39 @@ mod test {
             Some(0x100),
             &[0x65, 0x6c, 0x54, 0x00, 0x00, 0x00, 0xf7, 0x00, 0x05],
         );
-        expect_outgoing(&btp, &[0x65, 0x6c, 0x05, 0x14, 0x00, 0x05]);
+        expect_outgoing(&btp, &[0x65, 0x6c, 0x04, 0x14, 0x00, 0x05]);
+    }
+
+    /// The session uses version 4, wherever it is in the list of the peer; without it, there is
+    /// no session.
+    #[test]
+    fn test_version_nego() {
+        for versions in [
+            [0x04, 0, 0, 0],
+            [0x54, 0, 0, 0],
+            [0x45, 0, 0, 0],
+            [0x43, 0, 0, 0],
+            [0x65, 0x04, 0, 0],
+            [0xba, 0x98, 0x76, 0x45],
+        ] {
+            let btp = Btp::new();
+            let [v0, v1, v2, v3] = versions;
+            incoming(&btp, &[0x65, 0x6c, v0, v1, v2, v3, 0xc8, 0x00, 0x05]);
+            expect_outgoing(&btp, &[0x65, 0x6c, 0x04, 0x14, 0x00, 0x05]);
+        }
+
+        for versions in [
+            [0, 0, 0, 0],
+            [0x05, 0, 0, 0],
+            [0x53, 0, 0, 0],
+            [0x40, 0, 0, 0],
+        ] {
+            let btp = Btp::new();
+            let [v0, v1, v2, v3] = versions;
+            incoming(&btp, &[0x65, 0x6c, v0, v1, v2, v3, 0xc8, 0x00, 0x05]);
+            expect_outgoing(&btp, &[]);
+            assert!(!btp.is_session_established(PEER_ADDR));
+        }
     }
 
     // Utility to do the negotiation phase with a minumum MTU
@@ -749,7 +781,7 @@ mod test {
         );
 
         // Peer window = 1 because of this handshake resp
-        expect_outgoing(&btp, &[0x65, 0x6c, 0x05, 0x14, 0x00, 0x05]);
+        expect_outgoing(&btp, &[0x65, 0x6c, 0x04, 0x14, 0x00, 0x05]);
 
         btp
     }
@@ -836,7 +868,7 @@ mod test {
             gatt_mtu,
             &[0x65, 0x6c, 0x54, 0x00, 0x00, 0x00, 0xf7, 0x00, 0x01],
         );
-        expect_outgoing_mtu(&btp, gatt_mtu, &[0x65, 0x6c, 0x05, 0xf4, 0x00, 0x01]);
+        expect_outgoing_mtu(&btp, gatt_mtu, &[0x65, 0x6c, 0x04, 0xf4, 0x00, 0x01]);
 
         // The first segment of a long message, without an ACK
         incoming_mtu(

@@ -6,6 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Fix: BTP selects version 4 when the peer offers other versions too, and refuses a peer which does not offer it
 * Fix: the futures of `AvahiMdns` are on the heap, so that the examples built with `--features avahi` no longer run out of bump memory (#751)
 * Fix: `AvahiMdns` and `ResolveMdns` register their services again when the daemon restarts, and `ZeroconfMdns` retries failed registrations (#740)
 * New: for a bitmap field of several bits, `codegen` also generates a constant for each bit: `OperationalStatus::LIFT` of Window Covering now comes with `LIFT_BIT1` and `LIFT_BIT2`. This also changes how `Debug` prints such bitmaps (#741)
