@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -44,8 +44,8 @@
 //! let handler = FixedLabelHandler::new(Dataver::new_rand(rand), LABELS);
 //! ```
 
-use crate::dm::{ArrayAttributeRead, Cluster, Dataver, ReadContext};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{ArrayAttributeRead, Cluster, Dataver, DmError, ReadContext};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::TLVBuilderParent;
 use crate::with;
 
@@ -114,7 +114,7 @@ impl ClusterHandler for FixedLabelHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<LabelStructArrayBuilder<P>, LabelStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(mut array) => {
                 for entry in self.entries {
@@ -131,7 +131,7 @@ impl ClusterHandler for FixedLabelHandler<'_> {
                     // List-element index out of bounds — IM convention
                     // is `ConstraintError`; mirrors `UserLabelHandler`'s
                     // out-of-range behaviour.
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 Ok(item.label(entry.label)?.value(entry.value)?.end()?)
             }

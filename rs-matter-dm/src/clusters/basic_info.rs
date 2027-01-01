@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -20,8 +20,10 @@
 use rand_core::Rng;
 
 use crate::crypto::Crypto;
-use crate::dm::{Cluster, Dataver, InvokeContext, ReadContext, TransactionId, WriteContext};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{
+    Cluster, Dataver, DmError, InvokeContext, ReadContext, TransactionId, WriteContext,
+};
+use crate::im::ImStatusErrorCode;
 use crate::persist::Persist;
 use crate::tlv::{
     FromTLV, Nullable, NullableBuilder, TLVBuilderParent, TLVElement, TLVTag, TLVWrite,
@@ -66,9 +68,9 @@ impl<'a> BasicInfoHandler<'a> {
         self.matter.dev_det()
     }
 
-    fn with_settings<F, R>(&self, transaction_id: TransactionId, f: F) -> Result<R, Error>
+    fn with_settings<F, R>(&self, transaction_id: TransactionId, f: F) -> Result<R, DmError>
     where
-        F: FnOnce(&mut BasicInfoSettings) -> Result<R, Error>,
+        F: FnOnce(&mut BasicInfoSettings) -> Result<R, DmError>,
     {
         transaction_id.with_state(self.matter, |state| f(state.basic_info_settings))
     }
@@ -81,14 +83,14 @@ pub(crate) fn random_setting(
     matter: &Matter,
     ctx: &impl ReadContext,
     field: fn(&mut BasicInfoSettings) -> &mut Option<u64>,
-) -> Result<u64, Error> {
+) -> Result<u64, DmError> {
     let mut persist = Persist::new(ctx.kv());
 
     let id = ctx.transaction_id().with_state(matter, |state| {
         let settings = &mut *state.basic_info_settings;
 
         if let Some(id) = *field(settings) {
-            return Ok(id);
+            return Ok::<_, DmError>(id);
         }
 
         let id = ctx.crypto().rand()?.next_u64();
@@ -145,11 +147,11 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         self.dataver.changed();
     }
 
-    fn data_model_revision(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn data_model_revision(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.config().data_model_revision)
     }
 
-    fn vendor_id(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn vendor_id(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.config().vid)
     }
 
@@ -157,11 +159,11 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         out: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(out.set(self.config().vendor_name)?)
     }
 
-    fn product_id(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn product_id(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.config().pid)
     }
 
@@ -169,11 +171,11 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         out: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(out.set(self.config().product_name)?)
     }
 
-    fn hardware_version(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn hardware_version(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.config().hw_ver)
     }
 
@@ -181,11 +183,11 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         out: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(out.set(self.config().hw_ver_str)?)
     }
 
-    fn software_version(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn software_version(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.config().sw_ver)
     }
 
@@ -193,7 +195,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         out: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(out.set(self.config().sw_ver_str)?)
     }
 
@@ -201,15 +203,15 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         ctx: impl ReadContext,
         out: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         self.with_settings(ctx.transaction_id(), |settings| {
             Ok(out.set(settings.node_label.as_str())?)
         })
     }
 
-    fn set_node_label(&self, ctx: impl WriteContext, label: &str) -> Result<(), Error> {
+    fn set_node_label(&self, ctx: impl WriteContext, label: &str) -> Result<(), DmError> {
         if label.len() > 32 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let mut persist = Persist::new(ctx.kv());
@@ -219,7 +221,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
             settings
                 .node_label
                 .push_str(label)
-                .map_err(|_| ErrorCode::ConstraintError)?;
+                .map_err(|_| ImStatusErrorCode::ConstraintError)?;
 
             Ok(settings.store_persist(&mut persist)?)
         })?;
@@ -231,7 +233,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         ctx: impl ReadContext,
         out: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Until a value is set at runtime (`Location` write /
         // `SetRegulatoryConfig`), report the factory default from
         // `BasicInfoConfig`, falling back to the "unknown" country code.
@@ -248,9 +250,9 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         })
     }
 
-    fn set_location(&self, ctx: impl WriteContext, location: &str) -> Result<(), Error> {
+    fn set_location(&self, ctx: impl WriteContext, location: &str) -> Result<(), DmError> {
         if location.len() != 2 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let mut persist = Persist::new(ctx.kv());
@@ -268,7 +270,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: CapabilityMinimaStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let cm = self.config().capability_minima;
 
         Ok(builder
@@ -281,15 +283,15 @@ impl ClusterHandler for BasicInfoHandler<'_> {
             .end()?)
     }
 
-    fn specification_version(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn specification_version(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.config().specification_version)
     }
 
-    fn max_paths_per_invoke(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn max_paths_per_invoke(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.config().max_paths_per_invoke)
     }
 
-    fn configuration_version(&self, ctx: impl ReadContext) -> Result<u32, Error> {
+    fn configuration_version(&self, ctx: impl ReadContext) -> Result<u32, DmError> {
         // Non-volatile, runtime-mutable. Lives in `BasicInfoSettings`,
         // bumped via `InteractionModel::bump_configuration_version`.
         self.with_settings(ctx.transaction_id(), |settings| {
@@ -304,7 +306,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: NullableBuilder<P, LocationDescriptorStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let config = self.config();
 
         self.with_settings(ctx.transaction_id(), |settings| {
@@ -348,7 +350,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         ctx: impl WriteContext,
         value: Nullable<LocationDescriptorStruct<'_>>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let mut persist = Persist::new(ctx.kv());
 
         self.with_settings(ctx.transaction_id(), |settings| {
@@ -357,7 +359,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
                 // write leaves the stored value intact
                 let location_name = value.location_name()?;
                 if location_name.len() > 128 {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 }
 
                 let floor_number = value.floor_number()?.into_option();
@@ -391,15 +393,15 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         Ok(persist.run()?)
     }
 
-    fn handle_mfg_specific_ping(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    fn handle_mfg_specific_ping(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     fn manufacturing_date<P: TLVBuilderParent>(
         &self,
         _ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder.set(self.config().manufacturing_date)?)
     }
 
@@ -407,7 +409,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder.set(self.config().part_number)?)
     }
 
@@ -415,7 +417,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder.set(self.config().product_url)?)
     }
 
@@ -423,7 +425,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder.set(self.config().product_label)?)
     }
 
@@ -431,17 +433,21 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder.set(self.config().serial_no)?)
     }
 
-    fn local_config_disabled(&self, ctx: impl ReadContext) -> Result<bool, Error> {
+    fn local_config_disabled(&self, ctx: impl ReadContext) -> Result<bool, DmError> {
         self.with_settings(ctx.transaction_id(), |settings| {
             Ok(settings.local_config_disabled)
         })
     }
 
-    fn set_local_config_disabled(&self, ctx: impl WriteContext, value: bool) -> Result<(), Error> {
+    fn set_local_config_disabled(
+        &self,
+        ctx: impl WriteContext,
+        value: bool,
+    ) -> Result<(), DmError> {
         let mut persist = Persist::new(ctx.kv());
 
         self.with_settings(ctx.transaction_id(), |settings| {
@@ -457,7 +463,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let mut text = [0; 16];
 
         let mut unique_id = self.config().unique_id;
@@ -471,7 +477,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
                 *digit = HEX[((id >> (60 - index * 4)) & 0xf) as usize];
             }
 
-            unique_id = core::str::from_utf8(&text).map_err(|_| ErrorCode::InvalidData)?;
+            unique_id = core::str::from_utf8(&text).map_err(|_| ImStatusErrorCode::Failure)?;
         }
 
         Ok(builder.set(unique_id)?)
@@ -481,7 +487,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: ProductAppearanceStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let appearance = self.config().product_appearance;
 
         Ok(builder
@@ -494,7 +500,7 @@ impl ClusterHandler for BasicInfoHandler<'_> {
 }
 
 /// Convert a stored area type value to the `AreaTypeTag` enum
-fn area_type_from_value(value: u8) -> Result<AreaTypeTag, Error> {
+fn area_type_from_value(value: u8) -> Result<AreaTypeTag, DmError> {
     // The generated enum converts from TLV only
     let mut buf = [0; 2];
     let mut wb = WriteBuf::new(&mut buf);

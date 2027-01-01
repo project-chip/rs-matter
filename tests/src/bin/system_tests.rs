@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -103,12 +103,12 @@ use rs_matter::dm::devices::{
 use rs_matter::dm::endpoints::{self, ROOT_ENDPOINT_ID};
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{
-    Async, AttrChangeNotifier, Cluster, DataModel, Dataver, DeviceType, Endpoint, EventEmitter,
-    Node, SemanticTag,
+    Async, AttrChangeNotifier, Cluster, DataModel, Dataver, DeviceType, DmError, Endpoint,
+    EventEmitter, Node, SemanticTag,
 };
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::PROTO_ID_INTERACTION_MODEL;
-use rs_matter::im::{InteractionModel, InteractionModelState};
+use rs_matter::im::{ImStatusErrorCode, InteractionModel, InteractionModelState};
 use rs_matter::ota::{OtaImageHeader, OTA_IMAGE_DIGEST_SHA256};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;
@@ -1329,13 +1329,13 @@ struct TestEventTriggerDiag {
 static ICD_COUNTER_PERSIST_NOTIFY: Notification<CriticalSectionRawMutex> = Notification::new();
 
 impl GenDiag for TestEventTriggerDiag {
-    fn test_event_triggers_enabled(&self) -> Result<bool, Error> {
+    fn test_event_triggers_enabled(&self) -> Result<bool, DmError> {
         Ok(true)
     }
 
-    fn test_event_trigger(&self, key: &[u8], trigger: u64) -> Result<(), Error> {
+    fn test_event_trigger(&self, key: &[u8], trigger: u64) -> Result<(), DmError> {
         if key.iter().all(|&b| b == 0) || key != self.enable_key {
-            return Err(rs_matter::error::ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         // Mirror CHIP's `SampleTestEventTriggerDelegate`: the canonical CHIP
         // test trigger code is accepted by `TC_TestEventTrigger`.
@@ -1390,7 +1390,7 @@ impl GenDiag for TestEventTriggerDiag {
                 }
                 Ok(())
             }
-            _ => Err(rs_matter::error::ErrorCode::InvalidCommand.into()),
+            _ => Err(ImStatusErrorCode::InvalidCommand.into()),
         }
     }
 }
@@ -1592,19 +1592,20 @@ impl DiagLogs for LogFileProvider {
         std::fs::metadata(path).ok().map(|m| m.len())
     }
 
-    async fn read(&self, intent: IntentEnum, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+    async fn read(
+        &self,
+        intent: IntentEnum,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, DmError> {
         use std::io::{Read, Seek, SeekFrom};
 
-        let path = self
-            .path(intent)
-            .ok_or(rs_matter::error::ErrorCode::NotFound)?;
+        let path = self.path(intent).ok_or(ImStatusErrorCode::NotFound)?;
 
-        let mut f = std::fs::File::open(path).map_err(|_| rs_matter::error::ErrorCode::NotFound)?;
+        let mut f = std::fs::File::open(path).map_err(|_| ImStatusErrorCode::NotFound)?;
         f.seek(SeekFrom::Start(offset))
-            .map_err(|_| rs_matter::error::ErrorCode::Invalid)?;
-        let n = f
-            .read(buf)
-            .map_err(|_| rs_matter::error::ErrorCode::Invalid)?;
+            .map_err(|_| ImStatusErrorCode::Failure)?;
+        let n = f.read(buf).map_err(|_| ImStatusErrorCode::Failure)?;
 
         Ok(n)
     }

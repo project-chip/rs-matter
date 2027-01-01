@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -40,6 +40,7 @@ use rs_matter_dm::networks::wireless::{
 };
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm_core::persist::{KvBlobStore, MemKvBlobStore, NETWORKS_KEY};
+use rs_matter_dm_core::DmError;
 use rs_matter_dm_core::{Async, EmptyHandler, Node};
 use rs_matter_node::Matter;
 use rs_matter_node::MATTER_PORT;
@@ -373,7 +374,7 @@ impl NetworkMulticast for FakeHalf<'_> {
 struct FakeNetif;
 
 impl NetifDiag for FakeNetif {
-    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), Error>) -> Result<(), Error> {
+    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
         f(&NetifInfo {
             name: "fake0",
             operational: true,
@@ -441,7 +442,7 @@ impl NetCtl for ConnectingNetCtl<'_> {
 }
 
 impl WirelessDiag for ConnectingNetCtl<'_> {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         Ok(self.log.events.lock().unwrap().last() == Some(&"connect"))
     }
 }
@@ -651,7 +652,7 @@ impl ThreadDiag for FakeWirelessDiag {}
 struct FakeHostNetifs;
 
 impl NetifDiag for FakeHostNetifs {
-    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), Error>) -> Result<(), Error> {
+    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
         let netif = |name, ipv4_addrs, ipv6_addrs, netif_index| NetifInfo {
             name,
             operational: true,
@@ -720,11 +721,11 @@ impl UserTask for FakeUserTask<'_> {
 struct NodeDiag<'a>(&'a Matter<'a>);
 
 impl GenDiag for NodeDiag<'_> {
-    fn test_event_triggers_enabled(&self) -> Result<bool, Error> {
+    fn test_event_triggers_enabled(&self) -> Result<bool, DmError> {
         Ok(self.0.port() != 0)
     }
 
-    fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), Error> {
+    fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), DmError> {
         Ok(())
     }
 }

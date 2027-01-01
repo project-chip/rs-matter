@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -76,7 +76,7 @@ use rs_matter::dm::networks::wireless::{
     NetCtlState, NetCtlStateMutex, NetCtlWithStatusImpl, WifiNetworks,
 };
 use rs_matter::dm::networks::NetChangeNotif;
-use rs_matter::dm::{Async, Dataver, Endpoint, FnMatcher, Node};
+use rs_matter::dm::{Async, Dataver, DmError, Endpoint, FnMatcher, Node};
 use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
@@ -699,23 +699,26 @@ impl NetChangeNotif for FakeWifi {
 impl WirelessDiag for FakeWifi {}
 
 impl WifiDiag for FakeWifi {
-    fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
+    fn bssid(
+        &self,
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(None)
     }
 
-    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, Error> {
+    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, Error> {
+    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn channel_number(&self) -> Result<Nullable<u16>, Error> {
+    fn channel_number(&self) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn rssi(&self) -> Result<Nullable<i8>, Error> {
+    fn rssi(&self) -> Result<Nullable<i8>, DmError> {
         Ok(Nullable::none())
     }
 }

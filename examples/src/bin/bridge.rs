@@ -35,7 +35,8 @@ use rs_matter::dm::devices::{DEV_TYPE_AGGREGATOR, DEV_TYPE_BRIDGED_NODE, DEV_TYP
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{
-    Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, InvokeContext, Node, ReadContext,
+    Async, Cluster, DataModel, Dataver, DmError, EmptyHandler, Endpoint, InvokeContext, Node,
+    ReadContext,
 };
 use rs_matter::error::Error;
 use rs_matter::persist::DirKvBlobStore;
@@ -302,7 +303,7 @@ impl bridged_device_basic_information::ClusterHandler for BridgedHandler {
         self.dataver.changed();
     }
 
-    fn reachable(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    fn reachable(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         // This is the only mandatory attribute.
         //
         // We always report that the bridged device is reachable,
@@ -315,7 +316,7 @@ impl bridged_device_basic_information::ClusterHandler for BridgedHandler {
         &self,
         _ctx: impl ReadContext,
         _builder: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         todo!()
     }
 
@@ -323,7 +324,7 @@ impl bridged_device_basic_information::ClusterHandler for BridgedHandler {
         &self,
         _ctx: impl InvokeContext,
         _request: KeepActiveRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         todo!()
     }
 

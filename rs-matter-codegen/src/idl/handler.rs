@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026 Project CHIP Authors
+ * Copyright (c) 2025-2027 Project CHIP Authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -80,11 +80,11 @@ pub fn handler(
 
     if delegate {
         let lifecycle_run = quote!(
-            fn lifecycle(&self, ctx: impl #krate::dm::HandlerContext, op: #krate::dm::LifecycleOp) -> Result<(), #krate::error::Error> {
+            fn lifecycle(&self, ctx: impl #krate::dm::HandlerContext, op: #krate::dm::LifecycleOp) -> Result<(), #krate::dm::DmError> {
                 T::lifecycle(self, ctx, op)
             }
 
-            fn run(&self, ctx: impl #krate::dm::HandlerContext) -> impl core::future::Future<Output = Result<(), #krate::error::Error>> {
+            fn run(&self, ctx: impl #krate::dm::HandlerContext) -> impl core::future::Future<Output = Result<(), #krate::dm::RunError>> {
                 (**self).run(ctx)
             }
         );
@@ -112,12 +112,12 @@ pub fn handler(
         // `lifecycle` is deliberately synchronous even on the async handler
         // trait (like `bump_dataver`) - see `AsyncHandler::lifecycle`.
         let lifecycle_run = quote!(
-            fn lifecycle(&self, _ctx: impl #krate::dm::HandlerContext, _op: #krate::dm::LifecycleOp) -> Result<(), #krate::error::Error> {
+            fn lifecycle(&self, _ctx: impl #krate::dm::HandlerContext, _op: #krate::dm::LifecycleOp) -> Result<(), #krate::dm::DmError> {
                 Ok(())
             }
 
-            fn run(&self, _ctx: impl #krate::dm::HandlerContext) -> impl core::future::Future<Output = Result<(), #krate::error::Error>> + #krate::utils::sync::MaybeSend {
-                core::future::pending::<Result::<(), #krate::error::Error>>()
+            fn run(&self, _ctx: impl #krate::dm::HandlerContext) -> impl core::future::Future<Output = Result<(), #krate::dm::RunError>> + #krate::utils::sync::MaybeSend {
+                core::future::pending::<Result::<(), #krate::dm::RunError>>()
             }
         );
 
@@ -259,11 +259,11 @@ pub fn handler_adaptor(
     };
 
     let lifecycle_run = quote!(
-        fn lifecycle(&self, ctx: impl #krate::dm::HandlerContext, op: #krate::dm::LifecycleOp) -> Result<(), #krate::error::Error> {
+        fn lifecycle(&self, ctx: impl #krate::dm::HandlerContext, op: #krate::dm::LifecycleOp) -> Result<(), #krate::dm::DmError> {
             self.0.lifecycle(ctx, op)
         }
 
-        fn run(&self, ctx: impl #krate::dm::HandlerContext) -> impl core::future::Future<Output = Result<(), #krate::error::Error>> {
+        fn run(&self, ctx: impl #krate::dm::HandlerContext) -> impl core::future::Future<Output = Result<(), #krate::dm::RunError>> {
             self.0.run(ctx)
         }
     );
@@ -428,21 +428,21 @@ fn handler_attribute(
         if !delegate && attr.field.is_optional {
             if asynch {
                 quote!(
-                    fn #attr_name<P: #krate::tlv::TLVBuilderParent>(&self, ctx: impl #krate::dm::ReadContext, builder: #attr_type) -> impl core::future::Future<Output = Result<P, #krate::error::Error>> + #krate::utils::sync::MaybeSend {
-                        core::future::ready(Err(#krate::error::ErrorCode::AttributeNotFound.into()))
+                    fn #attr_name<P: #krate::tlv::TLVBuilderParent>(&self, ctx: impl #krate::dm::ReadContext, builder: #attr_type) -> impl core::future::Future<Output = Result<P, #krate::dm::DmError>> + #krate::utils::sync::MaybeSend {
+                        core::future::ready(Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into()))
                     }
                 )
             } else {
                 quote!(
-                    #pasync fn #attr_name<P: #krate::tlv::TLVBuilderParent>(&self, ctx: impl #krate::dm::ReadContext, builder: #attr_type) -> Result<P, #krate::error::Error> {
-                        Err(#krate::error::ErrorCode::AttributeNotFound.into())
+                    #pasync fn #attr_name<P: #krate::tlv::TLVBuilderParent>(&self, ctx: impl #krate::dm::ReadContext, builder: #attr_type) -> Result<P, #krate::dm::DmError> {
+                        Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into())
                     }
                 )
             }
         } else {
             if delegate && asynch {
                 quote!(
-                    fn #attr_name<P: #krate::tlv::TLVBuilderParent>(&self, ctx: impl #krate::dm::ReadContext, builder: #attr_type) -> impl core::future::Future<Output = Result<P, #krate::error::Error>> {
+                    fn #attr_name<P: #krate::tlv::TLVBuilderParent>(&self, ctx: impl #krate::dm::ReadContext, builder: #attr_type) -> impl core::future::Future<Output = Result<P, #krate::dm::DmError>> {
                         T::#attr_name(self, ctx, builder)
                     }
                 )
@@ -450,7 +450,7 @@ fn handler_attribute(
                 let sig = quote!(
                     fn #attr_name<P: #krate::tlv::TLVBuilderParent>(&self, ctx: impl #krate::dm::ReadContext, builder: #attr_type)
                 );
-                let ret = quote!(Result<P, #krate::error::Error>);
+                let ret = quote!(Result<P, #krate::dm::DmError>);
 
                 if delegate {
                     quote!(#pasync #sig -> #ret { T::#attr_name(self, ctx, builder)#sawait })
@@ -462,21 +462,21 @@ fn handler_attribute(
     } else if !delegate && attr.field.is_optional {
         if asynch {
             quote!(
-                fn #attr_name(&self, ctx: impl #krate::dm::ReadContext) -> impl core::future::Future<Output = Result<#attr_type, #krate::error::Error>> + #krate::utils::sync::MaybeSend {
-                    core::future::ready(Err(#krate::error::ErrorCode::AttributeNotFound.into()))
+                fn #attr_name(&self, ctx: impl #krate::dm::ReadContext) -> impl core::future::Future<Output = Result<#attr_type, #krate::dm::DmError>> + #krate::utils::sync::MaybeSend {
+                    core::future::ready(Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into()))
                 }
             )
         } else {
             quote!(
-                #pasync fn #attr_name(&self, ctx: impl #krate::dm::ReadContext) -> Result<#attr_type, #krate::error::Error> {
-                    Err(#krate::error::ErrorCode::AttributeNotFound.into())
+                #pasync fn #attr_name(&self, ctx: impl #krate::dm::ReadContext) -> Result<#attr_type, #krate::dm::DmError> {
+                    Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into())
                 }
             )
         }
     } else {
         if delegate && asynch {
             quote!(
-                fn #attr_name(&self, ctx: impl #krate::dm::ReadContext) -> impl core::future::Future<Output = Result<#attr_type, #krate::error::Error>> {
+                fn #attr_name(&self, ctx: impl #krate::dm::ReadContext) -> impl core::future::Future<Output = Result<#attr_type, #krate::dm::DmError>> {
                     T::#attr_name(self, ctx)
                 }
             )
@@ -484,7 +484,7 @@ fn handler_attribute(
             let sig = quote!(
                 fn #attr_name(&self, ctx: impl #krate::dm::ReadContext)
             );
-            let ret = quote!(Result<#attr_type, #krate::error::Error>);
+            let ret = quote!(Result<#attr_type, #krate::dm::DmError>);
 
             if delegate {
                 quote!(#pasync #sig -> #ret { T::#attr_name(self, ctx)#sawait })
@@ -549,21 +549,21 @@ fn handler_attribute_write(
     if !delegate && attr.field.is_optional {
         if asynch {
             quote!(
-                fn #attr_name(&self, ctx: impl #krate::dm::WriteContext, value: #attr_type) -> impl core::future::Future<Output = Result<(), #krate::error::Error>> + #krate::utils::sync::MaybeSend {
-                    core::future::ready(Err(#krate::error::ErrorCode::AttributeNotFound.into()))
+                fn #attr_name(&self, ctx: impl #krate::dm::WriteContext, value: #attr_type) -> impl core::future::Future<Output = Result<(), #krate::dm::DmError>> + #krate::utils::sync::MaybeSend {
+                    core::future::ready(Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into()))
                 }
             )
         } else {
             quote!(
-                #pasync fn #attr_name(&self, ctx: impl #krate::dm::WriteContext, value: #attr_type) -> Result<(), #krate::error::Error> {
-                    Err(#krate::error::ErrorCode::AttributeNotFound.into())
+                #pasync fn #attr_name(&self, ctx: impl #krate::dm::WriteContext, value: #attr_type) -> Result<(), #krate::dm::DmError> {
+                    Err(#krate::dm::DmErrorCode::Status(#krate::im::ImStatusErrorCode::UnsupportedAttribute).into())
                 }
             )
         }
     } else {
         if delegate && asynch {
             quote!(
-                fn #attr_name(&self, ctx: impl #krate::dm::WriteContext, value: #attr_type) -> impl core::future::Future<Output = Result<(), #krate::error::Error>> {
+                fn #attr_name(&self, ctx: impl #krate::dm::WriteContext, value: #attr_type) -> impl core::future::Future<Output = Result<(), #krate::dm::DmError>> {
                     T::#attr_name(self, ctx, value)
                 }
             )
@@ -571,7 +571,7 @@ fn handler_attribute_write(
             let sig = quote!(
                 fn #attr_name(&self, ctx: impl #krate::dm::WriteContext, value: #attr_type)
             );
-            let ret = quote!(Result<(), #krate::error::Error>);
+            let ret = quote!(Result<(), #krate::dm::DmError>);
 
             if delegate {
                 quote!(#pasync #sig -> #ret { T::#attr_name(self, ctx, value)#sawait })
@@ -648,7 +648,7 @@ fn handler_command(
                             ctx: impl #krate::dm::InvokeContext,
                             request: #field_req,
                             response: #field_resp,
-                        ) -> impl core::future::Future<Output = Result<P, #krate::error::Error>> {
+                        ) -> impl core::future::Future<Output = Result<P, #krate::dm::DmError>> {
                             T::#cmd_name(self, ctx, request, response)
                         }
                     )
@@ -661,7 +661,7 @@ fn handler_command(
                             response: #field_resp,
                         )
                     );
-                    let ret = quote!(Result<P, #krate::error::Error>);
+                    let ret = quote!(Result<P, #krate::dm::DmError>);
 
                     if delegate {
                         quote!(#pasync #sig -> #ret { T::#cmd_name(self, ctx, request, response)#sawait })
@@ -676,7 +676,7 @@ fn handler_command(
                             &self,
                             ctx: impl #krate::dm::InvokeContext,
                             request: #field_req,
-                        ) -> impl core::future::Future<Output = Result<#field_resp, #krate::error::Error>> {
+                        ) -> impl core::future::Future<Output = Result<#field_resp, #krate::dm::DmError>> {
                             T::#cmd_name(self, ctx, request)
                         }
                     )
@@ -688,7 +688,7 @@ fn handler_command(
                             request: #field_req,
                         )
                     );
-                    let ret = quote!(Result<#field_resp, #krate::error::Error>);
+                    let ret = quote!(Result<#field_resp, #krate::dm::DmError>);
 
                     if delegate {
                         quote!(#pasync #sig -> #ret { T::#cmd_name(self, ctx, request)#sawait })
@@ -704,7 +704,7 @@ fn handler_command(
                         &self,
                         ctx: impl #krate::dm::InvokeContext,
                         request: #field_req,
-                    ) -> impl core::future::Future<Output = Result<(), #krate::error::Error>> {
+                    ) -> impl core::future::Future<Output = Result<(), #krate::dm::DmError>> {
                         T::#cmd_name(self, ctx, request)
                     }
                 )
@@ -716,7 +716,7 @@ fn handler_command(
                         request: #field_req,
                     )
                 );
-                let ret = quote!(Result<(), #krate::error::Error>);
+                let ret = quote!(Result<(), #krate::dm::DmError>);
 
                 if delegate {
                     quote!(#pasync #sig -> #ret { T::#cmd_name(self, ctx, request)#sawait })
@@ -733,7 +733,7 @@ fn handler_command(
                         &self,
                         ctx: impl #krate::dm::InvokeContext,
                         response: #field_resp,
-                    ) -> impl core::future::Future<Output = Result<P, #krate::error::Error>> {
+                    ) -> impl core::future::Future<Output = Result<P, #krate::dm::DmError>> {
                         T::#cmd_name(self, ctx, response)
                     }
                 )
@@ -745,7 +745,7 @@ fn handler_command(
                         response: #field_resp,
                     )
                 );
-                let ret = quote!(Result<P, #krate::error::Error>);
+                let ret = quote!(Result<P, #krate::dm::DmError>);
 
                 if delegate {
                     quote!(#pasync #sig -> #ret { T::#cmd_name(self, ctx, response)#sawait })
@@ -759,7 +759,7 @@ fn handler_command(
                     fn #cmd_name(
                         &self,
                         ctx: impl #krate::dm::InvokeContext,
-                    ) -> impl core::future::Future<Output = Result<#field_resp, #krate::error::Error>> {
+                    ) -> impl core::future::Future<Output = Result<#field_resp, #krate::dm::DmError>> {
                         T::#cmd_name(self, ctx)
                     }
                 )
@@ -770,7 +770,7 @@ fn handler_command(
                         ctx: impl #krate::dm::InvokeContext,
                     )
                 );
-                let ret = quote!(Result<#field_resp, #krate::error::Error>);
+                let ret = quote!(Result<#field_resp, #krate::dm::DmError>);
 
                 if delegate {
                     quote!(#pasync #sig -> #ret { T::#cmd_name(self, ctx)#sawait })
@@ -785,7 +785,7 @@ fn handler_command(
                 fn #cmd_name(
                     &self,
                     ctx: impl #krate::dm::InvokeContext,
-                ) -> impl core::future::Future<Output = Result<(), #krate::error::Error>> {
+                ) -> impl core::future::Future<Output = Result<(), #krate::dm::DmError>> {
                     T::#cmd_name(self, ctx)
                 }
             )
@@ -796,7 +796,7 @@ fn handler_command(
                     ctx: impl #krate::dm::InvokeContext,
                 )
             );
-            let ret = quote!(Result<(), #krate::error::Error>);
+            let ret = quote!(Result<(), #krate::dm::DmError>);
 
             if delegate {
                 quote!(#pasync #sig -> #ret { T::#cmd_name(self, ctx)#sawait })
@@ -1293,94 +1293,115 @@ mod tests {
                         &self,
                         _ctx: impl rs_matter_crate::dm::HandlerContext,
                         _op: rs_matter_crate::dm::LifecycleOp,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         Ok(())
                     }
                     fn run(
                         &self,
                         _ctx: impl rs_matter_crate::dm::HandlerContext,
-                    ) -> impl core::future::Future<Output = Result<(), rs_matter_crate::error::Error>>
+                    ) -> impl core::future::Future<Output = Result<(), rs_matter_crate::dm::RunError>>
                            + rs_matter_crate::utils::sync::MaybeSend {
-                        core::future::pending::<Result<(), rs_matter_crate::error::Error>>()
+                        core::future::pending::<Result<(), rs_matter_crate::dm::RunError>>()
                     }
                     fn on_off(
                         &self,
                         ctx: impl rs_matter_crate::dm::ReadContext,
-                    ) -> Result<bool, rs_matter_crate::error::Error>;
+                    ) -> Result<bool, rs_matter_crate::dm::DmError>;
                     fn global_scene_control(
                         &self,
                         ctx: impl rs_matter_crate::dm::ReadContext,
-                    ) -> Result<bool, rs_matter_crate::error::Error> {
-                        Err(rs_matter_crate::error::ErrorCode::AttributeNotFound.into())
+                    ) -> Result<bool, rs_matter_crate::dm::DmError> {
+                        Err(rs_matter_crate::dm::DmErrorCode::Status(
+                            rs_matter_crate::im::ImStatusErrorCode::UnsupportedAttribute,
+                        )
+                        .into())
                     }
                     fn on_time(
                         &self,
                         ctx: impl rs_matter_crate::dm::ReadContext,
-                    ) -> Result<u16, rs_matter_crate::error::Error> {
-                        Err(rs_matter_crate::error::ErrorCode::AttributeNotFound.into())
+                    ) -> Result<u16, rs_matter_crate::dm::DmError> {
+                        Err(rs_matter_crate::dm::DmErrorCode::Status(
+                            rs_matter_crate::im::ImStatusErrorCode::UnsupportedAttribute,
+                        )
+                        .into())
                     }
                     fn off_wait_time(
                         &self,
                         ctx: impl rs_matter_crate::dm::ReadContext,
-                    ) -> Result<u16, rs_matter_crate::error::Error> {
-                        Err(rs_matter_crate::error::ErrorCode::AttributeNotFound.into())
+                    ) -> Result<u16, rs_matter_crate::dm::DmError> {
+                        Err(rs_matter_crate::dm::DmErrorCode::Status(
+                            rs_matter_crate::im::ImStatusErrorCode::UnsupportedAttribute,
+                        )
+                        .into())
                     }
                     fn start_up_on_off(
                         &self,
                         ctx: impl rs_matter_crate::dm::ReadContext,
                     ) -> Result<
                         rs_matter_crate::tlv::Nullable<StartUpOnOffEnum>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::dm::DmError,
                     > {
-                        Err(rs_matter_crate::error::ErrorCode::AttributeNotFound.into())
+                        Err(rs_matter_crate::dm::DmErrorCode::Status(
+                            rs_matter_crate::im::ImStatusErrorCode::UnsupportedAttribute,
+                        )
+                        .into())
                     }
                     fn set_on_time(
                         &self,
                         ctx: impl rs_matter_crate::dm::WriteContext,
                         value: u16,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
-                        Err(rs_matter_crate::error::ErrorCode::AttributeNotFound.into())
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
+                        Err(rs_matter_crate::dm::DmErrorCode::Status(
+                            rs_matter_crate::im::ImStatusErrorCode::UnsupportedAttribute,
+                        )
+                        .into())
                     }
                     fn set_off_wait_time(
                         &self,
                         ctx: impl rs_matter_crate::dm::WriteContext,
                         value: u16,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
-                        Err(rs_matter_crate::error::ErrorCode::AttributeNotFound.into())
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
+                        Err(rs_matter_crate::dm::DmErrorCode::Status(
+                            rs_matter_crate::im::ImStatusErrorCode::UnsupportedAttribute,
+                        )
+                        .into())
                     }
                     fn set_start_up_on_off(
                         &self,
                         ctx: impl rs_matter_crate::dm::WriteContext,
                         value: rs_matter_crate::tlv::Nullable<StartUpOnOffEnum>,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
-                        Err(rs_matter_crate::error::ErrorCode::AttributeNotFound.into())
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
+                        Err(rs_matter_crate::dm::DmErrorCode::Status(
+                            rs_matter_crate::im::ImStatusErrorCode::UnsupportedAttribute,
+                        )
+                        .into())
                     }
                     fn handle_off(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
-                    ) -> Result<(), rs_matter_crate::error::Error>;
+                    ) -> Result<(), rs_matter_crate::dm::DmError>;
                     fn handle_on(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
-                    ) -> Result<(), rs_matter_crate::error::Error>;
+                    ) -> Result<(), rs_matter_crate::dm::DmError>;
                     fn handle_toggle(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
-                    ) -> Result<(), rs_matter_crate::error::Error>;
+                    ) -> Result<(), rs_matter_crate::dm::DmError>;
                     fn handle_off_with_effect(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
                         request: OffWithEffectRequest<'_>,
-                    ) -> Result<(), rs_matter_crate::error::Error>;
+                    ) -> Result<(), rs_matter_crate::dm::DmError>;
                     fn handle_on_with_recall_global_scene(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
-                    ) -> Result<(), rs_matter_crate::error::Error>;
+                    ) -> Result<(), rs_matter_crate::dm::DmError>;
                     fn handle_on_with_timed_off(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
                         request: OnWithTimedOffRequest<'_>,
-                    ) -> Result<(), rs_matter_crate::error::Error>;
+                    ) -> Result<(), rs_matter_crate::dm::DmError>;
                 }
             )
         );
@@ -1405,38 +1426,38 @@ mod tests {
                         &self,
                         ctx: impl rs_matter_crate::dm::HandlerContext,
                         op: rs_matter_crate::dm::LifecycleOp,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         T::lifecycle(self, ctx, op)
                     }
                     fn run(
                         &self,
                         ctx: impl rs_matter_crate::dm::HandlerContext,
-                    ) -> impl core::future::Future<Output = Result<(), rs_matter_crate::error::Error>>
+                    ) -> impl core::future::Future<Output = Result<(), rs_matter_crate::dm::RunError>>
                     {
                         (**self).run(ctx)
                     }
                     fn on_off(
                         &self,
                         ctx: impl rs_matter_crate::dm::ReadContext,
-                    ) -> Result<bool, rs_matter_crate::error::Error> {
+                    ) -> Result<bool, rs_matter_crate::dm::DmError> {
                         T::on_off(self, ctx)
                     }
                     fn global_scene_control(
                         &self,
                         ctx: impl rs_matter_crate::dm::ReadContext,
-                    ) -> Result<bool, rs_matter_crate::error::Error> {
+                    ) -> Result<bool, rs_matter_crate::dm::DmError> {
                         T::global_scene_control(self, ctx)
                     }
                     fn on_time(
                         &self,
                         ctx: impl rs_matter_crate::dm::ReadContext,
-                    ) -> Result<u16, rs_matter_crate::error::Error> {
+                    ) -> Result<u16, rs_matter_crate::dm::DmError> {
                         T::on_time(self, ctx)
                     }
                     fn off_wait_time(
                         &self,
                         ctx: impl rs_matter_crate::dm::ReadContext,
-                    ) -> Result<u16, rs_matter_crate::error::Error> {
+                    ) -> Result<u16, rs_matter_crate::dm::DmError> {
                         T::off_wait_time(self, ctx)
                     }
                     fn start_up_on_off(
@@ -1444,7 +1465,7 @@ mod tests {
                         ctx: impl rs_matter_crate::dm::ReadContext,
                     ) -> Result<
                         rs_matter_crate::tlv::Nullable<StartUpOnOffEnum>,
-                        rs_matter_crate::error::Error,
+                        rs_matter_crate::dm::DmError,
                     > {
                         T::start_up_on_off(self, ctx)
                     }
@@ -1452,59 +1473,59 @@ mod tests {
                         &self,
                         ctx: impl rs_matter_crate::dm::WriteContext,
                         value: u16,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         T::set_on_time(self, ctx, value)
                     }
                     fn set_off_wait_time(
                         &self,
                         ctx: impl rs_matter_crate::dm::WriteContext,
                         value: u16,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         T::set_off_wait_time(self, ctx, value)
                     }
                     fn set_start_up_on_off(
                         &self,
                         ctx: impl rs_matter_crate::dm::WriteContext,
                         value: rs_matter_crate::tlv::Nullable<StartUpOnOffEnum>,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         T::set_start_up_on_off(self, ctx, value)
                     }
                     fn handle_off(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         T::handle_off(self, ctx)
                     }
                     fn handle_on(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         T::handle_on(self, ctx)
                     }
                     fn handle_toggle(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         T::handle_toggle(self, ctx)
                     }
                     fn handle_off_with_effect(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
                         request: OffWithEffectRequest<'_>,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         T::handle_off_with_effect(self, ctx, request)
                     }
                     fn handle_on_with_recall_global_scene(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         T::handle_on_with_recall_global_scene(self, ctx)
                     }
                     fn handle_on_with_timed_off(
                         &self,
                         ctx: impl rs_matter_crate::dm::InvokeContext,
                         request: OnWithTimedOffRequest<'_>,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         T::handle_on_with_timed_off(self, ctx, request)
                     }
                 }
@@ -1814,13 +1835,13 @@ mod tests {
                         &self,
                         ctx: impl rs_matter_crate::dm::HandlerContext,
                         op: rs_matter_crate::dm::LifecycleOp,
-                    ) -> Result<(), rs_matter_crate::error::Error> {
+                    ) -> Result<(), rs_matter_crate::dm::DmError> {
                         self.0.lifecycle(ctx, op)
                     }
                     fn run(
                         &self,
                         ctx: impl rs_matter_crate::dm::HandlerContext,
-                    ) -> impl core::future::Future<Output = Result<(), rs_matter_crate::error::Error>>
+                    ) -> impl core::future::Future<Output = Result<(), rs_matter_crate::dm::RunError>>
                     {
                         self.0.run(ctx)
                     }

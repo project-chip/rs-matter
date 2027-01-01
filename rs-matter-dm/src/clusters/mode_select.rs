@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -74,7 +74,7 @@
 //!     fn description(&self) -> &str { "Switch Wiring" }
 //!     fn supported_modes(&self) -> &[Mode<'_>] { MODES }
 //!
-//!     fn change_to_mode(&self, mode: ModeId) -> Result<(), Error> {
+//!     fn change_to_mode(&self, mode: ModeId) -> Result<(), DmError> {
 //!         self.rewire(mode);
 //!         Ok(())
 //!     }
@@ -91,13 +91,13 @@
 
 use crate::dm::EndptId;
 use crate::dm::{
-    ArrayAttributeRead, AttrChangeNotifier, AttrId, Cluster, ClusterId, Dataver, HandlerContext,
-    InvokeContext, LifecycleOp, ReadContext, WriteContext,
+    ArrayAttributeRead, AttrChangeNotifier, AttrId, Cluster, ClusterId, Dataver, DmError,
+    HandlerContext, InvokeContext, LifecycleOp, ReadContext, RunError, WriteContext,
 };
 
 use crate::dm::clusters::app::deferred_persist::DeferredPersist;
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStoreAccess, Persist};
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStoreAccess, Persist, PersistError};
 use crate::tlv::{FromTLV, Nullable, TLVBuilderParent, ToTLV, Utf8StrBuilder};
 use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::MaybeSendSync;
@@ -247,9 +247,9 @@ pub trait ModeSelectHooks: MaybeSendSync {
     /// Unlike its Mode Base counterpart this cannot report *why* it failed:
     /// ModeSelect's `ChangeToMode` has no response command, only a status.
     /// Returning an error surfaces that status to the client and leaves
-    /// `CurrentMode` untouched; `ErrorCode::InvalidInState` is the one for a
-    /// mode the device cannot switch to right now.
-    fn change_to_mode(&self, mode: ModeId) -> Result<(), Error>;
+    /// `CurrentMode` untouched; `ImStatusErrorCode::InvalidInState` is the one
+    /// for a mode the device cannot switch to right now.
+    fn change_to_mode(&self, mode: ModeId) -> Result<(), DmError>;
 }
 
 impl<T> ModeSelectHooks for &T
@@ -275,7 +275,7 @@ where
         (*self).supported_modes()
     }
 
-    fn change_to_mode(&self, mode: ModeId) -> Result<(), Error> {
+    fn change_to_mode(&self, mode: ModeId) -> Result<(), DmError> {
         (*self).change_to_mode(mode)
     }
 }
@@ -427,7 +427,7 @@ where
     }
 
     /// Restore the persisted attributes, if any.
-    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         if let Some(persisted) = Persist::new(kv).load_tlv::<PersistedAttrs>(self.kv_key)? {
             self.attrs.lock(|attrs| *attrs = persisted);
         }
@@ -436,10 +436,10 @@ where
     }
 
     /// Save the persisted attributes now.
-    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         self.persist.clear();
 
-        Ok(Persist::new(kv).store_tlv(self.kv_key, self.attrs())?)
+        Persist::new(kv).store_tlv(self.kv_key, self.attrs())
     }
 
     /// Whether `mode` is present in the mode table.
@@ -454,7 +454,7 @@ where
     fn read_supported_modes<P>(
         &self,
         builder: ArrayAttributeRead<ModeOptionStructArrayBuilder<P>, ModeOptionStructBuilder<P>>,
-    ) -> Result<P, Error>
+    ) -> Result<P, DmError>
     where
         P: TLVBuilderParent,
     {
@@ -470,7 +470,7 @@ where
             }
             ArrayAttributeRead::ReadOne(index, item) => {
                 let Some(option) = modes.get(index as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
 
                 Self::write_option(item, option)
@@ -480,7 +480,7 @@ where
     }
 
     /// Encode one `ModeOptionStruct`.
-    fn write_option<P>(builder: ModeOptionStructBuilder<P>, option: &Mode<'_>) -> Result<P, Error>
+    fn write_option<P>(builder: ModeOptionStructBuilder<P>, option: &Mode<'_>) -> Result<P, DmError>
     where
         P: TLVBuilderParent,
     {
@@ -514,9 +514,9 @@ where
         mode: ModeId,
         endpoint_id: EndptId,
         notifier: impl AttrChangeNotifier,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.is_supported_mode(mode) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if !self.switch_to(mode)? {
@@ -532,7 +532,7 @@ where
     /// device actually moved, so callers know whether to report.
     ///
     /// Shared by `ChangeToMode`, `OnMode` and [`Self::apply_mode`].
-    fn switch_to(&self, mode: ModeId) -> Result<bool, Error> {
+    fn switch_to(&self, mode: ModeId) -> Result<bool, DmError> {
         if mode == self.current_mode() {
             return Ok(false);
         }
@@ -546,9 +546,11 @@ where
     /// Validate a write to `StartUpMode` or `OnMode`.
     ///
     /// Both must name a supported mode when not null.
-    fn check_writable_mode(&self, value: &Nullable<ModeId>) -> Result<(), Error> {
+    fn check_writable_mode(&self, value: &Nullable<ModeId>) -> Result<(), DmError> {
         match value.as_opt_ref() {
-            Some(mode) if !self.is_supported_mode(*mode) => Err(ErrorCode::ConstraintError.into()),
+            Some(mode) if !self.is_supported_mode(*mode) => {
+                Err(ImStatusErrorCode::ConstraintError.into())
+            }
             _ => Ok(()),
         }
     }
@@ -695,7 +697,7 @@ where
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
             LifecycleOp::Startup => {
                 self.validate();
@@ -716,7 +718,7 @@ where
         }
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         self.persist
             .run(H::PERSIST_DELAY_MS, || self.save(ctx.kv()))
             .await;
@@ -728,11 +730,11 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder.set(self.hooks.description())?)
     }
 
-    fn standard_namespace(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn standard_namespace(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         Ok(self.hooks.standard_namespace())
     }
 
@@ -740,15 +742,15 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<ModeOptionStructArrayBuilder<P>, ModeOptionStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         self.read_supported_modes(builder)
     }
 
-    fn current_mode(&self, _ctx: impl ReadContext) -> Result<ModeId, Error> {
+    fn current_mode(&self, _ctx: impl ReadContext) -> Result<ModeId, DmError> {
         Ok(ModeSelectHandler::current_mode(self))
     }
 
-    fn start_up_mode(&self, _ctx: impl ReadContext) -> Result<Nullable<ModeId>, Error> {
+    fn start_up_mode(&self, _ctx: impl ReadContext) -> Result<Nullable<ModeId>, DmError> {
         Ok(self.attrs().start_up_mode.into())
     }
 
@@ -756,7 +758,7 @@ where
         &self,
         ctx: impl WriteContext,
         value: Nullable<ModeId>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.check_writable_mode(&value)?;
         self.update_attrs(|attrs| attrs.start_up_mode = value.into_option());
         ctx.notify_changed();
@@ -764,11 +766,11 @@ where
         Ok(())
     }
 
-    fn on_mode(&self, _ctx: impl ReadContext) -> Result<Nullable<ModeId>, Error> {
+    fn on_mode(&self, _ctx: impl ReadContext) -> Result<Nullable<ModeId>, DmError> {
         Ok(self.attrs().on_mode.into())
     }
 
-    fn set_on_mode(&self, ctx: impl WriteContext, value: Nullable<ModeId>) -> Result<(), Error> {
+    fn set_on_mode(&self, ctx: impl WriteContext, value: Nullable<ModeId>) -> Result<(), DmError> {
         self.check_writable_mode(&value)?;
         self.update_attrs(|attrs| attrs.on_mode = value.into_option());
         ctx.notify_changed();
@@ -780,13 +782,13 @@ where
         &self,
         ctx: impl InvokeContext,
         request: ChangeToModeRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let new_mode = request.new_mode()?;
 
         // ModeSelect has no response command to carry a reason, so an
         // unsupported mode is simply an invalid command.
         if !self.is_supported_mode(new_mode) {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if new_mode == self.current_mode() {
@@ -858,7 +860,7 @@ mod tests {
             self.modes
         }
 
-        fn change_to_mode(&self, mode: ModeId) -> Result<(), Error> {
+        fn change_to_mode(&self, mode: ModeId) -> Result<(), DmError> {
             self.current.set(mode);
 
             Ok(())
@@ -893,7 +895,7 @@ mod tests {
                     GOOD
                 }
 
-                fn change_to_mode(&self, _mode: ModeId) -> Result<(), Error> {
+                fn change_to_mode(&self, _mode: ModeId) -> Result<(), DmError> {
                     Ok(())
                 }
             }
@@ -970,7 +972,7 @@ mod tests {
         assert!(handler.check_writable_mode(&Nullable::some(4)).is_ok());
 
         let err = handler.check_writable_mode(&Nullable::some(5)).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ConstraintError);
+        assert_eq!(err.code(), ImStatusErrorCode::ConstraintError.into());
     }
 
     #[test]

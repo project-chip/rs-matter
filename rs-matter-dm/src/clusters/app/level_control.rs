@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -43,11 +43,11 @@ use crate::dm::clusters::scenes::{
     AttributeValuePairPush as _, SceneClusterHandler, SceneInvalidator,
 };
 use crate::dm::{
-    AttrId, Cluster, ClusterId, Dataver, EndptId, HandlerContext, InvokeContext, LifecycleOp,
-    ReadContext, WriteContext,
+    AttrId, Cluster, ClusterId, Dataver, DmError, EndptId, HandlerContext, InvokeContext,
+    LifecycleOp, ReadContext, RunError, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStoreAccess, Persist};
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStoreAccess, Persist, PersistError};
 use crate::tlv::{FromTLV, Nullable, TLVArray, TLVBuilderParent, ToTLV};
 use crate::utils::futures::{select3, select4, Either3, Either4};
 use crate::utils::sync::blocking::{CellMutex, Mutex};
@@ -406,7 +406,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
     }
 
     /// Restore the attributes persisted under the handler's KV key, if any.
-    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         if let Some(persisted) = Persist::new(kv).load_tlv::<PersistedAttrs>(self.kv_key)? {
             self.current_level
                 .lock(|level| *level = persisted.current_level.clone().into_option());
@@ -433,12 +433,12 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
     }
 
     /// Save the persisted attributes now.
-    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         self.persist.clear();
 
         let persisted = self.with_state(|state| state.persisted(self.current_level()));
 
-        Ok(Persist::new(kv).store_tlv(self.kv_key, persisted)?)
+        Persist::new(kv).store_tlv(self.kv_key, persisted)
     }
 
     /// Apply the `StartUpCurrentLevel` attribute and set the device to the
@@ -478,7 +478,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
 
     /// Stop any transition, reset the configuration attributes to their initial
     /// values and remove the persisted attributes. The device keeps its current level.
-    fn factory_reset(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    fn factory_reset(&self, ctx: impl HandlerContext) -> Result<(), DmError> {
         self.task_signal.signal(Task::Stop);
         self.persist.clear();
 
@@ -496,7 +496,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
 
     /// Update the persisted attributes with `f`, save them and only then
     /// commit them, so that a failed save fails the write.
-    fn write_persisted<F>(&self, ctx: impl WriteContext, f: F) -> Result<(), Error>
+    fn write_persisted<F>(&self, ctx: impl WriteContext, f: F) -> Result<(), DmError>
     where
         F: FnOnce(&mut PersistedAttrs),
     {
@@ -548,14 +548,14 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         is_end_of_transition: bool,
         set_device: bool,
         scene_apply: bool,
-    ) -> Result<(Option<u8>, bool), Error> {
+    ) -> Result<(Option<u8>, bool), DmError> {
         // Store the previous current level before updating, for quiet reporting logic.
         state.previous_current_level = self.current_level();
         let current_level = match set_device {
             true => self
                 .hooks
                 .set_device_level(level)
-                .map_err(|_| ErrorCode::Failure)?,
+                .map_err(|_| ImStatusErrorCode::Failure)?,
             false => Some(level),
         };
         self.set_current_level(current_level);
@@ -597,7 +597,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         with_on_off: bool,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, DmError> {
         if with_on_off {
             return Ok(true);
         }
@@ -692,7 +692,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         &self,
         ctx: impl HandlerContext,
         on: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         info!("handle_on_off_state_change");
 
         let (target_level, transition_time, bitmap, temp_current_level) =
@@ -720,12 +720,12 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
                         );
                     }
                     if level.is_none() {
-                        Err(ErrorCode::Failure)?;
+                        Err(ImStatusErrorCode::Failure)?;
                     }
 
                     let target_level = match state.on_level.as_opt_ref() {
                         Some(on_level) => *on_level,
-                        None => temp_current_level.ok_or(ErrorCode::Failure)?,
+                        None => temp_current_level.ok_or(ImStatusErrorCode::Failure)?,
                     };
 
                     // OnTransitionTime Attribute
@@ -737,7 +737,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
                         transition_time = *tt;
                     }
 
-                    Ok::<_, Error>((target_level, transition_time, bitmap, temp_current_level))
+                    Ok::<_, DmError>((target_level, transition_time, bitmap, temp_current_level))
                 } else {
                     // OffTransitionTime Attribute
                     // This attribute SHALL indicate the time taken to move the current level from the maximum level to
@@ -791,7 +791,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
     // From the spec
     // When the level is reduced to its minimum the OnOff attribute is automatically turned to FALSE,
     // and when the level is increased above its minimum the OnOff attribute is automatically turned to TRUE.
-    fn update_coupled_on_off(&self, current_level: u8, with_on_off: bool) -> Result<(), Error> {
+    fn update_coupled_on_off(&self, current_level: u8, with_on_off: bool) -> Result<(), DmError> {
         // From the spec.
         // There are two sets of commands provided in the Level Control cluster. These are identical, except
         // that the first set (MoveToLevel, Move and Step commands) SHALL NOT affect the OnOff attribute,
@@ -826,9 +826,9 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         with_on_off: bool,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, DmError> {
         if *level > Self::MAXIMUM_LEVEL {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(with_on_off, options_mask, options_override)? {
@@ -865,7 +865,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
         scene_apply: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if let Ok(false) =
             self.move_to_level_validation(&mut level, with_on_off, options_mask, options_override)
         {
@@ -917,7 +917,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         transition_time: Option<u16>,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if let Ok(false) =
             self.move_to_level_validation(&mut level, with_on_off, options_mask, options_override)
         {
@@ -952,13 +952,13 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         target_level: u8,
         transition_time: u16,
         scene_apply: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let event_start_time = Instant::now();
 
         // A null `CurrentLevel` is nothing to move from.
         let mut current_level = match self.current_level() {
             Some(cl) => cl,
-            None => return Err(ErrorCode::InvalidInState.into()),
+            None => return Err(ImStatusErrorCode::InvalidInState.into()),
         };
 
         let increasing = current_level < target_level;
@@ -997,7 +997,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
             })?;
             let current_level = match current_level {
                 Some(level) => level,
-                None => return Err(ErrorCode::Failure.into()),
+                None => return Err(ImStatusErrorCode::Failure.into()),
             };
 
             if is_transition_start || is_transition_end {
@@ -1082,7 +1082,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         rate: Option<u8>,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // From the spec
         //
         // If the Rate field is null, then the value of the
@@ -1095,7 +1095,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
             // meaningful interpretation. Rejected as an invalid command (per the
             // App Cluster spec's Move / MoveWithOnOff constraints; `TC-LVL-4.1`
             // step 4h asserts `INVALID_COMMAND`).
-            Some(0) => return Err(ErrorCode::InvalidCommand.into()),
+            Some(0) => return Err(ImStatusErrorCode::InvalidCommand.into()),
             Some(val) => val,
             None => match self.with_state(|state| state.default_move_rate.as_opt_ref().copied()) {
                 Some(val) => val,
@@ -1108,7 +1108,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         // For now we error out if DefaultMoveRate is equal to 0 as this is invalid
         // until spec defines a behaviour.
         if rate == 0 {
-            return Err(Error::new(ErrorCode::InvalidCommand));
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(with_on_off, options_mask, options_override)? {
@@ -1144,13 +1144,13 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         with_on_off: bool,
         move_mode: MoveModeEnum,
         event_duration: Duration,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         loop {
             let event_start_time = Instant::now();
 
             let current_level = match self.current_level() {
                 Some(cl) => cl,
-                None => return Err(ErrorCode::InvalidInState.into()),
+                None => return Err(ImStatusErrorCode::InvalidInState.into()),
             };
 
             let new_level = match move_mode {
@@ -1184,7 +1184,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
             }
             let new_level = match new_level {
                 Some(level) => level,
-                None => return Err(ErrorCode::Failure.into()),
+                None => return Err(ImStatusErrorCode::Failure.into()),
             };
 
             if is_end_of_transition {
@@ -1209,13 +1209,13 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         transition_time: Option<u16>,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // From the spec
         //
         // if the StepSize field has a value of zero, the command has no effect and
         // a response SHALL be returned with the status code set to INVALID_COMMAND.
         if step_size == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(with_on_off, options_mask, options_override)? {
@@ -1224,7 +1224,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
 
         let current_level = match self.current_level() {
             Some(val) => val,
-            None => return Err(ErrorCode::InvalidInState.into()),
+            None => return Err(ImStatusErrorCode::InvalidInState.into()),
         };
 
         let new_level = match step_mode {
@@ -1270,7 +1270,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         with_on_off: bool,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.should_continue(with_on_off, options_mask, options_override)? {
             return Ok(());
         }
@@ -1399,7 +1399,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
 }
 
 impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandler<'_, H, OH> {
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
             LifecycleOp::Startup => {
                 self.load_persisted(ctx.kv())?;
@@ -1408,7 +1408,7 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
 
                 Ok(())
             }
-            LifecycleOp::FactoryReset => self.factory_reset(&ctx),
+            LifecycleOp::FactoryReset => Ok(self.factory_reset(&ctx)?),
             LifecycleOp::FabricRemoval { .. }
             | LifecycleOp::FailSafeCommit
             | LifecycleOp::FailSafeExpiry => Ok(()),
@@ -1418,7 +1418,7 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
     const CLUSTER: Cluster<'static> = H::CLUSTER;
 
     // Runs an async task manager for the cluster handler.
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         let mut persist = pin!(self
             .persist
             .run(H::PERSIST_DELAY_MS, || self.save(ctx.kv())));
@@ -1464,56 +1464,60 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         self.dataver.changed();
     }
 
-    fn current_level(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, Error> {
+    fn current_level(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, DmError> {
         match self.current_level() {
             Some(level) => Ok(Nullable::some(level)),
             None => Ok(Nullable::none()),
         }
     }
 
-    fn on_level(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, Error> {
+    fn on_level(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, DmError> {
         Ok(self.with_state(|state| state.on_level.clone()))
     }
 
-    fn set_on_level(&self, ctx: impl WriteContext, value: Nullable<u8>) -> Result<(), Error> {
+    fn set_on_level(&self, ctx: impl WriteContext, value: Nullable<u8>) -> Result<(), DmError> {
         if let Some(level) = value.clone().into_option() {
             if level > H::MAX_LEVEL || level < H::MIN_LEVEL {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
         }
 
         self.write_persisted(ctx, |persisted| persisted.on_level = value)
     }
 
-    fn options(&self, _ctx: impl ReadContext) -> Result<OptionsBitmap, Error> {
+    fn options(&self, _ctx: impl ReadContext) -> Result<OptionsBitmap, DmError> {
         Ok(self.with_state(|state| state.options))
     }
 
-    fn set_options(&self, ctx: impl WriteContext, value: OptionsBitmap) -> Result<(), Error> {
+    fn set_options(&self, ctx: impl WriteContext, value: OptionsBitmap) -> Result<(), DmError> {
         self.write_persisted(ctx, |persisted| persisted.options = value)
     }
 
-    fn remaining_time(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn remaining_time(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|state| state.remaining_time))
     }
 
-    fn max_level(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn max_level(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(H::MAX_LEVEL)
     }
 
-    fn min_level(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn min_level(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(H::MIN_LEVEL)
     }
 
-    fn on_off_transition_time(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn on_off_transition_time(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|state| state.on_off_transition_time))
     }
 
-    fn set_on_off_transition_time(&self, ctx: impl WriteContext, value: u16) -> Result<(), Error> {
+    fn set_on_off_transition_time(
+        &self,
+        ctx: impl WriteContext,
+        value: u16,
+    ) -> Result<(), DmError> {
         self.write_persisted(ctx, |persisted| persisted.on_off_transition_time = value)
     }
 
-    fn on_transition_time(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn on_transition_time(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         Ok(self.with_state(|state| state.on_transition_time.clone()))
     }
 
@@ -1521,11 +1525,11 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         &self,
         ctx: impl WriteContext,
         value: Nullable<u16>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.write_persisted(ctx, |persisted| persisted.on_transition_time = value)
     }
 
-    fn off_transition_time(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn off_transition_time(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         Ok(self.with_state(|state| state.off_transition_time.clone()))
     }
 
@@ -1533,11 +1537,11 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         &self,
         ctx: impl WriteContext,
         value: Nullable<u16>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.write_persisted(ctx, |persisted| persisted.off_transition_time = value)
     }
 
-    fn default_move_rate(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, Error> {
+    fn default_move_rate(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, DmError> {
         Ok(self.with_state(|state| state.default_move_rate.clone()))
     }
 
@@ -1545,18 +1549,18 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         &self,
         ctx: impl WriteContext,
         value: Nullable<u8>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // The spec is not explicit about what should be done if this happens.
         // For now we error out if DefaultMoveRate is equal to 0 as this is invalid
         // until spec defines a behaviour.
         if Some(0) == value.clone().into_option() {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(ImStatusErrorCode::Failure.into());
         }
 
         self.write_persisted(ctx, |persisted| persisted.default_move_rate = value)
     }
 
-    fn start_up_current_level(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, Error> {
+    fn start_up_current_level(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, DmError> {
         Ok(self.with_state(|state| state.start_up_current_level.clone()))
     }
 
@@ -1564,12 +1568,12 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         &self,
         ctx: impl WriteContext,
         value: Nullable<u8>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // According to the current spec, this attribute does not have any constraints at this stage.
         // However, it's usage is bounded by min/max hence it makes sense to restrict the settable values to this range.
         if let Some(level) = value.clone().into_option() {
             if level > H::MAX_LEVEL || level < H::MIN_LEVEL {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
         }
 
@@ -1580,7 +1584,7 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         &self,
         _ctx: impl InvokeContext,
         request: MoveToLevelRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let level = request.level()?;
         let transition_time = {
             let v = request.transition_time()?;
@@ -1598,7 +1602,11 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         )
     }
 
-    fn handle_move(&self, _ctx: impl InvokeContext, request: MoveRequest<'_>) -> Result<(), Error> {
+    fn handle_move(
+        &self,
+        _ctx: impl InvokeContext,
+        request: MoveRequest<'_>,
+    ) -> Result<(), DmError> {
         self.move_command(
             false,
             request.move_mode()?,
@@ -1608,7 +1616,11 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         )
     }
 
-    fn handle_step(&self, _ctx: impl InvokeContext, request: StepRequest<'_>) -> Result<(), Error> {
+    fn handle_step(
+        &self,
+        _ctx: impl InvokeContext,
+        request: StepRequest<'_>,
+    ) -> Result<(), DmError> {
         let step_mode = request.step_mode()?;
         let step_size = request.step_size()?;
         let transition_time = {
@@ -1627,7 +1639,11 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         )
     }
 
-    fn handle_stop(&self, ctx: impl InvokeContext, request: StopRequest<'_>) -> Result<(), Error> {
+    fn handle_stop(
+        &self,
+        ctx: impl InvokeContext,
+        request: StopRequest<'_>,
+    ) -> Result<(), DmError> {
         let options_mask = request.options_mask()?;
         let options_override = request.options_override()?;
         self.stop(&ctx, false, options_mask, options_override)
@@ -1637,7 +1653,7 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         &self,
         _ctx: impl InvokeContext,
         request: MoveToLevelWithOnOffRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let level = request.level()?;
         let transition_time = {
             let v = request.transition_time()?;
@@ -1659,7 +1675,7 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         &self,
         _ctx: impl InvokeContext,
         request: MoveWithOnOffRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.move_command(
             true,
             request.move_mode()?,
@@ -1673,7 +1689,7 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         &self,
         _ctx: impl InvokeContext,
         request: StepWithOnOffRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let step_mode = request.step_mode()?;
         let step_size = request.step_size()?;
         let transition_time = {
@@ -1696,7 +1712,7 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         &self,
         ctx: impl InvokeContext,
         request: StopWithOnOffRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let options_mask = request.options_mask()?;
         let options_override = request.options_override()?;
         self.stop(&ctx, true, options_mask, options_override)
@@ -1706,8 +1722,8 @@ impl<H: LevelControlHooks, OH: OnOffHooks> ClusterHandler for LevelControlHandle
         &self,
         _ctx: impl InvokeContext,
         _request: MoveToClosestFrequencyRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::InvalidCommand.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 }
 
@@ -1834,7 +1850,7 @@ where
     fn capture<P: TLVBuilderParent>(
         &self,
         avp_array: AttributeValuePairStructArrayBuilder<P>,
-    ) -> Result<AttributeValuePairStructArrayBuilder<P>, Error> {
+    ) -> Result<AttributeValuePairStructArrayBuilder<P>, DmError> {
         // `CurrentLevel` is nullable; null → skip the AVP entry.
         if let Some(level) = self.current_level() {
             avp_array.push_u8(AttributeId::CurrentLevel as AttrId, level)
@@ -1848,7 +1864,7 @@ where
         _ctx: &C,
         avp_list: &TLVArray<'_, AttributeValuePairStruct<'_>>,
         transition_time_ms: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         for avp in avp_list.iter() {
             let avp = avp?;
             if avp.attribute_id()? != AttributeId::CurrentLevel as AttrId {

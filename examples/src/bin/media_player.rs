@@ -29,6 +29,7 @@ use log::info;
 
 use rand::Rng;
 use rs_matter::crypto::{default_crypto, Crypto};
+use rs_matter::im::ImStatusErrorCode;
 // Import the MediaPlayback, ContentLauncher and KeypadInput clusters from `rs-matter`.
 //
 // User needs to implement the `ClusterAsyncHandler` trait or the `ClusterHandler` trait
@@ -53,10 +54,10 @@ use rs_matter::dm::devices::DEV_TYPE_CASTING_VIDEO_PLAYER;
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{
-    ArrayAttributeRead, Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, InvokeContext,
-    Node, ReadContext,
+    ArrayAttributeRead, Async, Cluster, DataModel, Dataver, DmError, EmptyHandler, Endpoint,
+    InvokeContext, Node, ReadContext,
 };
-use rs_matter::error::{Error, ErrorCode};
+use rs_matter::error::Error;
 use rs_matter::persist::DirKvBlobStore;
 use rs_matter::tlv::{
     NullableBuilder, TLVBuilderParent, ToTLVArrayBuilder, ToTLVBuilder, Utf8StrArrayBuilder,
@@ -251,7 +252,7 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
     async fn current_state(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<media_playback::PlaybackStateEnum, Error> {
+    ) -> Result<media_playback::PlaybackStateEnum, DmError> {
         Ok(self.state.get())
     }
 
@@ -265,13 +266,13 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
             NullableBuilder<P, ToTLVArrayBuilder<P, u32>>,
             ToTLVBuilder<P, u32>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(builder) | ArrayAttributeRead::ReadNone(builder) => {
                 Ok(builder.null()?)
             }
             // A null list has no elements to index into
-            ArrayAttributeRead::ReadOne(..) => Err(ErrorCode::ConstraintError.into()),
+            ArrayAttributeRead::ReadOne(..) => Err(ImStatusErrorCode::ConstraintError.into()),
         }
     }
 
@@ -281,7 +282,7 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, ContentInfoStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder.null()?)
     }
 
@@ -289,7 +290,7 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
         &self,
         ctx: impl InvokeContext,
         response: media_playback::PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Playback started");
 
         self.set_state(PlaybackStateEnum::Playing, ctx);
@@ -301,7 +302,7 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
         &self,
         ctx: impl InvokeContext,
         response: PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Playback paused");
 
         self.set_state(PlaybackStateEnum::Paused, ctx);
@@ -313,7 +314,7 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
         &self,
         ctx: impl InvokeContext,
         response: PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Playback stopped");
 
         self.set_state(PlaybackStateEnum::NotPlaying, ctx);
@@ -325,27 +326,27 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
         &self,
         _ctx: impl InvokeContext,
         _response: PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 
     async fn handle_previous<P: TLVBuilderParent>(
         &self,
         _ctx: impl InvokeContext,
         _response: PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 
     async fn handle_next<P: TLVBuilderParent>(
         &self,
         _ctx: impl InvokeContext,
         _response: PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 
     async fn handle_rewind<P: TLVBuilderParent>(
@@ -353,9 +354,9 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
         _ctx: impl InvokeContext,
         _request: RewindRequest<'_>,
         _response: PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 
     async fn handle_fast_forward<P: TLVBuilderParent>(
@@ -363,9 +364,9 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
         _ctx: impl InvokeContext,
         _request: FastForwardRequest<'_>,
         _response: PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 
     async fn handle_skip_forward<P: TLVBuilderParent>(
@@ -373,9 +374,9 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
         _ctx: impl InvokeContext,
         _request: SkipForwardRequest<'_>,
         _response: PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 
     async fn handle_skip_backward<P: TLVBuilderParent>(
@@ -383,9 +384,9 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
         _ctx: impl InvokeContext,
         _request: SkipBackwardRequest<'_>,
         _response: PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 
     async fn handle_seek<P: TLVBuilderParent>(
@@ -393,32 +394,32 @@ impl media_playback::ClusterAsyncHandler for MediaHandler {
         _ctx: impl InvokeContext,
         _request: SeekRequest<'_>,
         _response: PlaybackResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 
     async fn handle_activate_audio_track(
         &self,
         _ctx: impl InvokeContext,
         _request: ActivateAudioTrackRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 
     async fn handle_activate_text_track(
         &self,
         _ctx: impl InvokeContext,
         _request: ActivateTextTrackRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 
-    async fn handle_deactivate_text_track(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
+    async fn handle_deactivate_text_track(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
         // Not supported
-        Err(ErrorCode::InvalidCommand.into())
+        Err(ImStatusErrorCode::InvalidCommand.into())
     }
 }
 
@@ -458,7 +459,7 @@ impl content_launcher::ClusterAsyncHandler for ContentHandler {
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<Utf8StrArrayBuilder<P>, Utf8StrBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         const RANDOM_MEDIA_HEADERS: &[&str] = &[
             "audio/mpeg",
             "audio/aac",
@@ -488,7 +489,7 @@ impl content_launcher::ClusterAsyncHandler for ContentHandler {
                 let index = index as usize;
 
                 if index >= RANDOM_MEDIA_HEADERS.len() {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 }
 
                 Ok(builder.set(RANDOM_MEDIA_HEADERS[index])?)
@@ -500,7 +501,7 @@ impl content_launcher::ClusterAsyncHandler for ContentHandler {
     async fn supported_streaming_protocols(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<SupportedProtocolsBitmap, Error> {
+    ) -> Result<SupportedProtocolsBitmap, DmError> {
         Ok(SupportedProtocolsBitmap::all())
     }
 
@@ -509,7 +510,7 @@ impl content_launcher::ClusterAsyncHandler for ContentHandler {
         _ctx: impl InvokeContext,
         request: LaunchURLRequest<'_>,
         response: LauncherResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Launching URL: {}", request.content_url()?);
 
         Ok(response
@@ -523,7 +524,7 @@ impl content_launcher::ClusterAsyncHandler for ContentHandler {
         _ctx: impl InvokeContext,
         request: LaunchContentRequest<'_>,
         response: LauncherResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Launching content: {:?}", request.data()?);
 
         Ok(response
@@ -537,16 +538,16 @@ impl content_launcher::ClusterAsyncHandler for ContentHandler {
         &self,
         _ctx: impl InvokeContext,
         _response: ContentReplicationResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_play_preset(
         &self,
         _ctx: impl InvokeContext,
         _request: PlayPresetRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 }
 
@@ -584,7 +585,7 @@ impl keypad_input::ClusterAsyncHandler for KeypadInputHandler {
         _ctx: impl InvokeContext,
         request: SendKeyRequest<'_>,
         response: SendKeyResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!(
             "KeypadInputHandler: Received SendKey command {:?}",
             request.key_code()?

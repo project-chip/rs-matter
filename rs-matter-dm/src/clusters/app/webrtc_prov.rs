@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -81,10 +81,11 @@ use crate::dm::clusters::decl::globals::{
     WebRTCSessionStructBuilder,
 };
 use crate::dm::{
-    ArrayAttributeRead, Cluster, Dataver, EndptId, HandlerContext, InvokeContext, LifecycleOp,
-    ReadContext,
+    ArrayAttributeRead, Cluster, Dataver, DmError, EndptId, HandlerContext, InvokeContext,
+    LifecycleOp, ReadContext, RunError,
 };
 use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::sc::ExchangeInitiator as _;
 use crate::tlv::{Nullable, TLVArray, TLVBuilderParent};
 use crate::transport::exchange::Exchange;
@@ -121,14 +122,14 @@ pub enum WebRtcError {
     Failure,
 }
 
-impl From<WebRtcError> for Error {
+impl From<WebRtcError> for DmError {
     fn from(e: WebRtcError) -> Self {
         match e {
-            WebRtcError::InvalidInState => ErrorCode::InvalidInState.into(),
-            WebRtcError::InvalidCommand => ErrorCode::InvalidCommand.into(),
-            WebRtcError::DynamicConstraint => ErrorCode::DynamicConstraintError.into(),
-            WebRtcError::ResourceExhausted => ErrorCode::ResourceExhausted.into(),
-            WebRtcError::Failure => ErrorCode::Failure.into(),
+            WebRtcError::InvalidInState => ImStatusErrorCode::InvalidInState.into(),
+            WebRtcError::InvalidCommand => ImStatusErrorCode::InvalidCommand.into(),
+            WebRtcError::DynamicConstraint => ImStatusErrorCode::DynamicConstraintError.into(),
+            WebRtcError::ResourceExhausted => ImStatusErrorCode::ResourceExhausted.into(),
+            WebRtcError::Failure => ImStatusErrorCode::Failure.into(),
         }
     }
 }
@@ -585,10 +586,10 @@ impl<
     }
 
     /// The node ID of the peer that invoked a command.
-    fn peer_node_id(&self, ctx: &impl InvokeContext) -> Result<u64, Error> {
+    fn peer_node_id(&self, ctx: &impl InvokeContext) -> Result<u64, DmError> {
         ctx.transaction_id()
             .peer_node_id(self.matter)?
-            .ok_or(ErrorCode::Invalid.into())
+            .ok_or(ImStatusErrorCode::Failure.into())
     }
 
     /// Wrap in the generic async adaptor for registration with a
@@ -669,7 +670,7 @@ impl<
             .lock(|sessions| sessions.iter().find(|s| s.id == id).copied())
     }
 
-    fn upsert_session(&self, entry: SessionEntry) -> Result<(), Error> {
+    fn upsert_session(&self, entry: SessionEntry) -> Result<(), DmError> {
         self.sessions.lock(|sessions| {
             if let Some(existing) = sessions.iter_mut().find(|s| s.id == entry.id) {
                 *existing = entry;
@@ -677,7 +678,7 @@ impl<
             } else {
                 sessions
                     .push(entry)
-                    .map_err(|_| Error::from(ErrorCode::ResourceExhausted))
+                    .map_err(|_| DmError::from(ImStatusErrorCode::ResourceExhausted))
             }
         })
     }
@@ -696,12 +697,12 @@ impl<
         });
     }
 
-    fn check_peer(&self, s: &SessionEntry, fab_idx: u8, peer: u64) -> Result<(), Error> {
+    fn check_peer(&self, s: &SessionEntry, fab_idx: u8, peer: u64) -> Result<(), DmError> {
         // Spec: NOT_FOUND if the session does not belong to the accessing
         // fabric. Peer-node mismatch within the same fabric is also
         // NOT_FOUND to avoid leaking existence.
         if s.fab_idx != fab_idx || s.peer_node_id != peer {
-            Err(ErrorCode::NotFound.into())
+            Err(ImStatusErrorCode::NotFound.into())
         } else {
             Ok(())
         }
@@ -757,12 +758,12 @@ impl<
                 .hooks
                 .take_offer_sdp(*session_id, &mut sdp_buf)
                 .await
-                .map_err(Error::from)?,
+                .map_err(DmError::from)?,
             OutboundWork::Answer { session_id } => self
                 .hooks
                 .take_answer_sdp(*session_id, &mut sdp_buf)
                 .await
-                .map_err(Error::from)?,
+                .map_err(DmError::from)?,
             _ => 0,
         };
         let sdp = core::str::from_utf8(&sdp_buf[..sdp_len])
@@ -834,7 +835,7 @@ impl<
                     self.hooks
                         .take_ice_candidates(session_id, &mut sink)
                         .await
-                        .map_err(Error::from)?;
+                        .map_err(DmError::from)?;
                 }
                 exchange
                     .web_rtc_transport_requestor()
@@ -892,7 +893,7 @@ impl<
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         if let LifecycleOp::FabricRemoval { fab_idx } = op {
             if self.remove_fabric_sessions(fab_idx.get()) {
                 ctx.notify_attr_changed(
@@ -906,7 +907,7 @@ impl<
         Ok(())
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         // Drain loop: the hook parks in `next_outbound().await` until it
         // has something to say, then we push it to the paired
         // `WebRTCTransportRequestor` on the remote. Errors are logged
@@ -942,7 +943,7 @@ impl<
             WebRTCSessionStructArrayBuilder<P>,
             WebRTCSessionStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let attr = ctx.attr();
 
         // Snapshot the filtered list so we don't hold the Mutex across
@@ -968,7 +969,7 @@ impl<
             ArrayAttributeRead::ReadOne(index, b) => {
                 let s = snapshot
                     .get(index as usize)
-                    .ok_or(Error::from(ErrorCode::ConstraintError))?;
+                    .ok_or(ImStatusErrorCode::ConstraintError)?;
                 encode_session_struct(b, s)
             }
             ArrayAttributeRead::ReadNone(b) => Ok(b.end()?),
@@ -980,7 +981,7 @@ impl<
         ctx: impl InvokeContext,
         request: decl::SolicitOfferRequest<'_>,
         response: decl::SolicitOfferResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
         let peer_node_id = self.peer_node_id(&ctx)?;
@@ -999,7 +1000,7 @@ impl<
             .hooks
             .on_solicit_offer(session_id, &params)
             .await
-            .map_err(Error::from)?;
+            .map_err(DmError::from)?;
         let state = if outcome.deferred {
             SessionState::AwaitingDeferredOffer
         } else {
@@ -1032,14 +1033,14 @@ impl<
         ctx: impl InvokeContext,
         request: decl::ProvideOfferRequest<'_>,
         response: decl::ProvideOfferResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
         let peer_node_id = self.peer_node_id(&ctx)?;
 
         let sdp = request.sdp()?;
         if sdp.len() > SDP_LEN {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let params = OfferParams {
@@ -1054,9 +1055,7 @@ impl<
         let session_id = match request.web_rtc_session_id()?.into_option() {
             None => self.allocate_id(),
             Some(id) => {
-                let s = self
-                    .session_copy(id)
-                    .ok_or(Error::from(ErrorCode::NotFound))?;
+                let s = self.session_copy(id).ok_or(ImStatusErrorCode::NotFound)?;
                 self.check_peer(&s, fab_idx, peer_node_id)?;
                 id
             }
@@ -1066,7 +1065,7 @@ impl<
             .hooks
             .on_offer(session_id, sdp, &params)
             .await
-            .map_err(Error::from)?;
+            .map_err(DmError::from)?;
 
         self.upsert_session(SessionEntry {
             id: session_id,
@@ -1092,7 +1091,7 @@ impl<
         &self,
         ctx: impl InvokeContext,
         request: decl::ProvideAnswerRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
         let peer_node_id = self.peer_node_id(&ctx)?;
@@ -1100,24 +1099,24 @@ impl<
         let session_id = request.web_rtc_session_id()?;
         let sdp = request.sdp()?;
         if sdp.len() > SDP_LEN {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let session = self
             .session_copy(session_id)
-            .ok_or(Error::from(ErrorCode::NotFound))?;
+            .ok_or(ImStatusErrorCode::NotFound)?;
         self.check_peer(&session, fab_idx, peer_node_id)?;
 
         // Spec: ProvideAnswer is only valid when we sent the Offer.
         match session.state {
             SessionState::AwaitingAnswer | SessionState::AwaitingDeferredOffer => {}
-            SessionState::Established => return Err(ErrorCode::InvalidAction.into()),
+            SessionState::Established => return Err(ImStatusErrorCode::InvalidAction.into()),
         }
 
         self.hooks
             .on_answer(session_id, sdp)
             .await
-            .map_err(Error::from)?;
+            .map_err(DmError::from)?;
         self.set_state(session_id, SessionState::Established);
         Ok(())
     }
@@ -1126,7 +1125,7 @@ impl<
         &self,
         ctx: impl InvokeContext,
         request: decl::ProvideICECandidatesRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
         let peer_node_id = self.peer_node_id(&ctx)?;
@@ -1134,21 +1133,21 @@ impl<
         let session_id = request.web_rtc_session_id()?;
         let session = self
             .session_copy(session_id)
-            .ok_or(Error::from(ErrorCode::NotFound))?;
+            .ok_or(ImStatusErrorCode::NotFound)?;
         self.check_peer(&session, fab_idx, peer_node_id)?;
 
         let candidates = request.ice_candidates()?;
         self.hooks
             .on_ice_candidates(session_id, &candidates)
             .await
-            .map_err(Error::from)
+            .map_err(DmError::from)
     }
 
     async fn handle_end_session(
         &self,
         ctx: impl InvokeContext,
         request: decl::EndSessionRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
         let peer_node_id = self.peer_node_id(&ctx)?;
@@ -1158,7 +1157,7 @@ impl<
 
         let session = self
             .session_copy(session_id)
-            .ok_or(Error::from(ErrorCode::NotFound))?;
+            .ok_or(ImStatusErrorCode::NotFound)?;
         self.check_peer(&session, fab_idx, peer_node_id)?;
 
         // Best-effort notify the hooks; even if they fail we drop the row.
@@ -1189,7 +1188,7 @@ fn wrap_opt_u16_nullable(v: Option<u16>) -> Option<Nullable<u16>> {
 fn encode_session_struct<P: TLVBuilderParent>(
     b: WebRTCSessionStructBuilder<P>,
     s: &SessionEntry,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     let video = match s.video_stream_id {
         Some(x) => Nullable::some(x),
         None => Nullable::none(),

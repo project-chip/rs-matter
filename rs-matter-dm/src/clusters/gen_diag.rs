@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -22,8 +22,8 @@ use core::net::{Ipv4Addr, Ipv6Addr};
 use core::num::NonZeroU8;
 
 use crate::dm::ImStats;
-use crate::dm::{ArrayAttributeRead, Cluster, Dataver, InvokeContext, ReadContext};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{ArrayAttributeRead, Cluster, Dataver, DmError, InvokeContext, ReadContext};
+use crate::im::ImStatusErrorCode;
 use bitflags::bitflags;
 
 use crate::tlv::{Nullable, Octets, TLVBuilder, TLVBuilderParent, ToTLVArrayBuilder, ToTLVBuilder};
@@ -79,7 +79,7 @@ impl NetifInfo<'_> {
     fn read_into<P: TLVBuilderParent>(
         &self,
         builder: NetworkInterfaceBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder
             .name(self.name)?
             .is_operational(self.operational)?
@@ -171,11 +171,11 @@ const HARDWARE_FAULTS: [HardwareFaultEnum; 11] = [
 pub trait GenDiag: MaybeSendSync {
     /// Whether the test event triggers are enabled.
     /// Check the Matter Core spec for more info.
-    fn test_event_triggers_enabled(&self) -> Result<bool, Error>;
+    fn test_event_triggers_enabled(&self) -> Result<bool, DmError>;
 
     /// Trigger a test event.
     /// Check the Matter Core spec for more info.
-    fn test_event_trigger(&self, key: &[u8], trigger: u64) -> Result<(), Error>;
+    fn test_event_trigger(&self, key: &[u8], trigger: u64) -> Result<(), DmError>;
 
     /// The hardware faults currently active on the device.
     ///
@@ -191,7 +191,7 @@ pub trait GenDiag: MaybeSendSync {
     /// `notify_attr_changed` (endpoint 0, General Diagnostics,
     /// `ActiveHardwareFaults`) — otherwise subscribers get no report and
     /// the data version does not change.
-    fn active_hardware_faults(&self) -> Result<HardwareFaults, Error> {
+    fn active_hardware_faults(&self) -> Result<HardwareFaults, DmError> {
         Ok(HardwareFaults::empty())
     }
 }
@@ -200,15 +200,15 @@ impl<T> GenDiag for &T
 where
     T: GenDiag,
 {
-    fn test_event_triggers_enabled(&self) -> Result<bool, Error> {
+    fn test_event_triggers_enabled(&self) -> Result<bool, DmError> {
         (**self).test_event_triggers_enabled()
     }
 
-    fn test_event_trigger(&self, key: &[u8], trigger: u64) -> Result<(), Error> {
+    fn test_event_trigger(&self, key: &[u8], trigger: u64) -> Result<(), DmError> {
         (**self).test_event_trigger(key, trigger)
     }
 
-    fn active_hardware_faults(&self) -> Result<HardwareFaults, Error> {
+    fn active_hardware_faults(&self) -> Result<HardwareFaults, DmError> {
         (**self).active_hardware_faults()
     }
 }
@@ -221,33 +221,33 @@ where
 /// semantics the spec asks for, and what `TimeSnapshot::SystemTimeMs` needs
 /// to advance with real wall time between calls.
 impl GenDiag for () {
-    fn test_event_triggers_enabled(&self) -> Result<bool, Error> {
+    fn test_event_triggers_enabled(&self) -> Result<bool, DmError> {
         Ok(false)
     }
 
-    fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), Error> {
-        Err(ErrorCode::ConstraintError.into())
+    fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::ConstraintError.into())
     }
 }
 
 pub trait NetifDiag: MaybeSendSync {
     /// Iterate over the network interfaces and call the given function for each of them.
     /// Call the function with `None` at the end.
-    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), Error>) -> Result<(), Error>;
+    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError>;
 }
 
 impl<T> NetifDiag for &T
 where
     T: NetifDiag,
 {
-    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), Error>) -> Result<(), Error> {
+    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
         (*self).netifs(f)
     }
 }
 
 /// A dummy implementation of the `NetifDiag` trait.
 impl NetifDiag for () {
-    fn netifs(&self, _f: &mut dyn FnMut(&NetifInfo) -> Result<(), Error>) -> Result<(), Error> {
+    fn netifs(&self, _f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
         Ok(())
     }
 }
@@ -327,7 +327,7 @@ impl ClusterHandler for GenDiagHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<NetworkInterfaceArrayBuilder<P>, NetworkInterfaceBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(builder) => {
                 let mut builder = Some(builder);
@@ -356,7 +356,7 @@ impl ClusterHandler for GenDiagHandler<'_> {
 
                 parent_builder
                     .take()
-                    .ok_or_else(|| ErrorCode::ConstraintError.into())
+                    .ok_or_else(|| ImStatusErrorCode::ConstraintError.into())
             }
             ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
@@ -369,7 +369,7 @@ impl ClusterHandler for GenDiagHandler<'_> {
             ToTLVArrayBuilder<P, HardwareFaultEnum>,
             ToTLVBuilder<P, HardwareFaultEnum>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let faults = self.diag.active_hardware_faults()?;
 
         match builder {
@@ -393,25 +393,25 @@ impl ClusterHandler for GenDiagHandler<'_> {
                     }
                 }
 
-                Err(ErrorCode::ConstraintError.into())
+                Err(ImStatusErrorCode::ConstraintError.into())
             }
             ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
     }
 
-    fn reboot_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn reboot_count(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.matter.reboot_count())
     }
 
-    fn up_time(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn up_time(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         Ok(Instant::now().as_secs())
     }
 
-    fn total_operational_hours(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn total_operational_hours(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.matter.total_operational_hours())
     }
 
-    fn boot_reason(&self, _ctx: impl ReadContext) -> Result<BootReasonEnum, Error> {
+    fn boot_reason(&self, _ctx: impl ReadContext) -> Result<BootReasonEnum, DmError> {
         Ok(boot_reason_to_cluster(self.matter.boot_reason()))
     }
 
@@ -419,7 +419,7 @@ impl ClusterHandler for GenDiagHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: DeviceLoadStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // `CurrentSubscriptionsForFabric` is relative to the reading subject, so
         // hand its fabric down. `fab_idx` is 0 when the read arrives over a
         // non-fabric-scoped (e.g. PASE) session.
@@ -436,7 +436,7 @@ impl ClusterHandler for GenDiagHandler<'_> {
             .end()?)
     }
 
-    fn test_event_triggers_enabled(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    fn test_event_triggers_enabled(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         self.diag.test_event_triggers_enabled()
     }
 
@@ -444,7 +444,7 @@ impl ClusterHandler for GenDiagHandler<'_> {
         &self,
         _ctx: impl InvokeContext,
         request: TestEventTriggerRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let key = request.enable_key()?.0;
         let trigger = request.event_trigger()?;
 
@@ -455,7 +455,7 @@ impl ClusterHandler for GenDiagHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         response: TimeSnapshotResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let system_time_ms = Instant::now().as_millis();
 
         // `PosixTimeMs` (Matter Core spec): SHALL be null only
@@ -481,8 +481,8 @@ impl ClusterHandler for GenDiagHandler<'_> {
         _ctx: impl InvokeContext,
         _request: PayloadTestRequestRequest<'_>,
         _response: PayloadTestResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 }
 
@@ -522,15 +522,15 @@ mod tests {
     struct FaultyDiag;
 
     impl GenDiag for FaultyDiag {
-        fn test_event_triggers_enabled(&self) -> Result<bool, Error> {
+        fn test_event_triggers_enabled(&self) -> Result<bool, DmError> {
             Ok(false)
         }
 
-        fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), Error> {
-            Err(ErrorCode::ConstraintError.into())
+        fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), DmError> {
+            Err(ImStatusErrorCode::ConstraintError.into())
         }
 
-        fn active_hardware_faults(&self) -> Result<HardwareFaults, Error> {
+        fn active_hardware_faults(&self) -> Result<HardwareFaults, DmError> {
             Ok(HardwareFaults::SENSOR | HardwareFaults::POWER_SOURCE)
         }
     }

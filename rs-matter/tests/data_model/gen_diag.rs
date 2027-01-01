@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -16,8 +16,8 @@
  */
 
 use rs_matter::dm::clusters::gen_diag::{GenDiag, HardwareFaultEnum, HardwareFaults};
-use rs_matter::error::{Error, ErrorCode};
-use rs_matter::im::{AttrPath, GenericPath};
+use rs_matter::dm::DmError;
+use rs_matter::im::{AttrPath, GenericPath, ImStatusErrorCode};
 
 use crate::attr_data;
 use crate::common::e2e::new_default_runner;
@@ -27,15 +27,15 @@ use crate::common::init_env_logger;
 struct FaultyDiag;
 
 impl GenDiag for FaultyDiag {
-    fn test_event_triggers_enabled(&self) -> Result<bool, Error> {
+    fn test_event_triggers_enabled(&self) -> Result<bool, DmError> {
         Ok(false)
     }
 
-    fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), Error> {
-        Err(ErrorCode::ConstraintError.into())
+    fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::ConstraintError.into())
     }
 
-    fn active_hardware_faults(&self) -> Result<HardwareFaults, Error> {
+    fn active_hardware_faults(&self) -> Result<HardwareFaults, DmError> {
         Ok(HardwareFaults::SENSOR | HardwareFaults::POWER_SOURCE)
     }
 }

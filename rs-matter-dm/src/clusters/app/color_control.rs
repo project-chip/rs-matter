@@ -30,11 +30,11 @@ use crate::dm::clusters::scenes::{
     AttributeValuePairPush as _, SceneClusterHandler, SceneInvalidator,
 };
 use crate::dm::{
-    AttrChangeNotifier, AttrId, Cluster, ClusterId, Dataver, EndptId, HandlerContext,
-    InvokeContext, LifecycleOp, ReadContext, WriteContext,
+    AttrChangeNotifier, AttrId, Cluster, ClusterId, Dataver, DmError, EndptId, HandlerContext,
+    InvokeContext, LifecycleOp, ReadContext, RunError, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStoreAccess, Persist};
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStoreAccess, Persist, PersistError};
 use crate::tlv::{FromTLV, Nullable, TLVArray, TLVBuilderParent, ToTLV};
 use crate::utils::futures::{select3, select4, Either3, Either4};
 use crate::utils::sync::blocking::{CellMutex, Mutex};
@@ -810,7 +810,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
 
     /// Restore the attributes persisted under the handler's KV key.
     /// Returns `false` if there is nothing persisted yet, or nothing loadable.
-    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<bool, Error> {
+    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<bool, PersistError> {
         let Some(persisted) = Persist::new(kv).load_tlv::<PersistedAttrs>(self.kv_key)? else {
             return Ok(false);
         };
@@ -832,10 +832,10 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     }
 
     /// Save the persisted attributes now.
-    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         self.persist.clear();
 
-        Ok(Persist::new(kv).store_tlv(self.kv_key, self.persisted())?)
+        Persist::new(kv).store_tlv(self.kv_key, self.persisted())
     }
 
     /// Record a change of the non-volatile colour attributes, to be persisted
@@ -849,7 +849,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
 
     /// Update the configuration attributes with `f`, save them and only then
     /// commit them, so that a failed save fails the write.
-    fn write_config<F>(&self, ctx: impl WriteContext, f: F) -> Result<(), Error>
+    fn write_config<F>(&self, ctx: impl WriteContext, f: F) -> Result<(), DmError>
     where
         F: FnOnce(&mut ConfigAttrs),
     {
@@ -1636,7 +1636,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         target_saturation: Option<u8>,
         transition_ms: u32,
         is_enhanced: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let start_eh = self.with_state(|s| s.enhanced_current_hue);
         let start_sat = self.with_state(|s| s.current_saturation);
 
@@ -1744,7 +1744,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         direction: MoveModeEnum,
         rate_enhanced_per_sec: u32,
         is_enhanced: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if rate_enhanced_per_sec == 0 {
             return Ok(());
         }
@@ -1779,7 +1779,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         ctx: &impl HandlerContext,
         direction: MoveModeEnum,
         rate_per_sec: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if rate_per_sec == 0 {
             return Ok(());
         }
@@ -1944,7 +1944,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         target_x: u16,
         target_y: u16,
         transition_ms: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let start_x = self.with_state(|s| s.current_x) as i32;
         let start_y = self.with_state(|s| s.current_y) as i32;
         let dx = target_x as i32 - start_x;
@@ -2035,7 +2035,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         ctx: &impl HandlerContext,
         rate_x: i32,
         rate_y: i32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if rate_x == 0 && rate_y == 0 {
             return Ok(());
         }
@@ -2079,7 +2079,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         ctx: &impl HandlerContext,
         target_mireds: u16,
         transition_ms: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let target = target_mireds.clamp(
             H::COLOR_TEMP_PHYSICAL_MIN_MIREDS,
             H::COLOR_TEMP_PHYSICAL_MAX_MIREDS,
@@ -2168,7 +2168,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         rate_per_sec: i32,
         min_mireds: u16,
         max_mireds: u16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if rate_per_sec == 0 {
             return Ok(());
         }
@@ -2213,7 +2213,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         ctx: &impl HandlerContext,
         direction: ColorLoopDirectionEnum,
         time_secs: u16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Snap zone (hue units) around each revolution boundary —
         // chip-tool tests use 15% tolerance on intra-revolution
         // reads, so ~0.5% near the wrap is well within the test
@@ -2391,9 +2391,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         transition_time_ds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if hue > HUE_U8_MAX {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2421,7 +2421,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         transition_time_ds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.should_continue(options_mask, options_override) {
             return Ok(());
         }
@@ -2446,14 +2446,14 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
         is_enhanced: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if matches!(move_mode, MoveModeEnum::Stop) {
             self.task_signal.signal(Task::Stop);
             return Ok(());
         }
 
         if rate == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2483,14 +2483,14 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         rate: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if matches!(move_mode, MoveModeEnum::Stop) {
             self.task_signal.signal(Task::Stop);
             return Ok(());
         }
 
         if rate == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2513,9 +2513,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         transition_time_ds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if step_size == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2546,9 +2546,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         transition_time_ds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if step_size == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2576,9 +2576,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         transition_time_ds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if saturation > SATURATION_MAX {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2601,14 +2601,14 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         rate: u8,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if matches!(move_mode, MoveModeEnum::Stop) {
             self.task_signal.signal(Task::Stop);
             return Ok(());
         }
 
         if rate == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2630,9 +2630,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         transition_time_ds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if step_size == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2665,9 +2665,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         options_override: OptionsBitmap,
         is_enhanced: bool,
         enhanced_hue: u16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if (!is_enhanced && hue > HUE_U8_MAX) || saturation > SATURATION_MAX {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2698,7 +2698,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         &self,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.should_continue(options_mask, options_override) {
             return Ok(());
         }
@@ -2715,9 +2715,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         transition_time_ds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if color_x > XY_MAX || color_y > XY_MAX {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2739,7 +2739,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         rate_y: i16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Both rates zero → Stop per spec.
         if rate_x == 0 && rate_y == 0 {
             self.task_signal.signal(Task::Stop);
@@ -2765,10 +2765,10 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         transition_time_ds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Spec: both StepX=0 and StepY=0 is invalid.
         if step_x == 0 && step_y == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2796,11 +2796,11 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         transition_time_ds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // 0 is reserved per spec; the physical bound clamp is the
         // safety net for any out-of-range non-zero values.
         if mireds == 0 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2828,14 +2828,14 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         color_temperature_maximum_mireds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if matches!(move_mode, MoveModeEnum::Stop) {
             self.task_signal.signal(Task::Stop);
             return Ok(());
         }
 
         if rate == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2881,9 +2881,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         color_temperature_maximum_mireds: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if step_size == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         if !self.should_continue(options_mask, options_override) {
@@ -2938,7 +2938,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         start_hue: u16,
         options_mask: OptionsBitmap,
         options_override: OptionsBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.should_continue(options_mask, options_override) {
             return Ok(());
         }
@@ -3060,7 +3060,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
 {
     const CLUSTER: Cluster<'static> = H::CLUSTER;
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
             LifecycleOp::Startup => {
                 let restored = self.load_persisted(ctx.kv())?;
@@ -3079,7 +3079,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         }
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         let mut persist = pin!(self
             .persist
             .run(H::PERSIST_DELAY_MS, || self.save(ctx.kv())));
@@ -3135,91 +3135,100 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
 
     // ---- Attribute reads ----
 
-    fn current_hue(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn current_hue(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok((self.with_state(|s| s.enhanced_current_hue) >> 8) as u8)
     }
 
-    fn current_saturation(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn current_saturation(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.with_state(|s| s.current_saturation))
     }
 
-    fn remaining_time(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn remaining_time(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|s| s.remaining_time))
     }
 
-    fn current_x(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn current_x(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|s| s.current_x))
     }
 
-    fn current_y(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn current_y(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|s| s.current_y))
     }
 
-    fn color_temperature_mireds(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn color_temperature_mireds(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|s| s.color_temperature_mireds))
     }
 
-    fn color_mode(&self, _ctx: impl ReadContext) -> Result<ColorModeEnum, Error> {
+    fn color_mode(&self, _ctx: impl ReadContext) -> Result<ColorModeEnum, DmError> {
         Ok(self.with_state(|s| s.color_mode))
     }
 
-    fn options(&self, _ctx: impl ReadContext) -> Result<OptionsBitmap, Error> {
+    fn options(&self, _ctx: impl ReadContext) -> Result<OptionsBitmap, DmError> {
         Ok(self.with_state(|s| s.config.options))
     }
 
-    fn number_of_primaries(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, Error> {
+    fn number_of_primaries(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, DmError> {
         // Devices that don't enumerate primaries report null.
         Ok(Nullable::none())
     }
 
-    fn enhanced_current_hue(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn enhanced_current_hue(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|s| s.enhanced_current_hue))
     }
 
-    fn enhanced_color_mode(&self, _ctx: impl ReadContext) -> Result<EnhancedColorModeEnum, Error> {
+    fn enhanced_color_mode(
+        &self,
+        _ctx: impl ReadContext,
+    ) -> Result<EnhancedColorModeEnum, DmError> {
         Ok(self.with_state(|s| s.enhanced_color_mode))
     }
 
-    fn color_loop_active(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn color_loop_active(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.with_state(|s| s.color_loop_active) as u8)
     }
 
-    fn color_loop_direction(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn color_loop_direction(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.with_state(|s| s.color_loop_direction) as u8)
     }
 
-    fn color_loop_time(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn color_loop_time(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|s| s.color_loop_time))
     }
 
-    fn color_loop_start_enhanced_hue(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn color_loop_start_enhanced_hue(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|s| s.color_loop_start_enhanced_hue))
     }
 
-    fn color_loop_stored_enhanced_hue(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn color_loop_stored_enhanced_hue(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|s| s.color_loop_stored_enhanced_hue))
     }
 
-    fn color_capabilities(&self, _ctx: impl ReadContext) -> Result<ColorCapabilitiesBitmap, Error> {
+    fn color_capabilities(
+        &self,
+        _ctx: impl ReadContext,
+    ) -> Result<ColorCapabilitiesBitmap, DmError> {
         Ok(H::COLOR_CAPABILITIES)
     }
 
-    fn color_temp_physical_min_mireds(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn color_temp_physical_min_mireds(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(H::COLOR_TEMP_PHYSICAL_MIN_MIREDS)
     }
 
-    fn color_temp_physical_max_mireds(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn color_temp_physical_max_mireds(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(H::COLOR_TEMP_PHYSICAL_MAX_MIREDS)
     }
 
-    fn couple_color_temp_to_level_min_mireds(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn couple_color_temp_to_level_min_mireds(
+        &self,
+        _ctx: impl ReadContext,
+    ) -> Result<u16, DmError> {
         Ok(H::COUPLE_COLOR_TEMP_TO_LEVEL_MIN_MIREDS)
     }
 
     fn start_up_color_temperature_mireds(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<Nullable<u16>, Error> {
+    ) -> Result<Nullable<u16>, DmError> {
         Ok(self
             .with_state(|s| s.config.start_up_color_temperature_mireds)
             .into())
@@ -3227,10 +3236,10 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
 
     // ---- Attribute writes ----
 
-    fn set_options(&self, ctx: impl WriteContext, value: OptionsBitmap) -> Result<(), Error> {
+    fn set_options(&self, ctx: impl WriteContext, value: OptionsBitmap) -> Result<(), DmError> {
         // Only `EXECUTE_IF_OFF` (bit 0) is defined; other bits are reserved.
         if value.bits() & !OptionsBitmap::EXECUTE_IF_OFF.bits() != 0 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         self.write_config(ctx, |config| config.options = value)
@@ -3240,12 +3249,12 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         ctx: impl WriteContext,
         value: Nullable<u16>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Non-null values must lie in 1..=65279 (the spec's
         // `temperatureMireds` reserves 0 and 65280..=65535).
         if let Some(v) = value.clone().into_option() {
             if v == 0 || v > 0xFEFF {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
         }
 
@@ -3260,7 +3269,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: MoveToHueRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_move_to_hue(
             request.hue()?,
             request.direction()?,
@@ -3274,7 +3283,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: MoveHueRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_move_hue(
             request.move_mode()?,
             request.rate()?,
@@ -3288,7 +3297,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: StepHueRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_step_hue(
             request.step_mode()?,
             request.step_size()?,
@@ -3302,7 +3311,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: MoveToSaturationRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_move_to_saturation(
             request.saturation()?,
             request.transition_time()?,
@@ -3315,7 +3324,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: MoveSaturationRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_move_saturation(
             request.move_mode()?,
             request.rate()?,
@@ -3328,7 +3337,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: StepSaturationRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_step_saturation(
             request.step_mode()?,
             request.step_size()?,
@@ -3342,7 +3351,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: MoveToHueAndSaturationRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_move_to_hue_and_saturation(
             request.hue()?,
             request.saturation()?,
@@ -3358,7 +3367,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: MoveToColorRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_move_to_color(
             request.color_x()?,
             request.color_y()?,
@@ -3372,7 +3381,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: MoveColorRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_move_color(
             request.rate_x()?,
             request.rate_y()?,
@@ -3385,7 +3394,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: StepColorRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_step_color(
             request.step_x()?,
             request.step_y()?,
@@ -3399,7 +3408,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: MoveToColorTemperatureRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_move_to_color_temperature(
             request.color_temperature_mireds()?,
             request.transition_time()?,
@@ -3412,7 +3421,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: EnhancedMoveToHueRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_enhanced_move_to_hue(
             request.enhanced_hue()?,
             request.direction()?,
@@ -3426,7 +3435,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: EnhancedMoveHueRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_enhanced_move_hue(
             request.move_mode()?,
             request.rate()?,
@@ -3439,7 +3448,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: EnhancedStepHueRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_enhanced_step_hue(
             request.step_mode()?,
             request.step_size()?,
@@ -3453,7 +3462,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: EnhancedMoveToHueAndSaturationRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_move_to_hue_and_saturation(
             0, // unused when is_enhanced=true
             request.saturation()?,
@@ -3469,7 +3478,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         ctx: impl InvokeContext,
         request: ColorLoopSetRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_color_loop_set(
             ctx,
             request.update_flags()?,
@@ -3486,7 +3495,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: StopMoveStepRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_stop_move_step(request.options_mask()?, request.options_override()?)
     }
 
@@ -3494,7 +3503,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: MoveColorTemperatureRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_move_color_temperature(
             request.move_mode()?,
             request.rate()?,
@@ -3509,7 +3518,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks> ClusterHandler
         &self,
         _ctx: impl InvokeContext,
         request: StepColorTemperatureRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.cmd_step_color_temperature(
             request.step_mode()?,
             request.step_size()?,
@@ -3554,7 +3563,7 @@ where
     fn capture<P: TLVBuilderParent>(
         &self,
         avp_array: AttributeValuePairStructArrayBuilder<P>,
-    ) -> Result<AttributeValuePairStructArrayBuilder<P>, Error> {
+    ) -> Result<AttributeValuePairStructArrayBuilder<P>, DmError> {
         // `EnhancedColorMode` is captured unconditionally — apply
         // dispatches on it.
         let features = Feature::from_bits_truncate(H::CLUSTER.feature_map);
@@ -3610,7 +3619,7 @@ where
         ctx: &C,
         avp_list: &TLVArray<'_, AttributeValuePairStruct<'_>>,
         transition_time_ms: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Inner method takes `AttrChangeNotifier` (a `HandlerContext`
         // supertrait) so unit tests can pass `&()` without mocking.
         self.apply_inner(ctx, avp_list, transition_time_ms)
@@ -3626,7 +3635,7 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         ctx: &N,
         avp_list: &TLVArray<'_, AttributeValuePairStruct<'_>>,
         _transition_time_ms: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // We need `EnhancedColorMode` plus the mode-specific values
         // before dispatching, so collect them all in one pass.
         let mut mode: Option<EnhancedColorModeEnum> = None;

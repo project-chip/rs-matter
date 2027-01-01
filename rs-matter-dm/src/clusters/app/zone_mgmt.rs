@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -51,10 +51,10 @@
 use core::future::Future;
 
 use crate::dm::{
-    ArrayAttributeRead, Cluster, Dataver, EndptId, HandlerContext, InvokeContext, ReadContext,
-    WriteContext,
+    ArrayAttributeRead, Cluster, Dataver, DmError, EndptId, HandlerContext, InvokeContext,
+    ReadContext, RunError, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{TLVBuilderParent, Utf8Str};
 use crate::utils::futures::select;
 use crate::utils::storage::{String as HString, Vec};
@@ -87,13 +87,13 @@ pub enum ZoneError {
     Failure,
 }
 
-impl From<ZoneError> for Error {
+impl From<ZoneError> for DmError {
     fn from(e: ZoneError) -> Self {
         match e {
-            ZoneError::ResourceExhausted => ErrorCode::ResourceExhausted.into(),
-            ZoneError::DynamicConstraint => ErrorCode::DynamicConstraintError.into(),
-            ZoneError::NotFound => ErrorCode::NotFound.into(),
-            ZoneError::Failure => ErrorCode::Failure.into(),
+            ZoneError::ResourceExhausted => ImStatusErrorCode::ResourceExhausted.into(),
+            ZoneError::DynamicConstraint => ImStatusErrorCode::DynamicConstraintError.into(),
+            ZoneError::NotFound => ImStatusErrorCode::NotFound.into(),
+            ZoneError::Failure => ImStatusErrorCode::Failure.into(),
         }
     }
 }
@@ -458,13 +458,13 @@ where
     /// Pre-seed a manufacturer zone at boot. The supplied zone gets a
     /// fresh ID and `zone_source` is forced to `Mfg`. Such zones cannot
     /// be removed via `RemoveZone`. Returns the assigned ID.
-    pub fn add_mfg_zone(&self, mut zone: Zone<NV>) -> Result<u16, Error> {
+    pub fn add_mfg_zone(&self, mut zone: Zone<NV>) -> Result<u16, DmError> {
         zone.zone_source = ZoneSourceEnum::Mfg;
         zone.zone_id = self.alloc_zone_id();
         let id = zone.zone_id;
         let pushed = self.state.lock(|s| s.zones.push(zone).is_ok());
         if !pushed {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
         self.dataver.changed();
         Ok(id)
@@ -516,38 +516,38 @@ where
             Vec<(u16, u16), NV>,
             Option<HString<MAX_ZONE_COLOR_LEN>>,
         ),
-        Error,
+        DmError,
     > {
         let name_str: Utf8Str<'_> = s.name()?;
         let mut name: HString<MAX_ZONE_NAME_LEN> = HString::new();
         if name_str.len() > MAX_ZONE_NAME_LEN || name.push_str(name_str).is_err() {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let zone_use = s.r#use()?;
         if zone_use == ZoneUseEnum::Focus && !self.has_feature(decl::Feature::FOCUS_ZONES.bits()) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let mut vertices: Vec<(u16, u16), NV> = Vec::new();
         for (index, v) in s.vertices()?.iter().enumerate() {
             if index == MAX_ZONE_VERTICES {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
             let v = v?;
             vertices
                 .push((v.x()?, v.y()?))
-                .map_err(|_| Error::from(ErrorCode::ResourceExhausted))?;
+                .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
         }
         if vertices.len() < 3 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let color = match s.color()? {
             Some(c) => {
                 let mut h: HString<MAX_ZONE_COLOR_LEN> = HString::new();
                 if !matches!(c.len(), 7 | 9) || h.push_str(c).is_err() {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 }
                 Some(h)
             }
@@ -564,10 +564,10 @@ where
         zone_use: ZoneUseEnum,
         vertices: &[(u16, u16)],
         zone_id: Option<u16>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let (max_x, max_y) = self.config.two_d_cartesian_max;
         if vertices.iter().any(|&(x, y)| x > max_x || y > max_y) {
-            return Err(ErrorCode::DynamicConstraintError.into());
+            return Err(ImStatusErrorCode::DynamicConstraintError.into());
         }
 
         let exists = self.state.lock(|state| {
@@ -576,11 +576,11 @@ where
             })
         });
         if exists {
-            return Err(ErrorCode::AlreadyExists.into());
+            return Err(ImStatusErrorCode::AlreadyExists.into());
         }
 
         if self_intersecting(vertices) {
-            return Err(ErrorCode::DynamicConstraintError.into());
+            return Err(ImStatusErrorCode::DynamicConstraintError.into());
         }
 
         Ok(())
@@ -602,7 +602,7 @@ where
         self.dataver.changed();
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         loop {
             let changes = self.state.lock(|state| state.advance(Instant::now()));
 
@@ -631,32 +631,32 @@ where
         }
     }
 
-    async fn max_user_defined_zones(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn max_user_defined_zones(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.config.max_user_defined_zones)
     }
 
-    async fn max_zones(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn max_zones(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.config.max_zones)
     }
 
-    async fn sensitivity_max(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn sensitivity_max(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.config.sensitivity_max)
     }
 
-    async fn sensitivity(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn sensitivity(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         if self.config.sensitivity_max == 0 {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         self.ensure_seeded();
         Ok(self.state.lock(|state| state.sensitivity))
     }
 
-    async fn set_sensitivity(&self, _ctx: impl WriteContext, value: u8) -> Result<(), Error> {
+    async fn set_sensitivity(&self, _ctx: impl WriteContext, value: u8) -> Result<(), DmError> {
         if self.config.sensitivity_max == 0 {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         if value < 1 || value > self.config.sensitivity_max {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         self.hooks.set_sensitivity(value).await?;
         self.state.lock(|s| {
@@ -670,7 +670,7 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: TwoDCartesianVertexStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder
             .x(self.config.two_d_cartesian_max.0)?
             .y(self.config.two_d_cartesian_max.1)?
@@ -684,7 +684,7 @@ where
             ZoneInformationStructArrayBuilder<P>,
             ZoneInformationStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let snapshot = self.state.lock(|state| state.zones.clone());
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
@@ -695,7 +695,7 @@ where
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(z) = snapshot.get(idx as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 write_zone_info(b, z)
             }
@@ -710,7 +710,7 @@ where
             ZoneTriggerControlStructArrayBuilder<P>,
             ZoneTriggerControlStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let snapshot = self.state.lock(|state| state.triggers.clone());
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
@@ -721,7 +721,7 @@ where
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(t) = snapshot.get(idx as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 write_trigger(b, t)
             }
@@ -734,16 +734,16 @@ where
         ctx: impl InvokeContext,
         request: CreateTwoDCartesianZoneRequest<'_>,
         response: CreateTwoDCartesianZoneResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         if !self.has_feature(decl::Feature::USER_DEFINED.bits()) {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
 
         let payload = request.zone()?;
         let (name, zone_use, vertices, color) = self.parse_zone_payload(&payload)?;
 
         if self.user_defined_zone_count() >= self.config.max_user_defined_zones as usize {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
 
         self.check_vertices(zone_use, &vertices, None)?;
@@ -761,7 +761,7 @@ where
 
         let pushed = self.state.lock(|s| s.zones.push(zone.clone()).is_ok());
         if !pushed {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
 
         if let Err(e) = self.hooks.zone_created(&zone).await {
@@ -779,9 +779,9 @@ where
         &self,
         ctx: impl InvokeContext,
         request: UpdateTwoDCartesianZoneRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.has_feature(decl::Feature::USER_DEFINED.bits()) {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
 
         let id = request.zone_id()?;
@@ -792,10 +792,10 @@ where
             .state
             .lock(|state| state.zones.iter().find(|z| z.zone_id == id).cloned());
         let Some(prior) = prior else {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         };
         if prior.zone_source != ZoneSourceEnum::User {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         self.check_vertices(zone_use, &vertices, Some(id))?;
@@ -818,7 +818,7 @@ where
             })
         });
         let Some(prev) = prev else {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         };
 
         if let Err(e) = self.hooks.zone_updated(&updated).await {
@@ -837,18 +837,22 @@ where
         &self,
         ctx: impl InvokeContext,
         request: RemoveZoneRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let id = request.zone_id()?;
 
         let outcome = self
             .state
             .lock(|s| match s.zones.iter().find(|z| z.zone_id == id) {
-                None => Err(ErrorCode::NotFound),
-                Some(z) if z.zone_source != ZoneSourceEnum::User => Err(ErrorCode::ConstraintError),
-                _ if s.triggers.iter().any(|t| t.zone_id == id) => Err(ErrorCode::InvalidInState),
+                None => Err(ImStatusErrorCode::NotFound),
+                Some(z) if z.zone_source != ZoneSourceEnum::User => {
+                    Err(ImStatusErrorCode::ConstraintError)
+                }
+                _ if s.triggers.iter().any(|t| t.zone_id == id) => {
+                    Err(ImStatusErrorCode::InvalidInState)
+                }
                 _ => Ok(()),
             });
-        outcome.map_err(Error::from)?;
+        outcome.map_err(DmError::from)?;
 
         self.hooks.zone_removed(id).await?;
 
@@ -863,7 +867,7 @@ where
         &self,
         ctx: impl InvokeContext,
         request: CreateOrUpdateTriggerRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let payload = request.trigger()?;
         let zone_id = payload.zone_id()?;
         let initial_duration = payload.initial_duration()?;
@@ -876,11 +880,11 @@ where
             || augmentation_duration > initial_duration
             || max_duration < initial_duration
         {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         if let Some(s) = sensitivity {
             if s < 1 || s > self.config.sensitivity_max {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
         }
 
@@ -892,9 +896,9 @@ where
                 .map(|z| z.zone_use)
         });
         match zone_use {
-            None => return Err(ErrorCode::NotFound.into()),
+            None => return Err(ImStatusErrorCode::NotFound.into()),
             Some(ZoneUseEnum::Motion) => (),
-            Some(_) => return Err(ErrorCode::ConstraintError.into()),
+            Some(_) => return Err(ImStatusErrorCode::ConstraintError.into()),
         }
 
         let trigger = Trigger {
@@ -914,7 +918,7 @@ where
             }
         });
         let Ok(prev) = prev else {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         };
 
         if let Err(e) = self.hooks.trigger_set(&trigger).await {
@@ -936,13 +940,13 @@ where
         &self,
         ctx: impl InvokeContext,
         request: RemoveTriggerRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let zone_id = request.zone_id()?;
         let existed = self
             .state
             .lock(|state| state.triggers.iter().any(|t| t.zone_id == zone_id));
         if !existed {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         }
         self.hooks.trigger_removed(zone_id).await?;
         self.state.lock(|s| {
@@ -1018,7 +1022,7 @@ fn segments_intersect(
 fn write_zone_info<P: TLVBuilderParent, const NV: usize>(
     builder: ZoneInformationStructBuilder<P>,
     z: &Zone<NV>,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     let b = builder
         .zone_id(z.zone_id)?
         .zone_type(z.zone_type)?
@@ -1041,7 +1045,7 @@ fn write_zone_info<P: TLVBuilderParent, const NV: usize>(
 fn write_trigger<P: TLVBuilderParent>(
     builder: ZoneTriggerControlStructBuilder<P>,
     t: &Trigger,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     Ok(builder
         .zone_id(t.zone_id)?
         .initial_duration(t.initial_duration)?

@@ -32,10 +32,12 @@ use crate::dm::networks::wireless::{
 use crate::dm::networks::NetChangeNotif;
 use crate::dm::{
     ArrayAttributeRead, Cluster, Dataver, EndptId, HandlerContext, InvokeContext, LifecycleOp,
-    Metadata, ReadContext, WriteContext,
+    Metadata, ReadContext, RunError, WriteContext,
 };
+use crate::dm::{DmError, DmErrorCode};
 use crate::error::{Error, ErrorCode};
 use crate::im::EventPriority;
+use crate::im::ImStatusErrorCode;
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::tlv::{
     Nullable, NullableBuilder, Octets, OctetsBuilder, TLVBuilder, TLVBuilderParent, TLVTag,
@@ -87,7 +89,7 @@ fn network_read_into<P: TLVBuilderParent>(
     network_id: &[u8],
     connected: bool,
     builder: NetworkInfoStructBuilder<P>,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     // The Wi-Fi per-device-credentials feature is not supported, so there are
     // no identifiers to report.
     Ok(builder
@@ -130,7 +132,7 @@ impl NetworkScanInfo<'_> {
     pub fn wifi_read_into<P: TLVBuilderParent>(
         &self,
         builder: WiFiInterfaceScanResultStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let NetworkScanInfo::Wifi {
             security,
             ssid,
@@ -158,7 +160,7 @@ impl NetworkScanInfo<'_> {
     pub fn thread_read_into<P: TLVBuilderParent>(
         &self,
         builder: ThreadInterfaceScanResultStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let NetworkScanInfo::Thread {
             pan_id,
             ext_pan_id: extended_pan_id,
@@ -219,7 +221,7 @@ pub trait NetworkCommissioningStatusMap: Sized {
     /// failed, or return the index of the network if it succeeded.
     fn map<T>(
         result: Result<T, NetworksError>,
-    ) -> Result<(NetworkCommissioningStatusEnum, Option<i32>, Option<T>), Error>;
+    ) -> Result<(NetworkCommissioningStatusEnum, Option<i32>, Option<T>), DmError>;
 
     /// Map the result of a network storage operation to a `NetworkCommissioningStatusEnum` and error code  if the operation
     /// failed, or return the index of the network if it succeeded.
@@ -231,7 +233,7 @@ pub trait NetworkCommissioningStatusMap: Sized {
     /// failed, or return the index of the network if it succeeded.
     fn map_ctl<T>(
         result: Result<T, NetCtlError>,
-    ) -> Result<(NetworkCommissioningStatusEnum, Option<i32>, Option<T>), Error>;
+    ) -> Result<(NetworkCommissioningStatusEnum, Option<i32>, Option<T>), DmError>;
 
     /// Map the result of a network IO operation to a `NetworkCommissioningStatusEnum` and error code  if the operation
     /// failed, or return the index of the network if it succeeded.
@@ -244,7 +246,7 @@ pub trait NetworkCommissioningStatusMap: Sized {
         &self,
         index: Option<u8>,
         builder: NetworkConfigResponseBuilder<P>,
-    ) -> Result<P, Error>;
+    ) -> Result<P, DmError>;
 }
 
 /// The status code that the cluster answers a failure of the stored networks
@@ -270,7 +272,7 @@ fn networks_status(code: NetworksErrorCode) -> Option<NetworkCommissioningStatus
 /// credentials of a length that a Wi-Fi security type uses.
 ///
 /// Fails with `ConstraintError` if they are not.
-fn check_wifi_creds(ssid: &[u8], pass: &[u8]) -> Result<(), Error> {
+fn check_wifi_creds(ssid: &[u8], pass: &[u8]) -> Result<(), DmError> {
     let pass_valid = match pass.len() {
         // Open, a WEP-64 passphrase, or a WPA passphrase. The latter covers the
         // lengths of the other WEP passphrases and keys too
@@ -283,16 +285,16 @@ fn check_wifi_creds(ssid: &[u8], pass: &[u8]) -> Result<(), Error> {
     if (1..=32).contains(&ssid.len()) && pass_valid {
         Ok(())
     } else {
-        Err(ErrorCode::ConstraintError.into())
+        Err(ImStatusErrorCode::ConstraintError.into())
     }
 }
 
-/// The status code that the cluster answers `err` with, or `err` as the legacy
-/// `Error`, for a failure that is answered with an IM status.
+/// The status code that the cluster answers `err` with, or `err` as a `DmError`,
+/// for a failure that is answered with an IM status.
 // Not inlined: `NetworkCommissioningStatusEnum::map` is generic, so it is
 // copied for each command that calls it, and this would be copied too.
 #[inline(never)]
-fn networks_failure(err: NetworksError) -> Result<NetworkCommissioningStatusEnum, Error> {
+fn networks_failure(err: NetworksError) -> Result<NetworkCommissioningStatusEnum, DmError> {
     match networks_status(err.code()) {
         Some(status) => Ok(status),
         None => Err(err.into()),
@@ -304,7 +306,7 @@ impl NetworkCommissioningStatusMap for NetworkCommissioningStatusEnum {
     /// failed, or return the index of the network if it succeeded.
     fn map<T>(
         result: Result<T, NetworksError>,
-    ) -> Result<(NetworkCommissioningStatusEnum, Option<i32>, Option<T>), Error> {
+    ) -> Result<(NetworkCommissioningStatusEnum, Option<i32>, Option<T>), DmError> {
         match result {
             Ok(value) => Ok((NetworkCommissioningStatusEnum::Success, None, Some(value))),
             Err(err) => networks_failure(err).map(|status| (status, None, None)),
@@ -326,12 +328,12 @@ impl NetworkCommissioningStatusMap for NetworkCommissioningStatusEnum {
     /// failed, or return the index of the network if it succeeded.
     fn map_ctl<T>(
         result: Result<T, NetCtlError>,
-    ) -> Result<(NetworkCommissioningStatusEnum, Option<i32>, Option<T>), Error> {
+    ) -> Result<(NetworkCommissioningStatusEnum, Option<i32>, Option<T>), DmError> {
         if let Some((status, err_code)) = NetworkCommissioningStatusEnum::map_ctl_status(&result) {
             Ok((status, err_code, result.ok()))
         } else {
             match result {
-                Err(NetCtlError::Other(e)) => Err(e),
+                Err(NetCtlError::Other(e)) => Err(e.into()),
                 _ => unreachable!(),
             }
         }
@@ -371,7 +373,7 @@ impl NetworkCommissioningStatusMap for NetworkCommissioningStatusEnum {
         &self,
         index: Option<u8>,
         builder: NetworkConfigResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // `ClientIdentity` / `PossessionSignature` are left out for the same
         // reason as in `network_read_into`
         Ok(builder
@@ -804,7 +806,7 @@ impl<'a, N, T> NetCommHandler<'a, N, T> {
         ctx: &impl InvokeContext,
         status: NetworkCommissioningStatusEnum,
         breadcrumb: Option<u64>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !matches!(status, NetworkCommissioningStatusEnum::Success) {
             return Ok(());
         }
@@ -817,7 +819,7 @@ impl<'a, N, T> NetCommHandler<'a, N, T> {
             let changed = state.failsafe.breadcrumb() != breadcrumb;
             state.failsafe.set_breadcrumb(breadcrumb);
 
-            Ok(changed)
+            Ok::<_, DmError>(changed)
         })?;
 
         // The attribute belongs to another cluster, so the change is not
@@ -838,7 +840,7 @@ impl<'a, N, T> NetCommHandler<'a, N, T> {
     /// `LastNetworkingStatus`, `LastNetworkID` and `LastConnectErrorValue` all
     /// read as null while no network configurations exist, regardless of what
     /// happened before the last one was removed.
-    fn has_networks(&self) -> Result<bool, Error>
+    fn has_networks(&self) -> Result<bool, DmError>
     where
         N: Networks,
     {
@@ -969,7 +971,7 @@ where
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
             LifecycleOp::Startup => Ok(self.reload(ctx.kv())?),
             LifecycleOp::FabricRemoval { .. }
@@ -1000,7 +1002,7 @@ where
         }
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         if !self.net_ctl.supports_background_connect() {
             // Wired interfaces and controllers that defer connections need no manager.
             return core::future::pending().await;
@@ -1017,30 +1019,36 @@ where
 
         let mut buf = [0u8; MAX_CREDS_SIZE];
 
-        WirelessMgr::new(&self.networks, &self.net_ctl, &mut buf, on_connection)
+        let result = WirelessMgr::new(&self.networks, &self.net_ctl, &mut buf, on_connection)
             .run()
-            .await
+            .await;
+
+        if let Err(e) = &result {
+            error!("The connection manager failed: {:?}", e);
+        }
+
+        Ok(result?)
     }
 
-    fn max_networks(&self, _ctx: impl ReadContext) -> impl Future<Output = Result<u8, Error>> {
+    fn max_networks(&self, _ctx: impl ReadContext) -> impl Future<Output = Result<u8, DmError>> {
         ready(
             self.networks
                 .access(|networks| networks.max_networks())
-                .map_err(|err| -> Error { err.into() }),
+                .map_err(|err| -> DmError { err.into() }),
         )
     }
 
     fn connect_max_time_seconds(
         &self,
         _ctx: impl ReadContext,
-    ) -> impl Future<Output = Result<u8, Error>> {
+    ) -> impl Future<Output = Result<u8, DmError>> {
         ready(Ok(self.net_ctl.connect_max_time_seconds()))
     }
 
     fn scan_max_time_seconds(
         &self,
         _ctx: impl ReadContext,
-    ) -> impl Future<Output = Result<u8, Error>> {
+    ) -> impl Future<Output = Result<u8, DmError>> {
         ready(Ok(self.net_ctl.scan_max_time_seconds()))
     }
 
@@ -1051,7 +1059,7 @@ where
             ToTLVArrayBuilder<P, WiFiBandEnum>,
             ToTLVBuilder<P, WiFiBandEnum>,
         >,
-    ) -> impl Future<Output = Result<P, Error>> {
+    ) -> impl Future<Output = Result<P, DmError>> {
         ready(match builder {
             ArrayAttributeRead::ReadAll(builder) => builder.with(|builder| {
                 let mut builder = Some(builder);
@@ -1078,12 +1086,12 @@ where
 
                     Ok(())
                 }) {
-                    Err(e) => Err(e),
+                    Err(e) => Err(e.into()),
                     Ok(()) => {
                         if let Some(parent) = parent {
                             Ok(parent)
                         } else {
-                            Err(ErrorCode::ConstraintError.into())
+                            Err(ImStatusErrorCode::ConstraintError.into())
                         }
                     }
                 }
@@ -1095,11 +1103,11 @@ where
     fn supported_thread_features(
         &self,
         _ctx: impl ReadContext,
-    ) -> impl Future<Output = Result<ThreadCapabilitiesBitmap, Error>> {
+    ) -> impl Future<Output = Result<ThreadCapabilitiesBitmap, DmError>> {
         ready(Ok(self.net_ctl.supported_thread_features()))
     }
 
-    fn thread_version(&self, _ctx: impl ReadContext) -> impl Future<Output = Result<u16, Error>> {
+    fn thread_version(&self, _ctx: impl ReadContext) -> impl Future<Output = Result<u16, DmError>> {
         ready(Ok(self.net_ctl.thread_version()))
     }
 
@@ -1107,26 +1115,27 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<NetworkInfoStructArrayBuilder<P>, NetworkInfoStructBuilder<P>>,
-    ) -> impl Future<Output = Result<P, Error>> {
+    ) -> impl Future<Output = Result<P, DmError>> {
         // A network reads as connected when the node has a network up *and* the
         // last network it connected to is this one. The liveness half has to
         // come from the diagnostics hook rather than `LastNetworkingStatus`,
         // which records the last operation and stays `Success` even after the
         // link has since dropped.
-        let connected = |network_id: &[u8]| -> Result<bool, Error> {
+        let connected = |network_id: &[u8]| -> Result<bool, DmError> {
             if !self.wireless_diag.connected()? {
                 return Ok(false);
             }
 
-            self.net_ctl
-                .last_network_id(|last| Ok(last == Some(network_id)))
+            Ok(self
+                .net_ctl
+                .last_network_id(|last| Ok(last == Some(network_id)))?)
         };
 
         ready(self.networks.access(|networks| match builder {
             ArrayAttributeRead::ReadAll(builder) => builder.with(|builder| {
                 let mut builder = Some(builder);
 
-                let mut push = |network_id: &[u8]| -> Result<(), Error> {
+                let mut push = |network_id: &[u8]| -> Result<(), DmError> {
                     builder = Some(network_read_into(
                         network_id,
                         connected(network_id)?,
@@ -1150,14 +1159,14 @@ where
 
                 result?;
 
-                Ok::<_, Error>(unwrap!(builder.take()).end()?)
+                Ok::<_, DmError>(unwrap!(builder.take()).end()?)
             }),
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let mut current = 0;
                 let mut builder = Some(builder);
                 let mut parent = None;
 
-                let mut read = |network_id: &[u8]| -> Result<(), Error> {
+                let mut read = |network_id: &[u8]| -> Result<(), DmError> {
                     parent = Some(network_read_into(
                         network_id,
                         connected(network_id)?,
@@ -1187,7 +1196,7 @@ where
                 if let Some(parent) = parent {
                     Ok(parent)
                 } else {
-                    Err(ErrorCode::ConstraintError.into())
+                    Err(ImStatusErrorCode::ConstraintError.into())
                 }
             }
             ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
@@ -1197,24 +1206,24 @@ where
     fn interface_enabled(
         &self,
         _ctx: impl ReadContext,
-    ) -> impl Future<Output = Result<bool, Error>> {
+    ) -> impl Future<Output = Result<bool, DmError>> {
         ready(
             self.networks
                 .access(|networks| networks.enabled())
-                .map_err(|err| -> Error { err.into() }),
+                .map_err(|err| -> DmError { err.into() }),
         )
     }
 
     fn last_networking_status(
         &self,
         _ctx: impl ReadContext,
-    ) -> impl Future<Output = Result<Nullable<NetworkCommissioningStatusEnum>, Error>> {
+    ) -> impl Future<Output = Result<Nullable<NetworkCommissioningStatusEnum>, DmError>> {
         ready((|| {
             if !self.has_networks()? {
                 return Ok(Nullable::none());
             }
 
-            self.net_ctl.last_networking_status().map(Nullable::new)
+            Ok(Nullable::new(self.net_ctl.last_networking_status()?))
         })())
     }
 
@@ -1222,32 +1231,32 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, OctetsBuilder<P>>,
-    ) -> impl Future<Output = Result<P, Error>> {
+    ) -> impl Future<Output = Result<P, DmError>> {
         ready((|| {
             if !self.has_networks()? {
                 return builder.null().map_err(Into::into);
             }
 
-            self.net_ctl.last_network_id(|network_id| {
+            Ok(self.net_ctl.last_network_id(|network_id| {
                 if let Some(network_id) = network_id {
                     Ok(builder.non_null()?.set(Octets::new(network_id))?)
                 } else {
                     Ok(builder.null()?)
                 }
-            })
+            })?)
         })())
     }
 
     fn last_connect_error_value(
         &self,
         _ctx: impl ReadContext,
-    ) -> impl Future<Output = Result<Nullable<i32>, Error>> {
+    ) -> impl Future<Output = Result<Nullable<i32>, DmError>> {
         ready((|| {
             if !self.has_networks()? {
                 return Ok(Nullable::none());
             }
 
-            self.net_ctl.last_connect_error_value().map(Nullable::new)
+            Ok(Nullable::new(self.net_ctl.last_connect_error_value()?))
         })())
     }
 
@@ -1255,7 +1264,7 @@ where
         &self,
         ctx: impl WriteContext,
         value: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Refused here if the interface cannot be disabled
         self.net_ctl.set_enabled(value)?;
 
@@ -1277,7 +1286,7 @@ where
                     Ok(())
                 });
 
-            Ok::<_, Error>(stored?)
+            Ok::<_, DmError>(stored?)
         })?;
 
         Ok(persist.run()?)
@@ -1288,7 +1297,7 @@ where
         ctx: impl InvokeContext,
         request: ScanNetworksRequest<'_>,
         response: ScanNetworksResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match self.net_ctl.net_type() {
             NetworkType::Thread => {
                 let mut builder = Some(response);
@@ -1434,7 +1443,7 @@ where
                         .end()?)
                 }
             }
-            NetworkType::Ethernet => Err(ErrorCode::InvalidAction.into()),
+            NetworkType::Ethernet => Err(ImStatusErrorCode::InvalidAction.into()),
         }
     }
 
@@ -1443,8 +1452,8 @@ where
         ctx: impl InvokeContext,
         request: AddOrUpdateWiFiNetworkRequest<'_>,
         response: NetworkConfigResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+    ) -> Result<P, DmError> {
+        let result = GenCommHandler::with_armed_failsafe(self.matter, &ctx, |_, _| {
             let ssid = request.ssid()?.0;
             let pass = request.credentials()?.0;
 
@@ -1452,7 +1461,7 @@ where
 
             let creds = WirelessCreds::Wifi { ssid, pass };
 
-            Ok::<_, Error>(
+            Ok::<_, DmError>(
                 self.networks
                     .access(|networks| networks.add_or_update(&creds)),
             )
@@ -1473,17 +1482,17 @@ where
         ctx: impl InvokeContext,
         request: AddOrUpdateThreadNetworkRequest<'_>,
         response: NetworkConfigResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+    ) -> Result<P, DmError> {
+        let result = GenCommHandler::with_armed_failsafe(self.matter, &ctx, |_, _| {
             let dataset_tlv = request.operational_dataset()?.0;
 
             if dataset_tlv.len() > MAX_DATASET_LEN {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
 
             let creds = WirelessCreds::Thread { dataset_tlv };
 
-            Ok::<_, Error>(
+            Ok::<_, DmError>(
                 self.networks
                     .access(|networks| networks.add_or_update(&creds)),
             )
@@ -1504,11 +1513,11 @@ where
         ctx: impl InvokeContext,
         request: RemoveNetworkRequest<'_>,
         response: NetworkConfigResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+    ) -> Result<P, DmError> {
+        let result = GenCommHandler::with_armed_failsafe(self.matter, &ctx, |_, _| {
             let network_id = request.network_id()?.0;
 
-            Ok::<_, Error>(self.networks.access(|networks| networks.remove(network_id)))
+            Ok::<_, DmError>(self.networks.access(|networks| networks.remove(network_id)))
         })?;
 
         let (status, _, index) = NetworkCommissioningStatusEnum::map(result)?;
@@ -1526,9 +1535,9 @@ where
         ctx: impl InvokeContext,
         request: ConnectNetworkRequest<'_>,
         mut response: ConnectNetworkResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         if request.network_id()?.0.len() > MAX_WIRELESS_NETWORK_ID_LEN {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // 0 when connecting takes no time (e.g. while commissioning over BLE): no deadline then
@@ -1543,19 +1552,19 @@ where
             NetworkType::Thread => {
                 let mut dataset_len = 0;
 
-                let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+                let result = GenCommHandler::with_armed_failsafe(self.matter, &ctx, |_, _| {
                     let network_id = request.network_id()?.0;
 
                     self.networks.access(|networks| {
-                        let mut copy = |creds: &WirelessCreds| -> Result<(), Error> {
+                        let mut copy = |creds: &WirelessCreds| -> Result<(), DmError> {
                             let WirelessCreds::Thread { dataset_tlv } = creds else {
                                 error!("Thread creds expected");
-                                return Err(ErrorCode::InvalidAction.into());
+                                return Err(ImStatusErrorCode::InvalidAction.into());
                             };
 
                             if dataset_tlv.len() > buf.len() {
                                 error!("Dataset too large");
-                                return Err(ErrorCode::ConstraintError.into());
+                                return Err(ImStatusErrorCode::ConstraintError.into());
                             }
 
                             buf[..dataset_tlv.len()].copy_from_slice(dataset_tlv);
@@ -1572,7 +1581,7 @@ where
 
                         // The result of the networks is returned inside the
                         // `Ok`, for `NetworkCommissioningStatusEnum::map`.
-                        Ok::<_, Error>(found.and_then(|index| {
+                        Ok::<_, DmError>(found.and_then(|index| {
                             // `ConnectNetwork` is a staged, fail-safe-gated
                             // change like the list mutations: flip the store
                             // to unmanaged so the `WirelessMgr` stands down
@@ -1601,24 +1610,24 @@ where
                 let mut ssid_len = 0;
                 let mut pass_len = 0;
 
-                let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+                let result = GenCommHandler::with_armed_failsafe(self.matter, &ctx, |_, _| {
                     let network_id = request.network_id()?.0;
 
                     self.networks.access(|networks| {
-                        let mut copy = |creds: &WirelessCreds| -> Result<(), Error> {
+                        let mut copy = |creds: &WirelessCreds| -> Result<(), DmError> {
                             let WirelessCreds::Wifi { ssid, pass } = creds else {
                                 error!("Wifi creds expected");
-                                return Err(ErrorCode::InvalidAction.into());
+                                return Err(ImStatusErrorCode::InvalidAction.into());
                             };
 
                             if ssid.len() > ssid_buf.len() {
                                 error!("SSID too large");
-                                return Err(ErrorCode::ConstraintError.into());
+                                return Err(ImStatusErrorCode::ConstraintError.into());
                             }
 
                             if pass.len() > pass_buf.len() {
                                 error!("Password too large");
-                                return Err(ErrorCode::ConstraintError.into());
+                                return Err(ImStatusErrorCode::ConstraintError.into());
                             }
 
                             ssid_buf[..ssid.len()].copy_from_slice(ssid);
@@ -1637,7 +1646,7 @@ where
 
                         // The result of the networks is returned inside the
                         // `Ok`, for `NetworkCommissioningStatusEnum::map`.
-                        Ok::<_, Error>(found.and_then(|index| {
+                        Ok::<_, DmError>(found.and_then(|index| {
                             // As for the Thread branch: `ConnectNetwork` is a
                             // staged, fail-safe-gated change.
                             networks.set_managed(false)?;
@@ -1658,7 +1667,7 @@ where
                 (creds, status, err_code)
             }
             NetworkType::Ethernet => {
-                return Err(ErrorCode::InvalidAction.into());
+                return Err(ImStatusErrorCode::InvalidAction.into());
             }
         };
 
@@ -1688,12 +1697,12 @@ where
         ctx: impl InvokeContext,
         request: ReorderNetworkRequest<'_>,
         response: NetworkConfigResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        let result = GenCommHandler::with_armed_failsafe_ex(self.matter, &ctx, |_, _| {
+    ) -> Result<P, DmError> {
+        let result = GenCommHandler::with_armed_failsafe(self.matter, &ctx, |_, _| {
             let index = request.network_index()? as _;
             let network_id = request.network_id()?.0;
 
-            Ok::<_, Error>(
+            Ok::<_, DmError>(
                 self.networks
                     .access(|networks| networks.reorder(index, network_id)),
             )
@@ -1715,8 +1724,8 @@ where
         _ctx: impl InvokeContext,
         _request: QueryIdentityRequest<'_>,
         _response: QueryIdentityResponseBuilder<P>,
-    ) -> impl Future<Output = Result<P, Error>> {
-        ready(Err(ErrorCode::CommandNotFound.into()))
+    ) -> impl Future<Output = Result<P, DmError>> {
+        ready(Err(ImStatusErrorCode::UnsupportedCommand.into()))
     }
 }
 
@@ -1746,10 +1755,10 @@ impl<N, T> defmt::Format for NetCommHandler<'_, N, T> {
 /// Write one scan result into the array of a `ScanNetworksResponse` with `f`.
 ///
 /// If the result does not fit, remove what `f` wrote and return `false`.
-fn push_scan_result<P, F>(parent: &mut P, f: F) -> Result<bool, Error>
+fn push_scan_result<P, F>(parent: &mut P, f: F) -> Result<bool, DmError>
 where
     P: TLVBuilderParent,
-    F: FnOnce(&mut P) -> Result<(), Error>,
+    F: FnOnce(&mut P) -> Result<(), DmError>,
 {
     let pos = parent.writer().get_tail();
 
@@ -1757,7 +1766,7 @@ where
         Ok(()) if parent.writer().available_space().len() >= SCAN_RESPONSE_TLV_RESERVE_SIZE => {
             Ok(true)
         }
-        Err(e) if e.code() != ErrorCode::NoSpace => Err(e),
+        Err(e) if e.code() != DmErrorCode::TlvNoSpace => Err(e),
         _ => {
             parent.writer().rewind_to(pos);
             Ok(false)
@@ -1879,7 +1888,7 @@ mod tests {
         ] {
             assert_eq!(
                 check_wifi_creds(ssid, pass).unwrap_err().code(),
-                ErrorCode::ConstraintError
+                ImStatusErrorCode::ConstraintError.into()
             );
         }
     }

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,10 +26,10 @@ use core::future::Future;
 use crate::dm::clusters::decl::camera_av_stream_management as decl;
 use crate::dm::clusters::decl::globals::StreamUsageEnum;
 use crate::dm::{
-    ArrayAttributeRead, AttrChangeNotifier, Cluster, Dataver, EndptId, HandlerContext,
-    InvokeContext, ReadContext, WriteContext,
+    ArrayAttributeRead, AttrChangeNotifier, Cluster, Dataver, DmError, EndptId, HandlerContext,
+    InvokeContext, ReadContext, RunError, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{TLVBuilderParent, TlvError, ToTLVArrayBuilder, ToTLVBuilder};
 use crate::utils::storage::Vec;
 use crate::utils::sync::blocking::Mutex;
@@ -274,7 +274,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> AudioAvStreamHandler<'a, H, NA>
         self.endpoint_id
     }
 
-    pub async fn allocate_stream(&self, params: &AudioStreamParams) -> Result<u16, Error> {
+    pub async fn allocate_stream(&self, params: &AudioStreamParams) -> Result<u16, DmError> {
         let priorities = self.get_seeded_priorities();
         validate_audio_allocate(params, &self.config.mic_capabilities, &priorities)?;
 
@@ -295,26 +295,26 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> AudioAvStreamHandler<'a, H, NA>
         Ok(stream.audio_stream_id)
     }
 
-    pub async fn deallocate_stream(&self, audio_stream_id: u16) -> Result<(), Error> {
+    pub async fn deallocate_stream(&self, audio_stream_id: u16) -> Result<(), DmError> {
         self.with_state(|s| s.table.can_deallocate(audio_stream_id))?;
         self.hooks
             .on_audio_deallocated(audio_stream_id)
             .await
-            .map_err(Error::from)?;
+            .map_err(DmError::from)?;
         self.with_state_mut(|s| s.table.deallocate(audio_stream_id))?;
         self.dataver.changed();
         self.notify_change.notify();
         Ok(())
     }
 
-    pub fn acquire_audio(&self, audio_stream_id: u16) -> Result<(), Error> {
+    pub fn acquire_audio(&self, audio_stream_id: u16) -> Result<(), DmError> {
         self.with_state_mut(|s| s.table.acquire(audio_stream_id))?;
         self.dataver.changed();
         self.notify_change.notify();
         Ok(())
     }
 
-    pub fn release_audio(&self, audio_stream_id: u16) -> Result<(), Error> {
+    pub fn release_audio(&self, audio_stream_id: u16) -> Result<(), DmError> {
         self.with_state_mut(|s| s.table.release(audio_stream_id))?;
         self.dataver.changed();
         self.notify_change.notify();
@@ -322,7 +322,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> AudioAvStreamHandler<'a, H, NA>
     }
 
     /// Background notification loop forwarding out-of-band audio allocation changes to Matter subscribers.
-    pub async fn run_notify(&self, notifier: impl AttrChangeNotifier) -> Result<(), Error> {
+    pub async fn run_notify(&self, notifier: impl AttrChangeNotifier) -> Result<(), RunError> {
         loop {
             self.notify_change.wait().await;
             notifier.notify_attr_changed(
@@ -334,7 +334,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> AudioAvStreamHandler<'a, H, NA>
     }
 
     /// Pre-seeds an audio stream into `AllocatedAudioStreams` at boot without calling hooks.
-    pub fn add_preallocated_audio(&self, stream: AudioStream) -> Result<u16, Error> {
+    pub fn add_preallocated_audio(&self, stream: AudioStream) -> Result<u16, DmError> {
         let id = self.with_state_mut(|s| s.table.add_preallocated(stream))?;
         self.dataver.changed();
         Ok(id)
@@ -393,8 +393,8 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> AudioAvStreamHandler<'a, H, NA>
     }
 
     #[inline]
-    fn validate<T>(&self, field: Result<T, TlvError>) -> Result<T, Error> {
-        field.map_err(|_| ErrorCode::ConstraintError.into())
+    fn validate<T>(&self, field: Result<T, TlvError>) -> Result<T, DmError> {
+        field.map_err(|_| ImStatusErrorCode::ConstraintError.into())
     }
 }
 
@@ -411,15 +411,15 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         self.dataver.changed();
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         self.run_notify(ctx).await
     }
 
-    async fn max_content_buffer_size(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    async fn max_content_buffer_size(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.config.max_content_buffer_size)
     }
 
-    async fn max_network_bandwidth(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    async fn max_network_bandwidth(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.config.max_network_bandwidth)
     }
 
@@ -430,7 +430,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
             ToTLVArrayBuilder<P, StreamUsageEnum>,
             ToTLVBuilder<P, StreamUsageEnum>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         read_enum_array(builder, self.config.supported_stream_usages)
     }
 
@@ -441,7 +441,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
             ToTLVArrayBuilder<P, StreamUsageEnum>,
             ToTLVBuilder<P, StreamUsageEnum>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let prios = self.get_seeded_priorities();
         read_enum_array(builder, &prios)
     }
@@ -450,7 +450,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         &self,
         _ctx: impl ReadContext,
         builder: AudioCapabilitiesStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         write_audio_capabilities(builder, &self.config.mic_capabilities)
     }
 
@@ -458,14 +458,14 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         &self,
         _ctx: impl ReadContext,
         builder: AudioCapabilitiesStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         write_audio_capabilities(builder, &self.config.speaker_capabilities)
     }
 
     async fn two_way_talk_support(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<TwoWayTalkSupportTypeEnum, Error> {
+    ) -> Result<TwoWayTalkSupportTypeEnum, DmError> {
         Ok(self.config.two_way_talk)
     }
 
@@ -473,7 +473,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<AudioStreamStructArrayBuilder<P>, AudioStreamStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let snapshot = self.with_state(|s| s.table.snapshot());
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
@@ -484,7 +484,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(s) = snapshot.get(idx as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 write_audio_stream(b, s)
             }
@@ -492,39 +492,39 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         }
     }
 
-    async fn speaker_muted(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    async fn speaker_muted(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         Ok(self.speaker_muted())
     }
 
-    async fn speaker_volume_level(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn speaker_volume_level(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.speaker_volume())
     }
 
-    async fn speaker_max_level(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn speaker_max_level(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.config.speaker_level.max_level)
     }
 
-    async fn speaker_min_level(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn speaker_min_level(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.config.speaker_level.min_level)
     }
 
-    async fn microphone_muted(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    async fn microphone_muted(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         Ok(self.mic_muted())
     }
 
-    async fn microphone_volume_level(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn microphone_volume_level(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.mic_volume())
     }
 
-    async fn microphone_max_level(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn microphone_max_level(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.config.mic_level.max_level)
     }
 
-    async fn microphone_min_level(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn microphone_min_level(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.config.mic_level.min_level)
     }
 
-    async fn set_speaker_muted(&self, ctx: impl WriteContext, value: bool) -> Result<(), Error> {
+    async fn set_speaker_muted(&self, ctx: impl WriteContext, value: bool) -> Result<(), DmError> {
         let v = self.with_state(|s| s.volume);
         self.hooks
             .on_volume_or_mute_changed(v.mic_muted, v.mic_volume, value, v.speaker_volume)
@@ -539,9 +539,9 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         &self,
         ctx: impl WriteContext,
         value: u8,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.config.speaker_level.is_valid(value) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         let v = self.with_state(|s| s.volume);
         self.hooks
@@ -553,7 +553,11 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         Ok(())
     }
 
-    async fn set_microphone_muted(&self, ctx: impl WriteContext, value: bool) -> Result<(), Error> {
+    async fn set_microphone_muted(
+        &self,
+        ctx: impl WriteContext,
+        value: bool,
+    ) -> Result<(), DmError> {
         let v = self.with_state(|s| s.volume);
         self.hooks
             .on_volume_or_mute_changed(value, v.mic_volume, v.speaker_muted, v.speaker_volume)
@@ -568,9 +572,9 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         &self,
         ctx: impl WriteContext,
         value: u8,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.config.mic_level.is_valid(value) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         let v = self.with_state(|s| s.volume);
         self.hooks
@@ -587,7 +591,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         _ctx: impl InvokeContext,
         request: AudioStreamAllocateRequest<'_>,
         response: AudioStreamAllocateResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let params = AudioStreamParams::new(
             self.validate(request.stream_usage())?,
             self.validate(request.audio_codec())?,
@@ -604,7 +608,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         &self,
         _ctx: impl InvokeContext,
         request: AudioStreamDeallocateRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let stream_id = self.validate(request.audio_stream_id())?;
         self.deallocate_stream(stream_id).await
     }
@@ -614,24 +618,24 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         _ctx: impl InvokeContext,
         _request: decl::VideoStreamAllocateRequest<'_>,
         _response: decl::VideoStreamAllocateResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_video_stream_modify(
         &self,
         _ctx: impl InvokeContext,
         _request: decl::VideoStreamModifyRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_video_stream_deallocate(
         &self,
         _ctx: impl InvokeContext,
         _request: decl::VideoStreamDeallocateRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_snapshot_stream_allocate<P: TLVBuilderParent>(
@@ -639,34 +643,34 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         _ctx: impl InvokeContext,
         _request: decl::SnapshotStreamAllocateRequest<'_>,
         _response: decl::SnapshotStreamAllocateResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_snapshot_stream_modify(
         &self,
         _ctx: impl InvokeContext,
         _request: decl::SnapshotStreamModifyRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_snapshot_stream_deallocate(
         &self,
         _ctx: impl InvokeContext,
         _request: decl::SnapshotStreamDeallocateRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_set_stream_priorities(
         &self,
         ctx: impl InvokeContext,
         request: SetStreamPrioritiesRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let any_allocated = self.with_state(|s| !s.table.is_empty());
         if any_allocated {
-            return Err(ErrorCode::InvalidInState.into());
+            return Err(ImStatusErrorCode::InvalidInState.into());
         }
         let priorities = self.validate(request.stream_priorities())?;
         let new_prios = build_stream_priorities(
@@ -686,8 +690,8 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> ClusterAsyncHandler
         _ctx: impl InvokeContext,
         _request: decl::CaptureSnapshotRequest<'_>,
         _response: decl::CaptureSnapshotResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 }
 
@@ -865,7 +869,7 @@ mod tests {
             // Assert
             assert_eq!(
                 rejected.unwrap_err().code(),
-                ErrorCode::DynamicConstraintError
+                ImStatusErrorCode::DynamicConstraintError.into()
             );
             assert_eq!(allocated_id, 1);
             assert_eq!(handler.hooks().allocated.get(), 1);
@@ -948,8 +952,14 @@ mod tests {
             let freed = handler.deallocate_stream(id).await;
 
             // Assert
-            assert_eq!(overflow.unwrap_err().code(), ErrorCode::ResourceExhausted);
-            assert_eq!(still_blocked.unwrap_err().code(), ErrorCode::InvalidInState);
+            assert_eq!(
+                overflow.unwrap_err().code(),
+                ImStatusErrorCode::ResourceExhausted.into()
+            );
+            assert_eq!(
+                still_blocked.unwrap_err().code(),
+                ImStatusErrorCode::InvalidInState.into()
+            );
             assert!(freed.is_ok());
         });
     }
@@ -980,7 +990,10 @@ mod tests {
             let freed = handler.deallocate_stream(id).await;
 
             // Assert
-            assert_eq!(blocked.unwrap_err().code(), ErrorCode::InvalidInState);
+            assert_eq!(
+                blocked.unwrap_err().code(),
+                ImStatusErrorCode::InvalidInState.into()
+            );
             assert!(freed.is_ok());
             assert_eq!(handler.hooks().deallocated.get(), id);
         });
@@ -1005,7 +1018,10 @@ mod tests {
                 ))
                 .await
                 .unwrap_err();
-            assert_eq!(internal_err.code(), ErrorCode::ConstraintError);
+            assert_eq!(
+                internal_err.code(),
+                ImStatusErrorCode::ConstraintError.into()
+            );
 
             // 2. Usage not in StreamUsagePriorities must be rejected with InvalidInState
             let not_in_prios = handler
@@ -1016,7 +1032,10 @@ mod tests {
                 ))
                 .await
                 .unwrap_err();
-            assert_eq!(not_in_prios.code(), ErrorCode::InvalidInState);
+            assert_eq!(
+                not_in_prios.code(),
+                ImStatusErrorCode::InvalidInState.into()
+            );
         });
     }
 
@@ -1244,7 +1263,7 @@ mod tests {
 
         // Cannot deallocate referenced stream
         let err = table.deallocate(id).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidInState);
+        assert_eq!(err.code(), ImStatusErrorCode::InvalidInState.into());
 
         table.release(id).unwrap();
         assert_eq!(table.get(id).unwrap().reference_count, 0);
@@ -1255,7 +1274,7 @@ mod tests {
 
         // Deallocating non-existent returns NotFound
         let err = table.deallocate(id).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::NotFound);
+        assert_eq!(err.code(), ImStatusErrorCode::NotFound.into());
     }
 
     #[test]
@@ -1357,7 +1376,7 @@ mod tests {
         );
         assert!(table.create(&params1).is_ok());
         let err = table.create(&params2).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ResourceExhausted);
+        assert_eq!(err.code(), ImStatusErrorCode::ResourceExhausted.into());
     }
 
     #[test]
@@ -1385,7 +1404,7 @@ mod tests {
             handler.hooks().should_fail_deallocate.set(true);
 
             let err = handler.deallocate_stream(id).await.unwrap_err();
-            assert_eq!(err.code(), ErrorCode::Failure);
+            assert_eq!(err.code(), ImStatusErrorCode::Failure.into());
 
             // Stream must still be present in table because hook failed
             assert_eq!(handler.audio_streams().len(), 1);
@@ -1428,7 +1447,7 @@ mod tests {
             assert_eq!(id, 10);
 
             let err = handler.deallocate_stream(id).await.unwrap_err();
-            assert_eq!(err.code(), ErrorCode::DynamicConstraintError);
+            assert_eq!(err.code(), ImStatusErrorCode::DynamicConstraintError.into());
 
             // Stream must remain allocated
             assert_eq!(handler.audio_streams().len(), 1);
@@ -1554,7 +1573,7 @@ mod tests {
             assert_eq!(successes, 2, "exactly 2 streams must fit in capacity 2");
             assert_eq!(failures, 1, "excess allocation must fail");
             for err in results.iter().filter_map(|r| r.as_ref().err()) {
-                assert_eq!(err.code(), ErrorCode::ResourceExhausted);
+                assert_eq!(err.code(), ImStatusErrorCode::ResourceExhausted.into());
             }
 
             let streams = handler.audio_streams();

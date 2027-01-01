@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -35,7 +35,7 @@ use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_ROOT_NODE;
 use rs_matter::dm::networks::wireless::{NoopWirelessNetCtl, WifiNetworks};
 use rs_matter::dm::{
-    Async, AsyncHandler, ChainedHandler, DataModel, Dataver, EmptyHandler, Endpoint,
+    Async, AsyncHandler, ChainedHandler, DataModel, Dataver, DmError, EmptyHandler, Endpoint,
     HandlerContext, LifecycleOp, Node,
 };
 use rs_matter::error::Error;
@@ -305,7 +305,7 @@ fn lifecycle(
     policy: &dyn CommPolicy,
     wifi: &mut WifiNetworks<2>,
     op: LifecycleOp,
-) -> Result<(), Error> {
+) -> Result<(), DmError> {
     let crypto = test_only_crypto();
     let mut rand = crypto.rand()?;
     let buffers: MatterBuffers = MatterBuffers::new();

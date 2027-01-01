@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -121,13 +121,13 @@
 
 use crate::dm::EndptId;
 use crate::dm::{
-    ArrayAttributeRead, AttrChangeNotifier, AttrId, Cluster, Dataver, HandlerContext,
-    InvokeContext, LifecycleOp,
+    ArrayAttributeRead, AttrChangeNotifier, AttrId, Cluster, Dataver, DmError, HandlerContext,
+    InvokeContext, LifecycleOp, RunError,
 };
 
 use crate::dm::clusters::app::deferred_persist::DeferredPersist;
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStoreAccess, Persist};
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStoreAccess, Persist, PersistError};
 use crate::tlv::TLVBuilderParent;
 use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::MaybeSendSync;
@@ -505,7 +505,7 @@ where
 /// there is no reason to implement it by hand.
 pub trait ChangeToModeResponseWriter<P> {
     /// Emit `Status` and `StatusText` and close the response struct.
-    fn write_response(self, status: u8, text: Option<&str>) -> Result<P, Error>;
+    fn write_response(self, status: u8, text: Option<&str>) -> Result<P, DmError>;
 }
 
 /// The handler for the Mode Base derived Matter clusters.
@@ -590,7 +590,7 @@ where
     }
 
     /// Restore the persisted `CurrentMode`, if any.
-    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         if let Some(mode) = Persist::new(kv).load_tlv::<ModeId>(self.kv_key)? {
             self.current_mode.lock(|current| *current = mode);
         }
@@ -599,14 +599,14 @@ where
     }
 
     /// Save `CurrentMode` now.
-    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         self.persist.clear();
 
-        Ok(Persist::new(kv).store_tlv(self.kv_key, self.current_mode())?)
+        Persist::new(kv).store_tlv(self.kv_key, self.current_mode())
     }
 
     /// Persist `CurrentMode` once it has settled. Never returns.
-    pub async fn process_run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    pub async fn process_run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         self.persist
             .run(H::PERSIST_DELAY_MS, || self.save(ctx.kv()))
             .await;
@@ -670,7 +670,7 @@ where
     pub fn read_supported_modes<P>(
         &self,
         builder: ArrayAttributeRead<ModeOptionStructArrayBuilder<P>, ModeOptionStructBuilder<P>>,
-    ) -> Result<P, Error>
+    ) -> Result<P, DmError>
     where
         P: TLVBuilderParent,
     {
@@ -686,7 +686,7 @@ where
             }
             ArrayAttributeRead::ReadOne(index, item) => {
                 let Some(option) = modes.get(index as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
 
                 Self::write_option(item, option)
@@ -699,7 +699,7 @@ where
     fn write_option<P>(
         builder: ModeOptionStructBuilder<P>,
         option: &Mode<'_, H::ModeTag>,
-    ) -> Result<P, Error>
+    ) -> Result<P, DmError>
     where
         P: TLVBuilderParent,
     {
@@ -732,7 +732,7 @@ where
         ctx: impl InvokeContext,
         new_mode: ModeId,
         response: B,
-    ) -> Result<P, Error>
+    ) -> Result<P, DmError>
     where
         P: TLVBuilderParent,
         B: ChangeToModeResponseWriter<P>,
@@ -767,7 +767,7 @@ where
         &self,
         ctx: impl HandlerContext,
         op: LifecycleOp,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         match op {
             LifecycleOp::Startup => {
                 self.validate();
@@ -944,10 +944,10 @@ macro_rules! derived_mode_cluster {
             };
             use crate::dm::{
                 ArrayAttributeRead, Cluster, HandlerContext, InvokeContext, LifecycleOp,
-                ReadContext,
+                ReadContext, RunError,
             };
 
-            use crate::error::Error;
+            use crate::dm::DmError;
             use crate::tlv::TLVBuilderParent;
             use crate::with;
 
@@ -996,7 +996,7 @@ macro_rules! derived_mode_cluster {
             where
                 P: TLVBuilderParent,
             {
-                fn write_response(self, status: u8, text: Option<&str>) -> Result<P, Error> {
+                fn write_response(self, status: u8, text: Option<&str>) -> Result<P, DmError> {
                     Ok(self.status(status)?.status_text(text)?.end()?)
                 }
             }
@@ -1019,14 +1019,14 @@ macro_rules! derived_mode_cluster {
                     &self,
                     ctx: impl HandlerContext,
                     op: LifecycleOp,
-                ) -> Result<(), Error> {
+                ) -> Result<(), DmError> {
                     self.process_lifecycle(ctx, op)
                 }
 
                 fn run(
                     &self,
                     ctx: impl HandlerContext,
-                ) -> impl core::future::Future<Output = Result<(), Error>> {
+                ) -> impl core::future::Future<Output = Result<(), RunError>> {
                     self.process_run(ctx)
                 }
 
@@ -1037,11 +1037,11 @@ macro_rules! derived_mode_cluster {
                         ModeOptionStructArrayBuilder<P>,
                         ModeOptionStructBuilder<P>,
                     >,
-                ) -> Result<P, Error> {
+                ) -> Result<P, DmError> {
                     self.read_supported_modes(builder)
                 }
 
-                fn current_mode(&self, _ctx: impl ReadContext) -> Result<ModeId, Error> {
+                fn current_mode(&self, _ctx: impl ReadContext) -> Result<ModeId, DmError> {
                     Ok(ModeHandler::current_mode(self))
                 }
 
@@ -1050,7 +1050,7 @@ macro_rules! derived_mode_cluster {
                     ctx: impl InvokeContext,
                     request: ChangeToModeRequest<'_>,
                     response: ChangeToModeResponseBuilder<P>,
-                ) -> Result<P, Error> {
+                ) -> Result<P, DmError> {
                     self.process_change_to_mode(ctx, request.new_mode()?, response)
                 }
             }
@@ -1063,10 +1063,10 @@ macro_rules! derived_mode_cluster {
             use crate::dm::clusters::decl::globals::{
                 ModeOptionStructArrayBuilder, ModeOptionStructBuilder,
             };
+            use crate::dm::DmError;
             use crate::dm::{
-                ArrayAttributeRead, Cluster, HandlerContext, LifecycleOp, ReadContext,
+                ArrayAttributeRead, Cluster, HandlerContext, LifecycleOp, ReadContext, RunError,
             };
-            use crate::error::Error;
             use crate::tlv::TLVBuilderParent;
             use crate::with;
 
@@ -1116,14 +1116,14 @@ macro_rules! derived_mode_cluster {
                     &self,
                     ctx: impl HandlerContext,
                     op: LifecycleOp,
-                ) -> Result<(), Error> {
+                ) -> Result<(), DmError> {
                     self.process_lifecycle(ctx, op)
                 }
 
                 fn run(
                     &self,
                     ctx: impl HandlerContext,
-                ) -> impl core::future::Future<Output = Result<(), Error>> {
+                ) -> impl core::future::Future<Output = Result<(), RunError>> {
                     self.process_run(ctx)
                 }
 
@@ -1134,11 +1134,11 @@ macro_rules! derived_mode_cluster {
                         ModeOptionStructArrayBuilder<P>,
                         ModeOptionStructBuilder<P>,
                     >,
-                ) -> Result<P, Error> {
+                ) -> Result<P, DmError> {
                     self.read_supported_modes(builder)
                 }
 
-                fn current_mode(&self, _ctx: impl ReadContext) -> Result<ModeId, Error> {
+                fn current_mode(&self, _ctx: impl ReadContext) -> Result<ModeId, DmError> {
                     Ok(ModeHandler::current_mode(self))
                 }
             }

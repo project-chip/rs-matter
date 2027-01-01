@@ -22,14 +22,14 @@ use core::num::NonZeroU8;
 use crate::acl::Accessor;
 use crate::crypto::AEAD_CANON_KEY_LEN;
 use crate::dm::{
-    ArrayAttributeRead, ArrayAttributeWrite, Cluster, Dataver, InvokeContext, ReadContext,
+    ArrayAttributeRead, ArrayAttributeWrite, Cluster, Dataver, DmError, InvokeContext, ReadContext,
     WriteContext,
 };
-use crate::error::{Error, ErrorCode};
 use crate::fabric::{
     FabricPersist, GroupKeyMapping, MAX_GROUPS_PER_FABRIC, MAX_GROUP_KEYS_PER_FABRIC,
 };
 use crate::group_keys::{GroupEpochKeyEntry, GroupKeySet, GROUP_MAX_EPOCH_KEYS};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{Nullable, Octets, TLVArray, TLVBuilderParent};
 use crate::{with, Matter};
 use rs_matter_node::Transaction as _;
@@ -82,7 +82,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<GroupKeyMapStructArrayBuilder<P>, GroupKeyMapStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let attr = ctx.attr();
 
         ctx.transaction_id().with_state(self.matter, |state| {
@@ -120,7 +120,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                         index -= fabric.groups().key_map_iter().count();
                     }
 
-                    Err(ErrorCode::ConstraintError.into())
+                    Err(ImStatusErrorCode::ConstraintError.into())
                 }
                 ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
             }
@@ -135,7 +135,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
             GroupInfoMapStructArrayBuilder<P>,
             GroupInfoMapStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let attr = ctx.attr();
 
         ctx.transaction_id().with_state(self.matter, |state| {
@@ -168,7 +168,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                 }
                 ArrayAttributeRead::ReadOne(index, builder) => {
                     let Some((fab_idx, entry)) = entries.nth(index as usize) else {
-                        return Err(ErrorCode::ConstraintError.into());
+                        return Err(ImStatusErrorCode::ConstraintError.into());
                     };
                     let mut endpoints_builder = builder.group_id(entry.group_id)?.endpoints()?;
                     for &ep in entry.endpoints.iter() {
@@ -194,19 +194,19 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
             GroupInfoMapStructArrayBuilder<P>,
             GroupInfoMapStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(builder) => Ok(builder.end()?),
-            ArrayAttributeRead::ReadOne(_, _) => Err(ErrorCode::ConstraintError.into()),
+            ArrayAttributeRead::ReadOne(_, _) => Err(ImStatusErrorCode::ConstraintError.into()),
             ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
     }
 
-    fn max_groups_per_fabric(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn max_groups_per_fabric(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(MAX_GROUPS_PER_FABRIC as _)
     }
 
-    fn max_group_keys_per_fabric(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn max_group_keys_per_fabric(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         // +1 for IPK (key set 0)
         Ok(MAX_GROUP_KEYS_PER_FABRIC as u16 + 1)
     }
@@ -215,8 +215,9 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         &self,
         ctx: impl WriteContext,
         value: ArrayAttributeWrite<TLVArray<'_, GroupKeyMapStruct<'_>>, GroupKeyMapStruct<'_>>,
-    ) -> Result<(), Error> {
-        let fab_idx = NonZeroU8::new(ctx.attr().fab_idx).ok_or(ErrorCode::UnsupportedAccess)?;
+    ) -> Result<(), DmError> {
+        let fab_idx =
+            NonZeroU8::new(ctx.attr().fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess)?;
 
         let mut persist = FabricPersist::new(ctx.kv());
 
@@ -235,12 +236,12 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                             // holds for the per-entry appends below, which is how chip-tool
                             // actually writes a list (an empty replacement, then one append
                             // per entry)
-                            return Err(ErrorCode::Failure.into());
+                            return Err(ImStatusErrorCode::Failure.into());
                         }
                         let entry = entry?;
                         // GroupKeySetID must not be 0
                         if entry.group_key_set_id()? == 0 {
-                            return Err(ErrorCode::ConstraintError.into());
+                            return Err(ImStatusErrorCode::ConstraintError.into());
                         }
                     }
 
@@ -258,7 +259,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                 ArrayAttributeWrite::Add(entry) => {
                     // GroupKeySetID must not be 0
                     if entry.group_key_set_id()? == 0 {
-                        return Err(ErrorCode::ConstraintError.into());
+                        return Err(ImStatusErrorCode::ConstraintError.into());
                     }
 
                     // `key_map_add` fails only when the map is full. That is
@@ -269,15 +270,17 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                     fabric
                         .groups_mut()
                         .key_map_add(GroupKeyMapping {
-                            group_id: entry.group_id().map_err(|_| ErrorCode::InvalidCommand)?,
+                            group_id: entry
+                                .group_id()
+                                .map_err(|_| ImStatusErrorCode::InvalidCommand)?,
                             group_key_set_id: entry
                                 .group_key_set_id()
-                                .map_err(|_| ErrorCode::InvalidCommand)?,
+                                .map_err(|_| ImStatusErrorCode::InvalidCommand)?,
                         })
-                        .map_err(|_| ErrorCode::Failure)?;
+                        .map_err(|_| ImStatusErrorCode::Failure)?;
                 }
                 _ => {
-                    return Err(ErrorCode::InvalidAction.into());
+                    return Err(ImStatusErrorCode::InvalidAction.into());
                 }
             }
 
@@ -290,7 +293,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
             self.matter.transport().notify_groups_changed();
 
-            Ok(())
+            Ok::<_, DmError>(())
         })?;
 
         Ok(persist.run()?)
@@ -300,7 +303,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: KeySetWriteRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
         let key_set = request.group_key_set()?;
 
@@ -309,7 +312,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
         // The `CacheAndSync` feature is not supported
         if group_key_security_policy != GroupKeySecurityPolicyEnum::TrustFirst {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         // Parse nullable epoch keys and start times
@@ -322,22 +325,22 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
         // Validate EpochKey0 must not be null
         let Some(epoch_key_0_val) = epoch_key_0.as_opt_ref() else {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         };
 
         // Validate EpochStartTime0 must not be null
         let Some(&epoch_start_time_0_val) = epoch_start_time_0.as_opt_ref() else {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         };
 
         // Validate EpochStartTime0 must not be 0
         if epoch_start_time_0_val == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         // Validate EpochKey0 length must be 16
         if epoch_key_0_val.0.len() != AEAD_CANON_KEY_LEN {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let has_epoch_key_1 = epoch_key_1.as_opt_ref().is_some();
@@ -345,7 +348,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
         // If one of key1/time1 is present, both must be present
         if has_epoch_key_1 != has_epoch_start_time_1 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         let mut entry = GroupKeySet {
@@ -361,11 +364,11 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         };
         key0.epoch_key
             .try_load_from_slice(epoch_key_0_val.0)
-            .map_err(|_| ErrorCode::ConstraintError)?;
+            .map_err(|_| ImStatusErrorCode::ConstraintError)?;
         entry
             .epoch_keys
             .push(key0)
-            .map_err(|_| Error::from(ErrorCode::ConstraintError))?;
+            .map_err(|_| ImStatusErrorCode::ConstraintError)?;
 
         if has_epoch_key_1 {
             let epoch_key_1_val = epoch_key_1.as_opt_ref().unwrap();
@@ -373,12 +376,12 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
             // Validate key length
             if epoch_key_1_val.0.len() != AEAD_CANON_KEY_LEN {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
 
             // Validate time1 > time0
             if epoch_start_time_1_val <= epoch_start_time_0_val {
-                return Err(ErrorCode::InvalidCommand.into());
+                return Err(ImStatusErrorCode::InvalidCommand.into());
             }
 
             let mut key1 = GroupEpochKeyEntry {
@@ -387,18 +390,18 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
             };
             key1.epoch_key
                 .try_load_from_slice(epoch_key_1_val.0)
-                .map_err(|_| ErrorCode::ConstraintError)?;
+                .map_err(|_| ImStatusErrorCode::ConstraintError)?;
             entry
                 .epoch_keys
                 .push(key1)
-                .map_err(|_| Error::from(ErrorCode::ConstraintError))?;
+                .map_err(|_| ImStatusErrorCode::ConstraintError)?;
 
             // Check epoch key 2
             let has_epoch_key_2 = epoch_key_2.as_opt_ref().is_some();
             let has_epoch_start_time_2 = epoch_start_time_2.as_opt_ref().is_some();
 
             if has_epoch_key_2 != has_epoch_start_time_2 {
-                return Err(ErrorCode::InvalidCommand.into());
+                return Err(ImStatusErrorCode::InvalidCommand.into());
             }
 
             if has_epoch_key_2 {
@@ -407,12 +410,12 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
                 // Validate key length
                 if epoch_key_2_val.0.len() != AEAD_CANON_KEY_LEN {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 }
 
                 // Validate time2 > time1
                 if epoch_start_time_2_val <= epoch_start_time_1_val {
-                    return Err(ErrorCode::InvalidCommand.into());
+                    return Err(ImStatusErrorCode::InvalidCommand.into());
                 }
 
                 let mut key2 = GroupEpochKeyEntry {
@@ -421,11 +424,11 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                 };
                 key2.epoch_key
                     .try_load_from_slice(epoch_key_2_val.0)
-                    .map_err(|_| ErrorCode::ConstraintError)?;
+                    .map_err(|_| ImStatusErrorCode::ConstraintError)?;
                 entry
                     .epoch_keys
                     .push(key2)
-                    .map_err(|_| Error::from(ErrorCode::ConstraintError))?;
+                    .map_err(|_| ImStatusErrorCode::ConstraintError)?;
             }
         } else {
             // If key1 not present, key2 must not be present either
@@ -433,7 +436,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
             let has_epoch_start_time_2 = epoch_start_time_2.as_opt_ref().is_some();
 
             if has_epoch_key_2 || has_epoch_start_time_2 {
-                return Err(ErrorCode::InvalidCommand.into());
+                return Err(ImStatusErrorCode::InvalidCommand.into());
             }
         }
 
@@ -460,7 +463,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                 self.matter.transport().notify_groups_changed();
             }
 
-            Ok(())
+            Ok::<_, DmError>(())
         })?;
 
         ctx.notify_own_cluster_changed();
@@ -473,7 +476,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         ctx: impl InvokeContext,
         request: KeySetReadRequest<'_>,
         response: KeySetReadResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
         let group_key_set_id = request.group_key_set_id()?;
 
@@ -496,7 +499,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                 let entry = fabric
                     .groups()
                     .key_set_get(group_key_set_id)
-                    .ok_or(ErrorCode::NotFound)?;
+                    .ok_or(ImStatusErrorCode::NotFound)?;
 
                 // The policy is stored as its `u8` discriminant; anything else means the
                 // persisted key set is corrupted
@@ -507,7 +510,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                     v if v == GroupKeySecurityPolicyEnum::CacheAndSync as u8 => {
                         GroupKeySecurityPolicyEnum::CacheAndSync
                     }
-                    _ => Err(ErrorCode::InvalidState)?,
+                    _ => Err(ImStatusErrorCode::Failure)?,
                 };
 
                 let mut epoch_start_times = [None; GROUP_MAX_EPOCH_KEYS];
@@ -515,7 +518,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
                     *start_time = Some(key.epoch_start_time);
                 }
 
-                Ok::<_, Error>((group_key_security_policy, epoch_start_times))
+                Ok::<_, DmError>((group_key_security_policy, epoch_start_times))
             })?;
 
         // The epoch keys are always null, the start times are preserved.
@@ -540,13 +543,13 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: KeySetRemoveRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
         let group_key_set_id = request.group_key_set_id()?;
 
         // KeySetRemove of ID 0 (IPK) is not allowed
         if group_key_set_id == 0 {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         let mut persist = FabricPersist::new(ctx.kv());
@@ -565,7 +568,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
             self.matter.transport().notify_groups_changed();
 
-            Ok(())
+            Ok::<_, DmError>(())
         })?;
 
         ctx.notify_own_cluster_changed();
@@ -577,7 +580,7 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         response: KeySetReadAllIndicesResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
 
         ctx.transaction_id().with_state(self.matter, |state| {

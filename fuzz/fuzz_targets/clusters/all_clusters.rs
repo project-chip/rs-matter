@@ -104,8 +104,7 @@ use rs_matter::dm::devices::{
     DEV_TYPE_POWER_SOURCE, DEV_TYPE_ROOM_AIR_CONDITIONER, DEV_TYPE_ROOT_NODE,
 };
 use rs_matter::dm::endpoints::EthSysHandlerBuilder;
-use rs_matter::dm::{Async, Cluster, Dataver, Endpoint, Node};
-use rs_matter::error::Error;
+use rs_matter::dm::{Async, Cluster, Dataver, DmError, Endpoint, Node};
 use rs_matter::im::FabricIndex;
 use rs_matter::persist::VENDOR_KEYS_START;
 use rs_matter::tlv::TLVArray;
@@ -661,7 +660,7 @@ impl ModeSelectHooks for Patterns {
         PATTERNS
     }
 
-    fn change_to_mode(&self, mode: mode_select::ModeId) -> Result<(), Error> {
+    fn change_to_mode(&self, mode: mode_select::ModeId) -> Result<(), DmError> {
         self.0.lock(|current| *current = mode);
 
         Ok(())
@@ -754,7 +753,12 @@ impl DiagLogs for Logs {
         Self::log(intent).map(|log| log.len() as u64)
     }
 
-    async fn read(&self, intent: IntentEnum, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+    async fn read(
+        &self,
+        intent: IntentEnum,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, DmError> {
         let log = Self::log(intent).unwrap_or_default();
         let rest = log.get(offset as usize..).unwrap_or_default();
         let len = rest.len().min(buf.len());

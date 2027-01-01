@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -36,6 +36,7 @@ use crate::dm::clusters::net_comm::{
 use crate::dm::clusters::wifi_diag::{SecurityTypeEnum, WiFiVersionEnum, WifiDiag, WirelessDiag};
 use crate::dm::networks::wifi::band::{band_and_channel, signal_strength_to_rssi};
 use crate::dm::networks::NetChangeNotif;
+use crate::dm::DmError;
 use crate::error::{Error, ErrorCode};
 use crate::tlv::Nullable;
 use crate::utils::futures::{select, select3, Either, Either3};
@@ -412,7 +413,7 @@ impl NetCtl for NetMgrCtl<'_> {
 }
 
 impl WirelessDiag for NetMgrCtl<'_> {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         Ok(self
             .wifi_conn_info
             .lock(|ssid_info| Self::connected(ssid_info.as_ref())))
@@ -420,7 +421,10 @@ impl WirelessDiag for NetMgrCtl<'_> {
 }
 
 impl WifiDiag for NetMgrCtl<'_> {
-    fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
+    fn bssid(
+        &self,
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.wifi_conn_info.lock(|wifi_conn_info| {
             if let Some(wifi_conn_info) = wifi_conn_info.as_ref() {
                 f(Some(&wifi_conn_info.bssid))
@@ -430,17 +434,17 @@ impl WifiDiag for NetMgrCtl<'_> {
         })
     }
 
-    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, Error> {
+    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, DmError> {
         // TODO: Figure out how to get this
         Ok(Nullable::none())
     }
 
-    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, Error> {
+    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, DmError> {
         // TODO: Figure out how to get this
         Ok(Nullable::none())
     }
 
-    fn channel_number(&self) -> Result<Nullable<u16>, Error> {
+    fn channel_number(&self) -> Result<Nullable<u16>, DmError> {
         Ok(self.wifi_conn_info.lock(|wifi_conn_info| {
             if let Some(wifi_conn_info) = wifi_conn_info.as_ref() {
                 Nullable::some(wifi_conn_info.channel)
@@ -450,7 +454,7 @@ impl WifiDiag for NetMgrCtl<'_> {
         }))
     }
 
-    fn rssi(&self) -> Result<Nullable<i8>, Error> {
+    fn rssi(&self) -> Result<Nullable<i8>, DmError> {
         Ok(self.wifi_conn_info.lock(|wifi_conn_info| {
             if let Some(wifi_conn_info) = wifi_conn_info.as_ref() {
                 Nullable::some(wifi_conn_info.rssi)

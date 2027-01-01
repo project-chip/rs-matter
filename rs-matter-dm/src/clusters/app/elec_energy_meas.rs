@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -46,9 +46,9 @@ use core::pin::pin;
 use crate::dm::clusters::decl::globals::{MeasurementAccuracyStructBuilder, MeasurementTypeEnum};
 use crate::dm::EndptId;
 use crate::dm::{
-    AttrChangeNotifier, AttrId, Cluster, Dataver, HandlerContext, LifecycleOp, ReadContext,
+    AttrChangeNotifier, AttrId, Cluster, Dataver, DmError, HandlerContext, LifecycleOp,
+    ReadContext, RunError,
 };
-use crate::error::Error;
 use crate::im::EnergyMilliWh;
 use crate::tlv::{Nullable, NullableBuilder, TLVBuilderParent, TlvError};
 use crate::utils::futures::{select, Either};
@@ -458,7 +458,7 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, _ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, _ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         if matches!(op, LifecycleOp::Startup) {
             self.validate();
         }
@@ -466,7 +466,7 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
         Ok(())
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         let mut hooks_fut = pin!(self.hooks.run(|message| self.out_of_band_message(message)));
 
         loop {
@@ -487,7 +487,7 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
         &self,
         _ctx: impl ReadContext,
         builder: MeasurementAccuracyStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         write_accuracy(builder, &H::ACCURACY)
     }
 
@@ -496,7 +496,7 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, EnergyMeasurementStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(match self.cumulative_imported() {
             Some(reading) => write_energy(builder.non_null()?, &reading)?,
             None => builder.null()?,
@@ -508,7 +508,7 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, EnergyMeasurementStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(match self.periodic_imported() {
             Some(reading) => write_energy(builder.non_null()?, &reading)?,
             None => builder.null()?,
@@ -523,7 +523,7 @@ impl<H: ElecEnergyMeasHooks> ClusterHandler for ElecEnergyMeasHandler<H> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, CumulativeEnergyResetStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let Some(reset) = self.hooks.cumulative_energy_reset() else {
             return builder.null().map_err(Into::into);
         };

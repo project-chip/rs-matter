@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -73,8 +73,10 @@
 
 use core::future::Future;
 
-use crate::dm::{ArrayAttributeRead, Cluster, Dataver, EndptId, InvokeContext, ReadContext};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{
+    ArrayAttributeRead, Cluster, Dataver, DmError, EndptId, InvokeContext, ReadContext,
+};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{TLVBuilderParent, ToTLVArrayBuilder, ToTLVBuilder};
 use crate::utils::storage::Vec;
 use crate::utils::sync::blocking::{CellMutex, Mutex};
@@ -268,11 +270,11 @@ impl<const NV: usize, const NA: usize> State<NV, NA> {
         }
     }
 
-    fn find_video_mut(&mut self, id: u16) -> Result<&mut VideoStream, Error> {
+    fn find_video_mut(&mut self, id: u16) -> Result<&mut VideoStream, DmError> {
         self.videos
             .iter_mut()
             .find(|s| s.video_stream_id == id)
-            .ok_or_else(|| ErrorCode::NotFound.into())
+            .ok_or_else(|| ImStatusErrorCode::NotFound.into())
     }
 }
 
@@ -403,8 +405,8 @@ where
     /// with [`Self::release_video`] when their session ends.
     ///
     /// Returns `NOT_FOUND` if the stream does not exist.
-    pub fn acquire_video(&self, video_stream_id: u16) -> Result<(), Error> {
-        let changed = self.state.lock(|state| -> Result<bool, Error> {
+    pub fn acquire_video(&self, video_stream_id: u16) -> Result<(), DmError> {
+        let changed = self.state.lock(|state| -> Result<bool, DmError> {
             let row = state.find_video_mut(video_stream_id)?;
             row.reference_count = row.reference_count.saturating_add(1);
             Ok(true)
@@ -456,13 +458,13 @@ where
     ///
     /// Returns the assigned ID, or `RESOURCE_EXHAUSTED` if the table
     /// is full.
-    pub fn add_preallocated_video(&self, mut stream: VideoStream) -> Result<u16, Error> {
+    pub fn add_preallocated_video(&self, mut stream: VideoStream) -> Result<u16, DmError> {
         stream.reference_count = 0;
         stream.video_stream_id = self.alloc_video_id();
         let id = stream.video_stream_id;
         let pushed = self.state.lock(|state| state.videos.push(stream).is_ok());
         if !pushed {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
         self.dataver.changed();
         Ok(id)
@@ -478,13 +480,13 @@ where
     ///
     /// Returns the assigned ID, or `RESOURCE_EXHAUSTED` if the table
     /// is full (or `NA = 0`).
-    pub fn add_preallocated_audio(&self, mut stream: AudioStream) -> Result<u16, Error> {
+    pub fn add_preallocated_audio(&self, mut stream: AudioStream) -> Result<u16, DmError> {
         stream.reference_count = 0;
         stream.audio_stream_id = self.alloc_audio_id();
         let id = stream.audio_stream_id;
         let pushed = self.state.lock(|state| state.audios.push(stream).is_ok());
         if !pushed {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
         self.dataver.changed();
         Ok(id)
@@ -539,7 +541,7 @@ where
     fn validate_video_alloc(
         &self,
         request: &VideoStreamAllocateRequest<'_>,
-    ) -> Result<VideoStream, Error> {
+    ) -> Result<VideoStream, DmError> {
         let stream_usage = request.stream_usage()?;
         let video_codec = request.video_codec()?;
         let min_frame_rate = request.min_frame_rate()?;
@@ -559,12 +561,12 @@ where
 
         // CONSTRAINT: stream usage is reserved.
         if matches!(stream_usage, StreamUsageEnum::Internal) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // CONSTRAINT: stream usage must be a known one.
         if !self.config.supported_stream_usages.contains(&stream_usage) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // INVALID_IN_STATE: stream usage absent from the (mutable)
@@ -573,7 +575,7 @@ where
             .state
             .lock(|state| state.stream_usage_priorities.contains(&stream_usage));
         if !in_priorities {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
 
         // CONSTRAINT: codec must appear in RateDistortionTradeOffPoints
@@ -585,7 +587,7 @@ where
             .iter()
             .any(|p| p.codec == video_codec)
         {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // CONSTRAINT: monotonic min ≤ max.
@@ -597,12 +599,12 @@ where
             || min_w > max_w
             || min_h > max_h
         {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // CONSTRAINT: framerate within sensor capability.
         if max_frame_rate > self.config.sensor.max_fps {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // CONSTRAINT: resolution within sensor and viewport bounds.
@@ -611,16 +613,16 @@ where
             || min_w < self.config.min_viewport.0
             || min_h < self.config.min_viewport.1
         {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // CONSTRAINT: watermark / OSD only legal if the matching
         // feature is advertised.
         if watermark.is_some() && !self.has_feature(decl::Feature::WATERMARK.bits()) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         if osd.is_some() && !self.has_feature(decl::Feature::ON_SCREEN_DISPLAY.bits()) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         Ok(VideoStream {
@@ -687,19 +689,19 @@ where
         self.dataver.changed();
     }
 
-    async fn max_content_buffer_size(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    async fn max_content_buffer_size(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.config.max_content_buffer_size)
     }
 
-    async fn max_network_bandwidth(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    async fn max_network_bandwidth(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.config.max_network_bandwidth)
     }
 
-    async fn max_concurrent_encoders(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn max_concurrent_encoders(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.config.max_concurrent_encoders)
     }
 
-    async fn max_encoded_pixel_rate(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    async fn max_encoded_pixel_rate(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.config.max_encoded_pixel_rate)
     }
 
@@ -707,7 +709,7 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: VideoSensorParamsStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder
             .sensor_width(self.config.sensor.sensor_width)?
             .sensor_height(self.config.sensor.sensor_height)?
@@ -720,7 +722,7 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: VideoResolutionStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder
             .width(self.config.min_viewport.0)?
             .height(self.config.min_viewport.1)?
@@ -734,7 +736,7 @@ where
             RateDistortionTradeOffPointsStructArrayBuilder<P>,
             RateDistortionTradeOffPointsStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
                 for p in self.config.rate_distortion_points {
@@ -744,7 +746,7 @@ where
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(p) = self.config.rate_distortion_points.get(idx as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 write_rate_distortion(b, p)
             }
@@ -759,7 +761,7 @@ where
             ToTLVArrayBuilder<P, StreamUsageEnum>,
             ToTLVBuilder<P, StreamUsageEnum>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         read_enum_array(builder, self.config.supported_stream_usages)
     }
 
@@ -770,7 +772,7 @@ where
             ToTLVArrayBuilder<P, StreamUsageEnum>,
             ToTLVBuilder<P, StreamUsageEnum>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         self.ensure_priorities_seeded();
         let snapshot = self.state.lock(|s| {
             // Avoid holding the lock across builder pushes.
@@ -787,7 +789,7 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<VideoStreamStructArrayBuilder<P>, VideoStreamStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Snapshot to avoid holding the lock across writer calls.
         let snapshot = self.state.lock(|state| state.videos.clone());
         match builder {
@@ -799,7 +801,7 @@ where
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(s) = snapshot.get(idx as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 write_video_stream(b, s)
             }
@@ -814,7 +816,7 @@ where
         ctx: impl InvokeContext,
         request: VideoStreamAllocateRequest<'_>,
         response: VideoStreamAllocateResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         self.ensure_priorities_seeded();
         let mut candidate = self.validate_video_alloc(&request)?;
 
@@ -826,7 +828,7 @@ where
         // Capacity. RESOURCE_EXHAUSTED per spec.
         let full = self.state.lock(|state| state.videos.len() >= NV);
         if full {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
 
         // Assign ID and let the application open the encoder.
@@ -841,7 +843,7 @@ where
             .lock(|state| state.videos.push(candidate).is_ok());
         if !pushed {
             let _ = self.hooks.deallocate_video(candidate.video_stream_id).await;
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
         ctx.notify_own_attr_changed(AttributeId::AllocatedVideoStreams as _);
 
@@ -852,16 +854,16 @@ where
         &self,
         ctx: impl InvokeContext,
         request: VideoStreamModifyRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let id = request.video_stream_id()?;
         let watermark = request.watermark_enabled()?;
         let osd = request.osd_enabled()?;
 
         if watermark.is_some() && !self.has_feature(decl::Feature::WATERMARK.bits()) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         if osd.is_some() && !self.has_feature(decl::Feature::ON_SCREEN_DISPLAY.bits()) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // Existence check up-front so we can return NOT_FOUND without
@@ -870,7 +872,7 @@ where
             .state
             .lock(|state| state.videos.iter().any(|s| s.video_stream_id == id));
         if !exists {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         }
 
         self.hooks.modify_video(id, watermark, osd).await?;
@@ -893,7 +895,7 @@ where
         &self,
         ctx: impl InvokeContext,
         request: VideoStreamDeallocateRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let id = request.video_stream_id()?;
 
         // Spec: cannot deallocate a stream still bound to a transport.
@@ -901,8 +903,8 @@ where
         let status =
             self.state.lock(
                 |state| match state.videos.iter().find(|s| s.video_stream_id == id) {
-                    None => Err(ErrorCode::NotFound),
-                    Some(s) if s.reference_count > 0 => Err(ErrorCode::InvalidAction),
+                    None => Err(ImStatusErrorCode::NotFound),
+                    Some(s) if s.reference_count > 0 => Err(ImStatusErrorCode::InvalidAction),
                     Some(_) => Ok(()),
                 },
             );
@@ -921,12 +923,12 @@ where
         &self,
         ctx: impl InvokeContext,
         request: SetStreamPrioritiesRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let any_allocated = self
             .state
             .lock(|s| !s.videos.is_empty() || !s.audios.is_empty());
         if any_allocated {
-            return Err(ErrorCode::InvalidInState.into());
+            return Err(ImStatusErrorCode::InvalidInState.into());
         }
         let buffer = build_stream_priorities(
             request
@@ -947,9 +949,9 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: AudioCapabilitiesStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let Some(cfg) = self.config.mic_capabilities else {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         };
         write_audio_capabilities(builder, &cfg)
     }
@@ -958,7 +960,7 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<AudioStreamStructArrayBuilder<P>, AudioStreamStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let snapshot = self.state.lock(|state| state.audios.clone());
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
@@ -969,7 +971,7 @@ where
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(s) = snapshot.get(idx as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 write_audio_stream(b, s)
             }
@@ -984,16 +986,16 @@ where
         _ctx: impl InvokeContext,
         _request: AudioStreamAllocateRequest<'_>,
         _response: AudioStreamAllocateResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_audio_stream_deallocate(
         &self,
         _ctx: impl InvokeContext,
         _request: AudioStreamDeallocateRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_snapshot_stream_allocate<P: TLVBuilderParent>(
@@ -1001,24 +1003,24 @@ where
         _ctx: impl InvokeContext,
         _request: SnapshotStreamAllocateRequest<'_>,
         _response: SnapshotStreamAllocateResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_snapshot_stream_modify(
         &self,
         _ctx: impl InvokeContext,
         _request: SnapshotStreamModifyRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_snapshot_stream_deallocate(
         &self,
         _ctx: impl InvokeContext,
         _request: SnapshotStreamDeallocateRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     async fn handle_capture_snapshot<P: TLVBuilderParent>(
@@ -1026,8 +1028,8 @@ where
         _ctx: impl InvokeContext,
         _request: CaptureSnapshotRequest<'_>,
         _response: CaptureSnapshotResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 }
 
@@ -1038,7 +1040,7 @@ where
 fn write_video_stream<P: TLVBuilderParent>(
     builder: VideoStreamStructBuilder<P>,
     s: &VideoStream,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     let b = builder
         .video_stream_id(s.video_stream_id)?
         .stream_usage(s.stream_usage)?
@@ -1067,7 +1069,7 @@ fn write_video_stream<P: TLVBuilderParent>(
 fn write_rate_distortion<P: TLVBuilderParent>(
     builder: RateDistortionTradeOffPointsStructBuilder<P>,
     p: &RateDistortionPoint,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     let b = builder.codec(p.codec)?;
     let b = b
         .resolution()?

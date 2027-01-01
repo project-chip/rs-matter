@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -42,8 +42,9 @@ use core::future::Future;
 use core::num::NonZeroU8;
 
 use crate::bdx::{BdxHandler, BdxResponder, BdxStatus};
-use crate::dm::{Cluster, Dataver, InvokeContext, NodeId};
+use crate::dm::{Cluster, Dataver, DmError, InvokeContext, NodeId};
 use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::ota::MAX_SOFTWARE_VERSION_STR_LEN;
 use crate::tlv::{Octets, TLVBuilderParent};
 use crate::utils::storage::pooled::ByteBuffers;
@@ -330,12 +331,12 @@ impl<'a, I> OtaProviderHandler<'a, I> {
     }
 
     /// The requestor invoking a command: the accessing fabric and the peer node.
-    fn requestor(&self, ctx: impl InvokeContext) -> Result<OtaRequestorId, Error> {
-        let fab_idx = NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ErrorCode::Invalid)?;
+    fn requestor(&self, ctx: impl InvokeContext) -> Result<OtaRequestorId, DmError> {
+        let fab_idx = NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ImStatusErrorCode::Failure)?;
         let node_id = ctx
             .transaction_id()
             .peer_node_id(self.matter)?
-            .ok_or(ErrorCode::Invalid)?;
+            .ok_or(ImStatusErrorCode::Failure)?;
 
         Ok(OtaRequestorId { fab_idx, node_id })
     }
@@ -362,7 +363,7 @@ impl<I: OtaImagesRegistry> ClusterAsyncHandler for OtaProviderHandler<'_, I> {
         ctx: impl InvokeContext,
         request: QueryImageRequest<'_>,
         response: QueryImageResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let vendor_id = request.vendor_id()?;
         let product_id = request.product_id()?;
         let current_version = request.software_version()?;
@@ -418,18 +419,18 @@ impl<I: OtaImagesRegistry> ClusterAsyncHandler for OtaProviderHandler<'_, I> {
         if !UPDATE_TOKEN_LEN.contains(&image.update_token.len())
             || !(1..=MAX_SOFTWARE_VERSION_STR_LEN).contains(&image.version_str.len())
         {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // The download URI points at this node (on the accessing fabric) and
         // carries the file designator as its path.
         let node_id = ctx.transaction_id().with_state(self.matter, |state| {
-            Ok(state.fabrics.fabric(requestor.fab_idx)?.node_id())
+            Ok::<_, DmError>(state.fabrics.fabric(requestor.fab_idx)?.node_id())
         })?;
 
         let mut uri = String::<200>::new();
         write!(uri, "bdx://{:016X}/{}", node_id, image.file_designator)
-            .map_err(|_| ErrorCode::NoSpace)?;
+            .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
 
         Ok(response
             .status(StatusEnum::UpdateAvailable)?
@@ -449,7 +450,7 @@ impl<I: OtaImagesRegistry> ClusterAsyncHandler for OtaProviderHandler<'_, I> {
         ctx: impl InvokeContext,
         request: ApplyUpdateRequestRequest<'_>,
         response: ApplyUpdateResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let requestor = self.requestor(&ctx)?;
         let update_token = request.update_token()?;
         let new_version = request.new_version()?;
@@ -475,7 +476,7 @@ impl<I: OtaImagesRegistry> ClusterAsyncHandler for OtaProviderHandler<'_, I> {
         &self,
         ctx: impl InvokeContext,
         request: NotifyUpdateAppliedRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let requestor = self.requestor(&ctx)?;
 
         self.images
