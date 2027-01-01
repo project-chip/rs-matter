@@ -412,6 +412,17 @@ impl ChipBuilder {
             !self.print_cmd_output,
         )?;
 
+        // `build_python.sh` also patches the installed `hypercorn`, and fails if the
+        // venv has it from an earlier build, already patched. Uninstall it, so that
+        // the script installs it afresh. This succeeds also when it is not installed.
+        run_command_with(
+            Command::new(venv_dir.join("bin/python3"))
+                .current_dir(chip_dir)
+                .args(["-m", "pip", "uninstall", "-y", "hypercorn"]),
+            self.print_cmd_output,
+            !self.print_cmd_output,
+        )?;
+
         // `build_python.sh` hard-codes `<venv>/bin/pip`, but on Ubuntu 24.04 /
         // Python 3.12 the pigweed venv ends up with `bin/pip3` and no bare
         // `bin/pip`, so that step dies with exit 127 ("No such file or
