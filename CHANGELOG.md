@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: the supported Matter specification version is now 1.6.1, and the clusters are generated from its IDL. A node with a Groups or a Binding server now needs the Groupcast cluster on its root endpoint
+* The `DEV_TYPE_*` constants have the device type revisions of Matter 1.6.1. Most of the new revisions require the Groupcast cluster on the root endpoint
+* Fix: the `GroupcastTesting` event for a group command which the ACL denies has the result `Success` with `AccessAllowed` false, rather than `FailedAuth`. `AccessAllowed` is null for a group without endpoints
+* Fix: the changes of the attributes with the Changes Omitted quality, such as `GroupKeyMap`, `NOCs`, `UpTime` and the diagnostics counters, are not reported to subscribers. The attributes are still in the priming report
+  * New: `Quality::CHANGES_OMITTED` for such attributes
+  * Breaking: `expand_read` takes a `changes_only` argument, which leaves them out
+* Fix: the `Key` field of the Groupcast cluster's `JoinGroup` and `UpdateGroupKey` needs the Administer privilege, or the command fails with `UNSUPPORTED_ACCESS`
+* The `groups` feature now has 5 groups per fabric by default rather than 4, so that `MaxMembershipCount` of the Groupcast cluster is at its minimum of 10
+* New: `root_endpoint!` takes additional clusters after a `;`, e.g. `root_endpoint!(eth, acl(aux); my_groupcast_cluster)`
+* New: group messages with a privacy-encoded header (Security Flags `P`) are accepted: the header is revealed with the privacy key of the group key that decrypts the message. The CHIP SDK sets `P` on every group message it sends, so its groupcast commands were dropped before. New `transport::privacy` module, and `PlainHdr::set_privacy`
 * Fix: the futures of `AvahiMdns` are on the heap, so that the examples built with `--features avahi` no longer run out of bump memory (#751)
 * Fix: `AvahiMdns` and `ResolveMdns` register their services again when the daemon restarts, and `ZeroconfMdns` retries failed registrations (#740)
 * New: for a bitmap field of several bits, `codegen` also generates a constant for each bit: `OperationalStatus::LIFT` of Window Covering now comes with `LIFT_BIT1` and `LIFT_BIT2`. This also changes how `Debug` prints such bitmaps (#741)

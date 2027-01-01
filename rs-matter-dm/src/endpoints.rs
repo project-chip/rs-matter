@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -481,6 +481,9 @@ macro_rules! __time_sync_option_bit {
 ///
 /// See the [`crate::clusters!`] docs for the token semantics.
 ///
+/// Additional `Cluster<'static>` literals can follow after a `;`, e.g.
+/// `root_endpoint!(eth, acl(aux); my_groupcast_cluster)`.
+///
 /// The Groups cluster is intentionally not part of any of these presets — it
 /// is not a Root Node device-type cluster and has no defined behavior on the
 /// root endpoint. Add `GroupsHandler::CLUSTER` to the application endpoint(s)
@@ -495,6 +498,7 @@ macro_rules! root_endpoint {
         $(, eth_diag($($ed_opt:ident),* $(,)?))?
         $(, thread_diag($($td_opt:ident),* $(,)?))?
         $(, wifi_diag($($wd_opt:ident),* $(,)?))?
+        $(; $($cluster:expr),* $(,)?)?
     ) => {
         $crate::dm::Endpoint {
             id: $crate::dm::endpoints::ROOT_ENDPOINT_ID,
@@ -508,6 +512,7 @@ macro_rules! root_endpoint {
                 $(, thread_diag($($td_opt),*))?
                 $(, wifi_diag($($wd_opt),*))?
                 ;
+                $($($cluster,)*)?
             ),
             client_clusters: &[],
             unique_id: None,

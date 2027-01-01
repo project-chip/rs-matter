@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -28,6 +28,7 @@ use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::level_control::LevelControlHooks;
 use rs_matter::dm::clusters::app::on_off::{self, test::TestOnOffDeviceLogic, OnOffHooks};
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
+use rs_matter::dm::clusters::groupcast::{self, GroupcastHandler};
 use rs_matter::dm::clusters::groups::{self, ClusterHandler as _};
 use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::{DEV_TYPE_AGGREGATOR, DEV_TYPE_BRIDGED_NODE, DEV_TYPE_ON_OFF_LIGHT};
@@ -132,11 +133,18 @@ fn main() -> Result<(), Error> {
     futures_lite::future::block_on(matter)
 }
 
+/// The node hosts a Groups server, so it must support listening to groups.
+const GROUPCAST_FEATURES: groupcast::Feature =
+    groupcast::Feature::LISTENER.union(groupcast::Feature::PER_GROUP);
+
+/// The Groupcast cluster of the root endpoint.
+const GROUPCAST_CLUSTER: Cluster<'static> = groupcast::cluster(GROUPCAST_FEATURES);
+
 /// The Node meta-data describing our Matter device.
 const NODE: Node<'static> = Node {
     endpoints: &[
         // The root (0) endpoint - as usual.
-        root_endpoint!(eth),
+        root_endpoint!(eth, acl(aux); GROUPCAST_CLUSTER),
         // When the node contains one or more bridged endpoints, we need
         // at least one endpoint that would serve as the aggregator endpoint and will thus
         // enumerate all bridged endpoints which are bridged e.g. using the same technology.
@@ -199,6 +207,13 @@ fn data_model<'a, OH: OnOffHooks, LH: LevelControlHooks>(
                     &(),
                     rand,
                 )),
+            )
+            .chain(
+                |e, c| e == ROOT_ENDPOINT_ID && c == GROUPCAST_CLUSTER.id,
+                Async(
+                    GroupcastHandler::new(Dataver::new_rand(&mut rand), matter, GROUPCAST_FEATURES)
+                        .adapt(),
+                ),
             )
             // The next chain is the handler for the "aggregator" endpoint 1.
             //
