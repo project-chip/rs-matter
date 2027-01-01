@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -67,7 +67,7 @@ use crate::sc::pase::spake2p::SPAKE2P_VERIFIER_SALT_ZEROED;
 use crate::sc::pase::{CommWindowState, Pase};
 use crate::sc::{ScHost, ScState};
 use crate::transport::network::MatterLocalService;
-use crate::transport::network::{NetworkMulticast, NetworkReceive, NetworkSend};
+use crate::transport::network::{NetworkError, NetworkMulticast, NetworkReceive, NetworkSend};
 use crate::transport::session::Sessions;
 use crate::transport::{
     PacketBufferExternalAccess, Transport, TransportHost, TransportRunner, MAX_RX_BUF_SIZE,
@@ -885,7 +885,7 @@ impl<'a> Matter<'a> {
     {
         let mut transport_runner = self.transport_runner(crypto);
 
-        transport_runner.run(send, recv, multicast).await
+        Ok(transport_runner.run(send, recv, multicast).await?)
     }
 
     /// Access the Matter state by invoking a closure with mutable references to the state.
@@ -936,7 +936,7 @@ impl<'a> Matter<'a> {
         self.with_state(|state| {
             state.sessions.reset();
 
-            self.transport().reset()
+            Ok(self.transport().reset()?)
         })
     }
 
@@ -1180,7 +1180,12 @@ impl<'a> Matter<'a> {
                 #[cfg(feature = "case-resumption")]
                 let result = result.and(state.resumption.reset_persist(&mut store, buf));
                 #[cfg(feature = "groups")]
-                let result = result.and(state.sessions.reset_persist(&mut store, buf));
+                let result = result.and(
+                    state
+                        .sessions
+                        .reset_persist(&mut store, buf)
+                        .map_err(|err| err.into()),
+                );
 
                 *state.reboot_count = 0;
                 *state.operational_hours = 0;
@@ -1307,9 +1312,11 @@ impl<'a> Matter<'a> {
     }
 
     /// Invoke the given closure for each currently published Matter mDNS service.
-    pub fn mdns_services<F>(&self, mut f: F) -> Result<(), Error>
+    ///
+    /// Stops at the first error of the closure, and returns it.
+    pub fn mdns_services<F, E>(&self, mut f: F) -> Result<(), E>
     where
-        F: FnMut(MatterLocalService) -> Result<(), Error>,
+        F: FnMut(MatterLocalService) -> Result<(), E>,
     {
         self.with_state(|state| {
             if let Some(comm_window) = state.pase.comm_window() {
@@ -1390,8 +1397,8 @@ impl TransportHost for Matter<'_> {
 
     fn mdns_services(
         &self,
-        f: &mut dyn FnMut(MatterLocalService) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(MatterLocalService) -> Result<(), NetworkError>,
+    ) -> Result<(), NetworkError> {
         Matter::mdns_services(self, f)
     }
 

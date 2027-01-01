@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -56,10 +56,12 @@ use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node, Privilege};
-use rs_matter::error::{Error, ErrorCode};
+use rs_matter::error::Error;
 use rs_matter::fabric::FabricPersist;
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
-use rs_matter::im::{InteractionModel, InteractionModelState};
+use rs_matter::im::{
+    ImClientErrorCode, ImErrorCode, ImStatusErrorCode, InteractionModel, InteractionModelState,
+};
 use rs_matter::onboard::cac::RcacGenerator;
 use rs_matter::onboard::noc::NocGenerator;
 use rs_matter::persist::{DummyKvBlobStore, FABRIC_KEYS_START};
@@ -255,15 +257,18 @@ fn add_fabric<C: Crypto>(
 }
 
 /// Race a future against a bounded timeout, panicking if it does not complete.
-async fn with_timeout<T>(
+async fn with_timeout<T, E>(
     secs: u64,
     label: &str,
-    fut: impl Future<Output = Result<T, Error>>,
-) -> Result<T, Error> {
+    fut: impl Future<Output = Result<T, E>>,
+) -> Result<T, Error>
+where
+    Error: From<E>,
+{
     let mut fut = pin!(fut);
     let mut timeout = pin!(Timer::after(Duration::from_secs(secs)));
     match select(&mut fut, &mut timeout).await {
-        Either::First(r) => r,
+        Either::First(r) => Ok(r?),
         Either::Second(_) => panic!("{label} timed out after {secs}s"),
     }
 }
@@ -318,6 +323,7 @@ async fn run_fabric_survives_reboot() {
 
                 #[cfg(feature = "groups")]
                 {
+                    use rs_matter::error::ErrorCode;
                     use rs_matter::fabric::GroupKeyMapping;
                     use rs_matter::group_keys::{GroupEpochKeyEntry, GroupKeySet};
                     use rs_matter::utils::storage::Vec;
@@ -526,7 +532,9 @@ async fn run_fabric_survives_reboot() {
             assert!(
                 matches!(
                     denied.as_ref().map_err(|e| e.code()),
-                    Err(ErrorCode::UnsupportedAccess)
+                    Err(ImClientErrorCode::Im(ImErrorCode::Status(
+                        ImStatusErrorCode::UnsupportedAccess
+                    )))
                 ),
                 "a subject with no ACL entry must be denied, got {denied:?}"
             );

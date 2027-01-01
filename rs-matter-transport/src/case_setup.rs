@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -24,7 +24,9 @@
 use core::num::NonZeroU8;
 
 use crate::dm::NodeId;
-use crate::error::{Error, ErrorCode};
+// TODO: Move this module to `rs-matter-sc`, which alone uses it. Until then it returns
+// the legacy `Error`, as it passes on the error of the CASE handshake
+use crate::utils::error::{Error, ErrorCode};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
 use crate::utils::sync::MultiSignal;
@@ -243,7 +245,7 @@ mod tests {
     use core::pin::pin;
     use core::task::{Context, Poll, Waker};
 
-    use crate::error::{Error, ErrorCode};
+    use crate::utils::error::{Error, ErrorCode};
 
     use super::{CaseSetupLeader, CaseSetupTurn, CaseSetupWaiter, CaseSetups};
 

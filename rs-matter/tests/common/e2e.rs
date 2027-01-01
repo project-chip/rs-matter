@@ -33,7 +33,8 @@ use rs_matter::respond::{ExchangeHandler, Responder};
 use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::transport::network::{
-    Address, NetworkReceive, NetworkSend, NoNetwork, MAX_RX_PACKET_SIZE, MAX_TX_PACKET_SIZE,
+    Address, NetworkError, NetworkReceive, NetworkSend, NoNetwork, MAX_RX_PACKET_SIZE,
+    MAX_TX_PACKET_SIZE,
 };
 use rs_matter::transport::session::{NocCatIds, ReservedSession, SessionMode};
 use rs_matter::transport::MatterBuffers;
@@ -486,7 +487,7 @@ type NetworkPipe<'a, const N: usize> = Channel<'a, MatterRawMutex, Vec<u8, N>>;
 struct NetworkReceiveImpl<'a, const N: usize>(Receiver<'a, MatterRawMutex, Vec<u8, N>>, Address);
 
 impl<const N: usize> NetworkSend for NetworkSendImpl<'_, N> {
-    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         let mut slot = self.0.send().await;
 
         slot.clear();
@@ -508,7 +509,7 @@ struct LossyNetworkSend<'a, S> {
 }
 
 impl<S: NetworkSend> NetworkSend for LossyNetworkSend<'_, S> {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
         if self.lose.load(Ordering::Relaxed) {
             self.lost.fetch_add(1, Ordering::Relaxed);
 
@@ -520,13 +521,13 @@ impl<S: NetworkSend> NetworkSend for LossyNetworkSend<'_, S> {
 }
 
 impl<const N: usize> NetworkReceive for NetworkReceiveImpl<'_, N> {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         self.0.receive().await;
 
         Ok(())
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         let slot = self.0.receive().await;
 
         let len = slot.len();

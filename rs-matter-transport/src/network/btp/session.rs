@@ -18,10 +18,10 @@
 use core::cmp::min;
 use core::num::Wrapping;
 
-use crate::error::{Error, ErrorCode};
 use crate::network::btp::session::packet::{HandshakeReq, HandshakeResp};
 use crate::network::btp::{GATT_HEADER_SIZE, MAX_MTU, MIN_MTU};
 use crate::network::{BtAddr, MAX_RX_PACKET_SIZE};
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::{RingBuf, WriteBuf};
 use crate::utils::timers::{Duration, Instant};
@@ -88,7 +88,7 @@ impl SendWindow {
 
     /// Update the sending window level when a new BTP segment had arrived,
     /// based on the ACK seq num in the incoming packet (if any).
-    fn accept_incoming(&mut self, hdr: &BtpHdr) -> Result<(), Error> {
+    fn accept_incoming(&mut self, hdr: &BtpHdr) -> Result<(), NetworkError> {
         let Some(ack_seq_num) = hdr.get_ack() else {
             return Ok(());
         };
@@ -130,7 +130,7 @@ impl SendWindow {
                     "RX data integrity failure: ACK for a packet that was not sent; ack={}, last sent={}",
                     ack_seq_num, self.last_sent_seq_num
                 );
-                Err(ErrorCode::InvalidData)?;
+                Err(NetworkErrorCode::InvalidData)?;
             }
 
             // Adjust our "fullness" level with the number of packets that have been acknowledged
@@ -225,14 +225,19 @@ impl RecvWindow {
     }
 
     /// Process an incoming BTP segment, updating the state of the window accordingly.
-    fn accept_incoming(&mut self, hdr: &BtpHdr, payload: &[u8], mtu: u16) -> Result<(), Error> {
+    fn accept_incoming(
+        &mut self,
+        hdr: &BtpHdr,
+        payload: &[u8],
+        mtu: u16,
+    ) -> Result<(), NetworkError> {
         // Check received packet integrity, as per the Matter Core spec
         self.check_data_integrity(hdr, payload, mtu)?;
 
         if let Some(msg_len) = hdr.get_msg_len() {
             if msg_len <= mtu && !hdr.is_final() {
                 warn!("RX data integrity failure: An SDU that fits in a single BTP segment must be final");
-                Err(ErrorCode::InvalidData)?;
+                Err(NetworkErrorCode::InvalidData)?;
             }
 
             self.rem_msg_len = msg_len;
@@ -243,14 +248,14 @@ impl RecvWindow {
                     self.buf.push(&u16::to_le_bytes(msg_len));
                 } else {
                     warn!("RX data integrity failure: got more data when the ring-buffer is full. Is the other party overflowing our recv window?");
-                    Err(ErrorCode::InvalidData)?;
+                    Err(NetworkErrorCode::InvalidData)?;
                 }
             }
         }
 
         if self.rem_msg_len < payload.len() as u16 {
             warn!("RX data integrity failure: Packet contains more data than the message length");
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         self.rem_msg_len -= payload.len() as u16;
@@ -258,12 +263,12 @@ impl RecvWindow {
             warn!(
                 "RX data integrity failure: Packet is final but the message length is not reached"
             );
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         if self.buf.free() < payload.len() {
             warn!("RX data integrity failure: got more data when the ring-buffer is full. Is the other party overflowing our recv window?");
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         self.buf.push(payload);
@@ -280,42 +285,47 @@ impl RecvWindow {
         Ok(())
     }
 
-    fn check_data_integrity(&self, hdr: &BtpHdr, payload: &[u8], mtu: u16) -> Result<(), Error> {
+    fn check_data_integrity(
+        &self,
+        hdr: &BtpHdr,
+        payload: &[u8],
+        mtu: u16,
+    ) -> Result<(), NetworkError> {
         if hdr.is_handshake() {
             warn!("RX data integrity failure: Handshake packets are not allowed here");
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworkErrorCode::InvalidData.into());
         }
 
         if hdr.get_opcode().is_some() {
             warn!("RX data integrity failure: Data and standalone ACK packets must not have an opcode");
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworkErrorCode::InvalidData.into());
         }
 
         if hdr.is_standalone_ack() {
             if !payload.is_empty() {
                 warn!("RX data integrity failure: Standalone ACKs don't have a payload");
-                return Err(ErrorCode::InvalidData.into());
+                return Err(NetworkErrorCode::InvalidData.into());
             }
         } else {
             if hdr.get_msg_len().is_none() && !hdr.is_continue() && !hdr.is_final() {
                 warn!("RX data integrity failure: Should have at least one of BEGINNING_SEGMENT/CONTINUE/ENDING_SEGMENT raised");
-                return Err(ErrorCode::InvalidData.into());
+                return Err(NetworkErrorCode::InvalidData.into());
             }
 
             if hdr.get_msg_len().is_some() && hdr.is_continue() {
                 warn!("RX data integrity failure: Cannot have both BEGINNING_SEGMENT and CONTINUE raised");
-                return Err(ErrorCode::InvalidData.into());
+                return Err(NetworkErrorCode::InvalidData.into());
             }
 
             if !hdr.is_final() && payload.len() + hdr.len() != mtu as usize {
                 warn!("RX data integrity failure: Non-final packets should have a size equal to the MTU size");
-                return Err(ErrorCode::InvalidData.into());
+                return Err(NetworkErrorCode::InvalidData.into());
             }
         }
 
         if self.level == 0 {
             warn!("RX data integrity failure: The peer sent more packets than our receive window allows");
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworkErrorCode::InvalidData.into());
         }
 
         if hdr
@@ -327,13 +337,13 @@ impl RecvWindow {
                 "RX data integrity failure: Data packets must have a sequence number which is equal to the last one received + 1; expected={}, actual={:?}",
                 self.ack_seq.wrapping_add(1),
                 hdr.get_seq());
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworkErrorCode::InvalidData.into());
         }
 
         Ok(())
     }
 
-    fn check_handshake_integrity(hdr: &BtpHdr) -> Result<(), Error> {
+    fn check_handshake_integrity(hdr: &BtpHdr) -> Result<(), NetworkError> {
         if !hdr.is_handshake() // Data packets are not allowed here
             || !hdr.is_final() // Handshake packets must be final
             || !matches!(hdr.get_opcode(), Some(0x6c)) // Handshake packets must have (the only existing) opcode 0x6c
@@ -344,7 +354,7 @@ impl RecvWindow {
         // Handshake packets must not have an ACK
         {
             warn!("RX handshake integrity failure: {}", hdr);
-            return Err(ErrorCode::InvalidData.into());
+            return Err(NetworkErrorCode::InvalidData.into());
         }
 
         Ok(())
@@ -373,20 +383,20 @@ impl RecvWindow {
     /// Returns the size of the fetched SDU payload, or the buffer size if the SDU is larger.
     ///
     /// If there are no complete SDUs inside the buffer, the method will return 0.
-    fn fetch_message(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+    fn fetch_message(&mut self, buf: &mut [u8]) -> Result<usize, NetworkError> {
         if self.buf_messages_ct == 0 {
             return Ok(0);
         }
 
         let len = u16::from_le_bytes([
-            self.buf.pop_byte().ok_or(ErrorCode::Invalid)?,
-            self.buf.pop_byte().ok_or(ErrorCode::Invalid)?,
+            self.buf.pop_byte().ok_or(NetworkErrorCode::InvalidData)?,
+            self.buf.pop_byte().ok_or(NetworkErrorCode::InvalidData)?,
         ]) as usize;
 
         let pop_len = min(len, buf.len());
 
         if self.buf.pop(&mut buf[..pop_len]) != pop_len {
-            Err(ErrorCode::Invalid)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         if pop_len < len {
@@ -394,7 +404,7 @@ impl RecvWindow {
 
             for _ in pop_len..len {
                 if self.buf.pop_byte().is_none() {
-                    Err(ErrorCode::Invalid)?;
+                    Err(NetworkErrorCode::InvalidData)?;
                 }
             }
         }
@@ -563,7 +573,7 @@ impl Session {
     /// Returns the size of the fetched data.
     ///
     /// If there is no DSDU available, the method will return 0.
-    pub fn fetch_message(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+    pub fn fetch_message(&mut self, buf: &mut [u8]) -> Result<usize, NetworkError> {
         self.recv_window.fetch_message(buf)
     }
 
@@ -572,7 +582,7 @@ impl Session {
         gatt_mtu: Option<u16>,
         address: BtAddr,
         data: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         let mut iter = data.iter();
 
         let hdr = BtpHdr::from((&mut iter).copied())?;
@@ -581,7 +591,7 @@ impl Session {
             if self.initiator {
                 if self.is_established() {
                     warn!("RX handshake integrity failure: A Handshake Response after the session is established");
-                    Err(ErrorCode::InvalidData)?;
+                    Err(NetworkErrorCode::InvalidData)?;
                 }
 
                 self.process_rx_handshake_resp(address, data)
@@ -615,7 +625,7 @@ impl Session {
         &mut self,
         gatt_mtu: Option<u16>,
         buf: &mut [u8],
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, NetworkError> {
         if self.handshake_pending {
             let len = if self.initiator {
                 self.prep_tx_handshake_req(gatt_mtu, buf)
@@ -637,7 +647,7 @@ impl Session {
         gatt_mtu: Option<u16>,
         address: BtAddr,
         data: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         let mut iter = data.iter();
 
         let hdr = BtpHdr::from((&mut iter).copied())?;
@@ -655,7 +665,7 @@ impl Session {
                 "RX handshake integrity failure: The peer does not support BTP version {}",
                 version
             );
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         let mtu = if req.mtu == 0 {
@@ -697,7 +707,7 @@ impl Session {
         // The peer could not even receive the Handshake Response
         if window_size == 0 {
             warn!("RX handshake integrity failure: Window size 0");
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         debug!("\n>>RCV (BTP IO) {} [{}]\n      HANDSHAKE REQ {:?}\nSelected version: {}, MTU: {}, window size: {}", address, hdr, req, version, mtu, window_size);
@@ -708,7 +718,11 @@ impl Session {
     }
 
     /// Process an incoming BTP segment of type Handshake Response, updating the state of the session accordingly.
-    fn process_rx_handshake_resp(&mut self, address: BtAddr, data: &[u8]) -> Result<(), Error> {
+    fn process_rx_handshake_resp(
+        &mut self,
+        address: BtAddr,
+        data: &[u8],
+    ) -> Result<(), NetworkError> {
         let mut iter = data.iter();
 
         let hdr = BtpHdr::from((&mut iter).copied())?;
@@ -723,7 +737,7 @@ impl Session {
 
         if resp.window_size == 0 {
             warn!("RX handshake integrity failure: Window size 0");
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         // The same payload MTU range as when we are the one that selects it
@@ -732,7 +746,7 @@ impl Session {
                 "RX handshake integrity failure: MTU {} is too small",
                 resp.mtu
             );
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         let mtu = min(resp.mtu, MAX_MTU - GATT_HEADER_SIZE as u16);
@@ -743,7 +757,7 @@ impl Session {
     }
 
     /// Process an incoming BTP segment of a regular data or ACK type, updating the state of the session accordingly.
-    fn process_rx_data(&mut self, data: &[u8]) -> Result<(), Error> {
+    fn process_rx_data(&mut self, data: &[u8]) -> Result<(), NetworkError> {
         let mut iter = data.iter();
 
         let hdr = BtpHdr::from((&mut iter).copied())?;
@@ -767,7 +781,7 @@ impl Session {
         &mut self,
         gatt_mtu: Option<u16>,
         buf: &mut [u8],
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, NetworkError> {
         let mtu = gatt_mtu
             .map(|g| g.clamp(MIN_MTU, MAX_MTU))
             .unwrap_or(MIN_MTU);
@@ -805,7 +819,7 @@ impl Session {
     }
 
     /// Prepare a BTP segment to be sent as a response to a Handshake Request message.
-    fn prep_tx_handshake_resp(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+    fn prep_tx_handshake_resp(&mut self, buf: &mut [u8]) -> Result<usize, NetworkError> {
         let resp = HandshakeResp {
             version: self.version,
             mtu: self.mtu,
@@ -844,7 +858,7 @@ impl Session {
         data: &[u8],
         offset: &mut usize,
         buf: &mut [u8],
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, NetworkError> {
         if self.send_window.is_full(&self.recv_window) {
             return Ok(0);
         }

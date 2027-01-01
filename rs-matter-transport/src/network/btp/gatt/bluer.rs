@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -34,10 +34,10 @@ use bluer::{Adapter, AdapterEvent, Address, DiscoveryFilter, DiscoveryTransport,
 use tokio::sync::mpsc::Receiver;
 use tokio_stream::StreamExt;
 
-use crate::error::{Error, ErrorCode};
 use crate::network::btp::Btp;
 use crate::network::mdns::CommissionableFilter;
 use crate::network::BtAddr;
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::futures::{select, select3, select4, Coalesce, Either};
 use crate::utils::storage;
 use crate::utils::timers::{Duration, Instant, Timer};
@@ -79,7 +79,7 @@ pub async fn run_peripheral(
     service_name: &str,
     service_adv_data: &AdvData,
     btp: &Btp,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     let session = bluer::Session::new().await?;
 
     // Register a "NoInputNoOutput" agent that will accept all incoming requests.
@@ -209,7 +209,7 @@ pub async fn run_peripheral(
 ///
 /// `on_found` decides when to stop: returning `Some(value)` stops the scan and makes `scan` return
 /// `Ok(value)`; returning `None` keeps scanning. Each matching device is reported at most once. If
-/// the timeout elapses with no accepted match, `scan` returns `Err(NoNetworkInterface)`.
+/// the timeout elapses with no accepted match, `scan` returns `Err(NotFound)`.
 ///
 /// The common "connect to the first match" case is simply:
 ///
@@ -229,7 +229,7 @@ pub async fn scan<F, R>(
     filter: &CommissionableFilter,
     scan_timeout: Option<u16>,
     mut on_found: F,
-) -> Result<R, Error>
+) -> Result<R, NetworkError>
 where
     F: FnMut(BtAddr, &AdvData) -> Option<R>,
 {
@@ -284,7 +284,7 @@ where
             }
         }
 
-        Ok::<Option<R>, Error>(None)
+        Ok::<Option<R>, NetworkError>(None)
     };
 
     let timeout = Timer::after(Duration::from_secs(
@@ -300,7 +300,7 @@ where
         warn!(
             "No commissionable Matter device matching the filter was found within the scan timeout"
         );
-        ErrorCode::NoNetworkInterface.into()
+        NetworkErrorCode::NotFound.into()
     })
 }
 
@@ -312,7 +312,7 @@ async fn try_match_device<F, R>(
     filter: &CommissionableFilter,
     reported: &mut storage::Vec<BtAddr, 16>,
     on_found: &mut F,
-) -> Result<Option<R>, Error>
+) -> Result<Option<R>, NetworkError>
 where
     F: FnMut(BtAddr, &AdvData) -> Option<R>,
 {
@@ -378,7 +378,11 @@ where
 ///   be the same adapter the device was discovered on.
 /// - `addr`: The Bluetooth address of the device to connect to (from [`scan`]).
 /// - `btp`: The BTP session to drive.
-pub async fn run_central(adapter_name: Option<&str>, addr: BtAddr, btp: &Btp) -> Result<(), Error> {
+pub async fn run_central(
+    adapter_name: Option<&str>,
+    addr: BtAddr,
+    btp: &Btp,
+) -> Result<(), NetworkError> {
     let session = bluer::Session::new().await?;
 
     // Register a "NoInputNoOutput" agent that will accept all incoming requests.
@@ -410,7 +414,8 @@ pub async fn run_central(adapter_name: Option<&str>, addr: BtAddr, btp: &Btp) ->
     let mut buf = [0; 512];
     let len = btp.process_outgoing(gatt_mtu, &mut buf)?;
     if len == 0 {
-        return Err(ErrorCode::InvalidState.into());
+        // Something else drives `btp` already, and it serves one session at a time
+        return Err(NetworkErrorCode::ResourceExhausted.into());
     }
     write_c1(&c1, &buf[..len], 1).await?;
 
@@ -434,7 +439,7 @@ async fn process_c2_indications(
     peer_addr: BtAddr,
     gatt_mtu: Option<u16>,
     c2_notify: &mut (impl StreamExt<Item = Vec<u8>> + Unpin),
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     while let Some(value) = c2_notify.next().await {
         // An empty payload is never a valid BTP frame, and handing one to the BTP
         // layer would fail the whole session rather than ignore a stray indication.
@@ -504,7 +509,7 @@ async fn process_c1_writes(
     gatt_mtu: Option<u16>,
     c1: &RemoteCharacteristic,
     buf: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     let mut frame = 1; // The capabilities request was already written.
     loop {
         let len = btp.process_outgoing(gatt_mtu, buf)?;
@@ -519,7 +524,11 @@ async fn process_c1_writes(
 }
 
 /// Await the ATT Write Response for every C1 frame, including the handshake.
-async fn write_c1(c1: &RemoteCharacteristic, value: &[u8], frame: usize) -> Result<(), Error> {
+async fn write_c1(
+    c1: &RemoteCharacteristic,
+    value: &[u8],
+    frame: usize,
+) -> Result<(), NetworkError> {
     // Acknowledged Write Requests pace segments and are required by Matter.
     let req = bluer::gatt::remote::CharacteristicWriteRequest {
         op_type: WriteOp::Request,
@@ -548,7 +557,7 @@ async fn write_c1(c1: &RemoteCharacteristic, value: &[u8], frame: usize) -> Resu
             Ok(())
         }
         Err(error) => {
-            let error: Error = error.into();
+            let error: NetworkError = error.into();
             warn!(
                 "C1 write failed: frame {}, {}B, elapsed {}ms, error code {:?}",
                 frame,
@@ -568,7 +577,7 @@ async fn write_c1(c1: &RemoteCharacteristic, value: &[u8], frame: usize) -> Resu
 /// device as not-connected during a busy session (e.g. an LE connection-parameter update right
 /// after PASE), which would spuriously abort commissioning. A genuine disconnect surfaces promptly
 /// as an error from the `C1` write / `C2` notify paths instead.
-async fn wait_central_complete(btp: &Btp, _device: &bluer::Device) -> Result<(), Error> {
+async fn wait_central_complete(btp: &Btp, _device: &bluer::Device) -> Result<(), NetworkError> {
     btp.wait_timeout().await;
     info!("Timeout while waiting for data from the peer");
 
@@ -577,7 +586,7 @@ async fn wait_central_complete(btp: &Btp, _device: &bluer::Device) -> Result<(),
 
 /// Connect to the device, retrying a bounded number of times on transient failures
 /// (notably `le-connection-abort-by-local`; see [`CONNECT_ATTEMPTS`]).
-async fn connect_with_retry(device: &bluer::Device) -> Result<(), Error> {
+async fn connect_with_retry(device: &bluer::Device) -> Result<(), NetworkError> {
     for attempt in 1..=CONNECT_ATTEMPTS {
         match device.connect().await {
             Ok(()) => return Ok(()),
@@ -593,14 +602,14 @@ async fn connect_with_retry(device: &bluer::Device) -> Result<(), Error> {
     }
 
     // Unreachable: the last attempt either returns `Ok` or the `Err` arm above.
-    Err(ErrorCode::NoNetworkInterface.into())
+    Err(NetworkErrorCode::NoNetworkInterface.into())
 }
 
 /// Find the `C1` (write) and `C2` (indicate) characteristics of the Matter GATT service on the
 /// connected device.
 async fn discover_matter_characteristics(
     device: &bluer::Device,
-) -> Result<(RemoteCharacteristic, RemoteCharacteristic), Error> {
+) -> Result<(RemoteCharacteristic, RemoteCharacteristic), NetworkError> {
     let matter_service_uuid = Uuid::from_u128(MATTER_BLE_SERVICE_UUID);
     let c1_uuid = Uuid::from_u128(C1_CHARACTERISTIC_UUID);
     let c2_uuid = Uuid::from_u128(C2_CHARACTERISTIC_UUID);
@@ -624,25 +633,25 @@ async fn discover_matter_characteristics(
 
         let c1 = c1.ok_or_else(|| {
             warn!("The Matter GATT service is missing the C1 characteristic");
-            Error::from(ErrorCode::NoNetworkInterface)
+            NetworkError::from(NetworkErrorCode::NotFound)
         })?;
         let c2 = c2.ok_or_else(|| {
             warn!("The Matter GATT service is missing the C2 characteristic");
-            Error::from(ErrorCode::NoNetworkInterface)
+            NetworkError::from(NetworkErrorCode::NotFound)
         })?;
 
         return Ok((c1, c2));
     }
 
     warn!("The connected device does not expose the Matter GATT service");
-    Err(ErrorCode::NoNetworkInterface.into())
+    Err(NetworkErrorCode::NotFound.into())
 }
 
 /// Open the Bluetooth adapter designated by `adapter_name`, or the default adapter if `None`.
 async fn open_adapter(
     session: &bluer::Session,
     adapter_name: Option<&str>,
-) -> Result<Adapter, Error> {
+) -> Result<Adapter, NetworkError> {
     let adapter = if let Some(adapter_name) = adapter_name {
         session.adapter(adapter_name)?
     } else {
@@ -656,7 +665,7 @@ async fn open_adapter(
 async fn process_write(
     btp: &Btp,
     receiver: &mut Receiver<(Vec<u8>, CharacteristicWriteRequest)>,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     while let Some((value, req)) = receiver.recv().await {
         btp.process_incoming(Some(req.mtu), BtAddr(req.device_address.0), &value)?;
     }
@@ -670,7 +679,7 @@ async fn process_indicate(
     gatt_mtu: Option<u16>,
     notifier: &CharacteristicWriter,
     buf: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     loop {
         let len = btp.process_outgoing(gatt_mtu, buf)?;
 
@@ -684,14 +693,14 @@ async fn process_indicate(
 
 /// Pull new subscription notifications from the `C2` characteristic and drop then on the floor.
 /// We need just one active subscription at a time.
-async fn process_cc_events(cc: &mut CharacteristicControl) -> Result<(), Error> {
+async fn process_cc_events(cc: &mut CharacteristicControl) -> Result<(), NetworkError> {
     loop {
         let _ = notifier(cc).await;
     }
 }
 
 /// Listen for unsubscription from characteristic `C2` as well as for session connection timeout.
-async fn wait_complete(btp: &Btp, notifier: &CharacteristicWriter) -> Result<(), Error> {
+async fn wait_complete(btp: &Btp, notifier: &CharacteristicWriter) -> Result<(), NetworkError> {
     let result = select(notifier.closed(), btp.wait_timeout()).await;
 
     match result {

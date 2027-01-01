@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -259,7 +259,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
                         self.spake2p.finish_context::<&C>(context, wb.as_slice())?;
                     }
 
-                    Ok(Some(OpCode::PBKDFParamResponse.into()))
+                    Ok::<_, Error>(Some(OpCode::PBKDFParamResponse.into()))
                 })
                 .await?;
 
@@ -332,7 +332,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
                     };
                     resp.to_tlv(&TagType::Anonymous, wb)?;
 
-                    Ok(Some(OpCode::PASEPake2.into()))
+                    Ok::<_, Error>(Some(OpCode::PASEPake2.into()))
                 })
                 .await?;
             Ok(true)

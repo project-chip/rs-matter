@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -18,9 +18,10 @@
 use core::fmt;
 
 use crate::crypto::{self, Aead, Crypto};
-use crate::error::{Error, ErrorCode};
+use crate::error::{PacketError, PacketErrorCode, TransportError, TransportErrorCode};
 use crate::fmt::Bytes;
 use crate::plain_hdr;
+use crate::utils::error::BufferError;
 use crate::utils::storage::{ParseBuf, WriteBuf};
 
 use super::network::Address;
@@ -146,15 +147,19 @@ impl ProtoHdr {
         self.proto_id != u16::MAX && self.proto_opcode != u8::MAX
     }
 
-    pub fn opcode<T: num::FromPrimitive>(&self) -> Result<T, Error> {
-        num::FromPrimitive::from_u8(self.proto_opcode).ok_or(ErrorCode::Invalid.into())
+    pub fn opcode<T: num::FromPrimitive>(&self) -> Result<T, TransportError> {
+        num::FromPrimitive::from_u8(self.proto_opcode)
+            .ok_or(TransportErrorCode::InvalidMessage.into())
     }
 
-    pub fn check_opcode<T: num::FromPrimitive + PartialEq>(&self, opcode: T) -> Result<(), Error> {
+    pub fn check_opcode<T: num::FromPrimitive + PartialEq>(
+        &self,
+        opcode: T,
+    ) -> Result<(), TransportError> {
         if self.opcode::<T>()? == opcode {
             Ok(())
         } else {
-            Err(ErrorCode::Invalid.into())
+            Err(TransportErrorCode::InvalidMessage.into())
         }
     }
 
@@ -257,7 +262,7 @@ impl ProtoHdr {
         peer_nodeid: u64,
         plain_hdr: &plain_hdr::PlainHdr,
         parsebuf: &mut ParseBuf<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PacketError> {
         if let Some(key) = dec_key {
             // We decrypt only if the decryption key is valid
             decrypt_in_place(
@@ -270,7 +275,8 @@ impl ProtoHdr {
             )?;
         }
 
-        self.exch_flags = ExchFlags::from_bits(parsebuf.le_u8()?).ok_or(ErrorCode::Invalid)?;
+        self.exch_flags =
+            ExchFlags::from_bits(parsebuf.le_u8()?).ok_or(PacketErrorCode::Invalid)?;
         self.proto_opcode = parsebuf.le_u8()?;
         self.exch_id = parsebuf.le_u16()?;
         self.proto_id = parsebuf.le_u16()?;
@@ -286,7 +292,7 @@ impl ProtoHdr {
         Ok(())
     }
 
-    pub fn encode(&self, resp_buf: &mut WriteBuf<'_>) -> Result<(), Error> {
+    pub fn encode(&self, resp_buf: &mut WriteBuf<'_>) -> Result<(), BufferError> {
         trace!("[encode] {}", self);
         resp_buf.le_u8(self.exch_flags.bits())?;
         resp_buf.le_u8(self.proto_opcode)?;
@@ -372,7 +378,7 @@ fn get_iv(
     recvd_ctr: u32,
     peer_nodeid: u64,
     iv: &mut crypto::AeadNonce,
-) -> Result<(), Error> {
+) -> Result<(), BufferError> {
     // The IV is the source address (64-bit) followed by the message counter (32-bit)
     let mut write_buf = WriteBuf::new(iv.access_mut());
     // First byte is the Security Flags from the plain header (Matter spec)
@@ -390,7 +396,7 @@ pub fn encrypt_in_place<C: Crypto>(
     peer_nodeid: u64,
     aad: &[u8],
     writebuf: &mut WriteBuf<'_>,
-) -> Result<(), Error> {
+) -> Result<(), PacketError> {
     // TODO: Get rid of the temporary buffers
 
     // IV
@@ -402,15 +408,20 @@ pub fn encrypt_in_place<C: Crypto>(
     writebuf.append(tag_space.access())?;
     let cipher_text = writebuf.as_mut_slice();
 
-    let mut cypher = crypto.aead()?;
+    crypto
+        .aead()
+        .and_then(|mut cypher| {
+            cypher.encrypt_in_place(
+                key,
+                iv.reference(),
+                aad,
+                cipher_text,
+                cipher_text.len() - crypto::AEAD_TAG_LEN,
+            )?;
 
-    cypher.encrypt_in_place(
-        key,
-        iv.reference(),
-        aad,
-        cipher_text,
-        cipher_text.len() - crypto::AEAD_TAG_LEN,
-    )?;
+            Ok(())
+        })
+        .map_err(|e| e.convert(PacketErrorCode::Crypto))?;
     //println!("Cipher Text: {:x?}", cipher_text);
 
     Ok(())
@@ -423,7 +434,7 @@ fn decrypt_in_place<C: Crypto>(
     recvd_ctr: u32,
     peer_nodeid: u64,
     parsebuf: &mut ParseBuf<'_>,
-) -> Result<(), Error> {
+) -> Result<(), PacketError> {
     // AAD: the unencrypted header of this packet (variable length)
     // Copy to a local buffer to avoid borrow conflict with cipher_text
     let aad_slice = parsebuf.parsed_as_slice();
@@ -445,9 +456,14 @@ fn decrypt_in_place<C: Crypto>(
     //println!("IV: {:x?}", iv);
     //println!("Key: {:x?}", key);
 
-    let mut cypher = crypto.aead()?;
+    crypto
+        .aead()
+        .and_then(|mut cypher| {
+            cypher.decrypt_in_place(key, iv.reference(), aad, cipher_text)?;
 
-    cypher.decrypt_in_place(key, iv.reference(), aad, cipher_text)?;
+            Ok(())
+        })
+        .map_err(|e| e.convert(PacketErrorCode::Crypto))?;
     // println!("Plain Text: {:x?}", cipher_text);
     parsebuf.tail(crypto::AEAD_TAG_LEN)?;
 
@@ -579,7 +595,7 @@ mod tests {
     }
 
     /// Decode without decryption.
-    fn decode(bytes: &mut [u8]) -> Result<(ProtoHdr, usize), Error> {
+    fn decode(bytes: &mut [u8]) -> Result<(ProtoHdr, usize), PacketError> {
         let mut pb = ParseBuf::new(bytes);
         let mut hdr = ProtoHdr::new();
         hdr.decrypt_and_decode(
@@ -698,7 +714,7 @@ mod tests {
         buf[0] |= ExchFlags::ACK.bits();
         assert_eq!(
             unwrap!(decode(&mut buf[..len]).err()).code(),
-            ErrorCode::TruncatedPacket
+            PacketErrorCode::Invalid
         );
     }
 
@@ -717,7 +733,7 @@ mod tests {
             bytes[0] = bit;
             assert_eq!(
                 unwrap!(decode(&mut bytes[..len]).err()).code(),
-                ErrorCode::Invalid,
+                PacketErrorCode::Invalid,
                 "flag {bit:#x}"
             );
         }
@@ -726,7 +742,7 @@ mod tests {
             let mut bytes = buf;
             assert_eq!(
                 unwrap!(decode(&mut bytes[..cut]).err()).code(),
-                ErrorCode::TruncatedPacket,
+                PacketErrorCode::Invalid,
                 "cut at {cut}"
             );
         }
@@ -749,13 +765,13 @@ mod tests {
         unwrap!(hdr.check_opcode(OpCode::PBKDFParamRequest));
         assert_eq!(
             unwrap!(hdr.check_opcode(OpCode::CASESigma1).err()).code(),
-            ErrorCode::Invalid
+            TransportErrorCode::InvalidMessage
         );
 
         hdr.proto_opcode = 0xff;
         assert_eq!(
             unwrap!(hdr.opcode::<OpCode>().err()).code(),
-            ErrorCode::Invalid
+            TransportErrorCode::InvalidMessage
         );
     }
 

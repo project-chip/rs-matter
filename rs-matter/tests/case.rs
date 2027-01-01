@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -37,7 +37,7 @@ use rs_matter::respond::Responder;
 use rs_matter::sc::case::CaseInitiator;
 use rs_matter::sc::{OpCode, SecureChannel, PROTO_ID_SECURE_CHANNEL};
 use rs_matter::transport::exchange::Exchange;
-use rs_matter::transport::network::{Address, NetworkSend, NoNetwork};
+use rs_matter::transport::network::{Address, NetworkError, NetworkSend, NoNetwork};
 use rs_matter::transport::packet::PacketHdr;
 use rs_matter::transport::session::{PeerMrpParams, MAX_SESSIONS};
 
@@ -68,7 +68,7 @@ struct DropFirstSigma2<'a> {
 }
 
 impl NetworkSend for DropFirstSigma2<'_> {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
         if self.enabled {
             let mut packets = self.first_two_packets.lock().unwrap();
 

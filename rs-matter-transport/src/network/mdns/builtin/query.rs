@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -29,12 +29,12 @@ use domain::base::message_builder::MessageBuilder;
 use domain::base::{Message, ParsedName, ToName, UnknownRecordData};
 use domain::rdata::{Aaaa, Ptr, Srv, A};
 
-use crate::error::Error;
 use crate::network::mdns::builtin::types::Buf;
 use crate::network::mdns::{MdnsRemoteService, MdnsTxt};
+use crate::network::NetworkError;
 use crate::network::{IpAddr, Ipv4Addr, Ipv6Addr};
 
-use super::{buffer_too_small, mdns_error};
+use super::{buffer_too_small, invalid_message};
 
 /// Build an mDNS browse query: a PTR question against a service type
 /// (e.g. `_matterc._udp.local` or a subtype like `_L840._sub._matterc._udp.local`).
@@ -43,7 +43,7 @@ use super::{buffer_too_small, mdns_error};
 /// from labels, so no name buffer is allocated or re-parsed.
 ///
 /// [`NameSlice`]: crate::network::mdns::builtin::types::NameSlice
-pub fn build_browse_query(name: impl ToName, buf: &mut [u8]) -> Result<usize, Error> {
+pub fn build_browse_query(name: impl ToName, buf: &mut [u8]) -> Result<usize, NetworkError> {
     build_query(name, Rtype::PTR, buf)
 }
 
@@ -52,7 +52,7 @@ pub fn build_browse_query(name: impl ToName, buf: &mut [u8]) -> Result<usize, Er
 /// with the instance's SRV/TXT records (plus A/AAAA in the additional section).
 ///
 /// `name` is any [`ToName`] (see [`build_browse_query`]).
-pub fn build_resolve_query(name: impl ToName, buf: &mut [u8]) -> Result<usize, Error> {
+pub fn build_resolve_query(name: impl ToName, buf: &mut [u8]) -> Result<usize, NetworkError> {
     build_query(name, Rtype::ANY, buf)
 }
 
@@ -61,7 +61,7 @@ pub fn build_resolve_query(name: impl ToName, buf: &mut [u8]) -> Result<usize, E
 /// The query deliberately does *not* set the QU (unicast-response) bit, so
 /// responders multicast their replies. The name is composed straight into the
 /// message buffer (no intermediate name buffer).
-fn build_query(name: impl ToName, rtype: Rtype, buf: &mut [u8]) -> Result<usize, Error> {
+fn build_query(name: impl ToName, rtype: Rtype, buf: &mut [u8]) -> Result<usize, NetworkError> {
     let buf = Buf::new(buf);
     let message = MessageBuilder::from_target(buf).map_err(buffer_too_small)?;
 
@@ -157,8 +157,9 @@ impl Iterator for MdnsAddrs<'_> {
 pub fn parse_into_answer(
     data: &[u8],
     ipv6_scope: Option<u32>,
-) -> Result<Option<MdnsRemoteService<ParsedName<&[u8]>, MdnsAddrs<'_>, MdnsTxt<'_>>>, Error> {
-    let msg = Message::from_octets(data).map_err(mdns_error)?;
+) -> Result<Option<MdnsRemoteService<ParsedName<&[u8]>, MdnsAddrs<'_>, MdnsTxt<'_>>>, NetworkError>
+{
+    let msg = Message::from_octets(data).map_err(invalid_message)?;
 
     // Only process responses (QR=1); ignore queries from other nodes.
     if !msg.header().flags().qr {

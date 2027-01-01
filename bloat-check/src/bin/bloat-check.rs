@@ -88,7 +88,8 @@ use rs_matter::tlv::Nullable;
 use rs_matter::transport::network::btp::Btp;
 use rs_matter::transport::network::mdns::builtin::{BuiltinMdns, Host};
 use rs_matter::transport::network::{
-    Address, ChainedNetwork, Ipv4Addr, Ipv6Addr, NetworkReceive, NetworkSend, NoNetwork,
+    Address, ChainedNetwork, Ipv4Addr, Ipv6Addr, NetworkError, NetworkReceive, NetworkSend,
+    NoNetwork,
 };
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::init::{init, Init, InitMaybeUninit};
@@ -519,7 +520,7 @@ fn mdns_task_fut<'a, C: Crypto + 'a>(
     mdns: &'a mut BuiltinMdns,
     matter: &'a Matter<'a>,
     crypto: C,
-) -> impl Future<Output = Result<(), Error>> + 'a {
+) -> impl Future<Output = Result<(), NetworkError>> + 'a {
     mdns.run(
         FakeUdp,
         FakeUdp,
@@ -644,14 +645,14 @@ fn data_model<'a>(
 struct FakeUdp;
 
 impl NetworkReceive for FakeUdp {
-    fn wait_available(&mut self) -> impl Future<Output = Result<(), Error>> {
+    fn wait_available(&mut self) -> impl Future<Output = Result<(), NetworkError>> {
         core::future::pending()
     }
 
     fn recv_from(
         &mut self,
         _buffer: &mut [u8],
-    ) -> impl Future<Output = Result<(usize, Address), Error>> {
+    ) -> impl Future<Output = Result<(usize, Address), NetworkError>> {
         core::future::pending()
     }
 }
@@ -661,7 +662,7 @@ impl NetworkSend for FakeUdp {
         &mut self,
         _buffer: &[u8],
         _addr: Address,
-    ) -> impl Future<Output = Result<(), Error>> {
+    ) -> impl Future<Output = Result<(), NetworkError>> {
         core::future::ready(Ok(()))
     }
 }

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -271,7 +271,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
                     tt_updated = true;
                 }
 
-                Ok(Some(OpCode::CASESigma1.into()))
+                Ok::<_, Error>(Some(OpCode::CASESigma1.into()))
             })
             .await?;
 

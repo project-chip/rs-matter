@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -149,7 +149,11 @@ impl<'a> ExchangeInitiator<'a> for Exchange<'a> {
         })?;
 
         if let Some(session_id) = existing {
-            return Self::initiate_for_session(matter.transport(), crypto, session_id);
+            return Ok(Self::initiate_for_session(
+                matter.transport(),
+                crypto,
+                session_id,
+            )?);
         }
 
         initiate_new_case(matter, crypto, fabric_idx, peer_node_id, transport).await
@@ -199,7 +203,11 @@ async fn initiate_new_case<'a, M: ScHost, C: Crypto>(
                         .await
                         .inspect_err(|err| setup.fail(err))?;
 
-                return Exchange::initiate_for_session(matter.transport(), crypto, session_id);
+                return Ok(Exchange::initiate_for_session(
+                    matter.transport(),
+                    crypto,
+                    session_id,
+                )?);
             }
         }
 
@@ -215,7 +223,11 @@ async fn initiate_new_case<'a, M: ScHost, C: Crypto>(
         })?;
 
         if let Some(session_id) = existing {
-            return Exchange::initiate_for_session(matter.transport(), crypto, session_id);
+            return Ok(Exchange::initiate_for_session(
+                matter.transport(),
+                crypto,
+                session_id,
+            )?);
         }
     }
 }
@@ -306,7 +318,7 @@ async fn establish_case<M: ScHost, C: Crypto>(
             }
             Err(err) => {
                 warn!("Unsecured session to {} failed: {:?}", peer, err);
-                last_err = Some(err);
+                last_err = Some(err.into());
             }
         }
     }

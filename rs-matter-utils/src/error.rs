@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -905,25 +905,6 @@ impl<T> From<std::sync::PoisonError<T>> for Error {
     #[cfg_attr(feature = "error-location", track_caller)]
     fn from(_e: std::sync::PoisonError<T>) -> Self {
         Self::new(ErrorCode::RwLock)
-    }
-}
-
-#[cfg(all(target_os = "linux", feature = "bluer", not(feature = "backtrace")))]
-impl From<bluer::Error> for Error {
-    #[cfg_attr(feature = "error-location", track_caller)]
-    fn from(e: bluer::Error) -> Self {
-        // Log the error given that we lose all context from the
-        // original error here
-        error!("Error in BTP: {}", display2format!(e));
-        Self::new(ErrorCode::BtpError)
-    }
-}
-
-#[cfg(all(target_os = "linux", feature = "bluer", feature = "backtrace"))]
-impl From<bluer::Error> for Error {
-    #[cfg_attr(feature = "error-location", track_caller)]
-    fn from(e: bluer::Error) -> Self {
-        Self::new_with_details(ErrorCode::BtpError, Box::new(e))
     }
 }
 

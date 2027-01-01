@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -116,7 +116,7 @@ async fn run_exchange_flow<C: Crypto>(
             has_params.to_tlv(&TLVTag::Context(4), &mut *wb)?;
             wb.end_container()?;
 
-            Ok(Some(MessageMeta::new(
+            Ok::<_, Error>(Some(MessageMeta::new(
                 PROTO_ID_SECURE_CHANNEL,
                 OpCode::PBKDFParamRequest as u8,
                 true,
@@ -133,7 +133,7 @@ async fn run_exchange_flow<C: Crypto>(
     .await
     {
         Either::First(Ok(rx)) => rx,
-        Either::First(Err(e)) => return Err(e),
+        Either::First(Err(e)) => return Err(e.into()),
         Either::Second(_) => {
             panic!("Timeout waiting for response");
         }
@@ -152,5 +152,5 @@ async fn run_exchange_flow<C: Crypto>(
     // Release rx's borrow on `exchange` so we can call `acknowledge()` below
     drop(rx);
 
-    exchange.acknowledge().await
+    Ok(exchange.acknowledge().await?)
 }

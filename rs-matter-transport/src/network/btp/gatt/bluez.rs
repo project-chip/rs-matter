@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -40,10 +40,10 @@ use zbus::object_server::Interface;
 use zbus::zvariant::{ObjectPath, OwnedFd, OwnedObjectPath, OwnedValue, Value};
 use zbus::{interface, Connection};
 
-use crate::error::{Error, ErrorCode};
 use crate::network::btp::Btp;
 use crate::network::mdns::CommissionableFilter;
 use crate::network::BtAddr;
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::futures::{select, select3, Coalesce, Either};
 use crate::utils::storage;
 use crate::utils::timers::{Duration, Instant, Timer};
@@ -87,7 +87,7 @@ const CONNECT_RETRY_DELAY_MS: u64 = 500;
 async fn device_proxy<'a>(
     connection: &'a Connection,
     path: &OwnedObjectPath,
-) -> Result<DeviceProxy<'a>, Error> {
+) -> Result<DeviceProxy<'a>, NetworkError> {
     // These proxies are `assume_defaults = true` (no `default_service`), so the
     // destination defaults to the interface name (`org.bluez.Device1`) unless we
     // set it explicitly - it must be `org.bluez`.
@@ -117,7 +117,7 @@ fn iface_uuid(
 async fn gatt_characteristic_proxy<'a>(
     connection: &'a Connection,
     path: &OwnedObjectPath,
-) -> Result<GattCharacteristicProxy<'a>, Error> {
+) -> Result<GattCharacteristicProxy<'a>, NetworkError> {
     Ok(GattCharacteristicProxy::builder(connection)
         .destination("org.bluez")?
         .path(path.clone())?
@@ -131,7 +131,7 @@ pub async fn run_peripheral(
     service_name: &str,
     service_adv_data: &AdvData,
     btp: &Btp,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     let adapter_path = adapter_path(connection, adapter_name).await?;
 
     let adapter = AdapterProxy::new(connection, adapter_path.as_ref()).await?;
@@ -222,7 +222,7 @@ pub async fn run_central(
     adapter_name: Option<&str>,
     addr: BtAddr,
     btp: &Btp,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     let adapter_path = adapter_path_for_central(connection, adapter_name).await?;
 
     let adapter = AdapterProxy::new(connection, adapter_path.as_ref()).await?;
@@ -262,7 +262,8 @@ pub async fn run_central(
     let mut buf = [0; 512];
     let len = btp.process_outgoing(gatt_mtu, &mut buf)?;
     if len == 0 {
-        return Err(ErrorCode::InvalidState.into());
+        // Something else drives `btp` already, and it serves one session at a time
+        return Err(NetworkErrorCode::ResourceExhausted.into());
     }
     write_c1(&c1, &buf[..len], 1).await?;
 
@@ -298,7 +299,7 @@ pub async fn run_central(
 ///
 /// `on_found` decides when to stop: returning `Some(value)` stops the scan and makes `scan` return
 /// `Ok(value)`; returning `None` keeps scanning. Each matching device is reported at most once. If
-/// the timeout elapses with no accepted match, `scan` returns `Err(NoNetworkInterface)`.
+/// the timeout elapses with no accepted match, `scan` returns `Err(NotFound)`.
 ///
 /// The common "connect to the first match" case is simply:
 ///
@@ -320,7 +321,7 @@ pub async fn scan<F, R>(
     filter: &CommissionableFilter,
     scan_timeout: Option<u16>,
     mut on_found: F,
-) -> Result<R, Error>
+) -> Result<R, NetworkError>
 where
     F: FnMut(BtAddr, &AdvData) -> Option<R>,
 {
@@ -377,7 +378,7 @@ where
     // fails a connect that races an active discovery with
     // `le-connection-abort-by-local`, so it would break the very next
     // `run_central`.
-    let outcome: Result<Option<R>, Error> = async {
+    let outcome: Result<Option<R>, NetworkError> = async {
         loop {
             if let Some(result) =
                 report_matching_devices(&om, &adapter_path, filter, &mut reported, &mut on_found)
@@ -404,7 +405,7 @@ where
         warn!(
             "No commissionable Matter device matching the filter was found within the scan timeout"
         );
-        ErrorCode::NoNetworkInterface.into()
+        NetworkErrorCode::NotFound.into()
     })
 }
 
@@ -414,7 +415,7 @@ async fn process_c2_indications(
     peer_addr: BtAddr,
     gatt_mtu: Option<u16>,
     value_changed: &mut zbus::proxy::PropertyStream<'_, Vec<u8>>,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     while let Some(change) = value_changed.next().await {
         let value = change.get().await?;
 
@@ -485,7 +486,7 @@ async fn process_c1_writes(
     gatt_mtu: Option<u16>,
     c1: &GattCharacteristicProxy<'_>,
     buf: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     let mut frame = 1; // The capabilities request was already written.
     loop {
         let len = btp.process_outgoing(gatt_mtu, buf)?;
@@ -503,7 +504,7 @@ async fn write_c1(
     c1: &GattCharacteristicProxy<'_>,
     value: &[u8],
     frame: usize,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     // Acknowledged Write Requests pace segments and are required by Matter.
     let mut options = HashMap::new();
     let write_type = Value::from("request");
@@ -531,7 +532,7 @@ async fn write_c1(
             Ok(())
         }
         Err(error) => {
-            let error: Error = error.into();
+            let error: NetworkError = error.into();
             warn!(
                 "C1 write failed: frame {}, {}B, elapsed {}ms, error code {:?}",
                 frame,
@@ -556,7 +557,7 @@ async fn wait_central_complete(
     btp: &Btp,
     _device_path: &OwnedObjectPath,
     _connection: &Connection,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     btp.wait_timeout().await;
     info!("Timeout while waiting for data from the peer");
 
@@ -572,7 +573,7 @@ async fn report_matching_devices<F, R>(
     filter: &CommissionableFilter,
     reported: &mut storage::Vec<BtAddr, 16>,
     on_found: &mut F,
-) -> Result<Option<R>, Error>
+) -> Result<Option<R>, NetworkError>
 where
     F: FnMut(BtAddr, &AdvData) -> Option<R>,
 {
@@ -647,7 +648,10 @@ where
 
 /// Construct the BlueZ `Device1` object path for a peer MAC on the given adapter:
 /// `<adapter_path>/dev_AA_BB_CC_DD_EE_FF`. This is the inverse of [`bt_addr_from_device_path`].
-fn device_path_for(adapter_path: &OwnedObjectPath, addr: BtAddr) -> Result<OwnedObjectPath, Error> {
+fn device_path_for(
+    adapter_path: &OwnedObjectPath,
+    addr: BtAddr,
+) -> Result<OwnedObjectPath, NetworkError> {
     let [a, b, c, d, e, f] = addr.0;
     let path = format!(
         "{}/dev_{:02X}_{:02X}_{:02X}_{:02X}_{:02X}_{:02X}",
@@ -665,7 +669,7 @@ fn device_path_for(adapter_path: &OwnedObjectPath, addr: BtAddr) -> Result<Owned
 
 /// Connect to the device, retrying a bounded number of times on transient failures
 /// (notably `le-connection-abort-by-local`; see [`CONNECT_ATTEMPTS`]).
-async fn connect_with_retry(device: &DeviceProxy<'_>) -> Result<(), Error> {
+async fn connect_with_retry(device: &DeviceProxy<'_>) -> Result<(), NetworkError> {
     for attempt in 1..=CONNECT_ATTEMPTS {
         match device.connect().await {
             Ok(()) => return Ok(()),
@@ -681,11 +685,11 @@ async fn connect_with_retry(device: &DeviceProxy<'_>) -> Result<(), Error> {
     }
 
     // Unreachable: the last attempt either returns `Ok` or the `Err` arm above.
-    Err(ErrorCode::NoNetworkInterface.into())
+    Err(NetworkErrorCode::NoNetworkInterface.into())
 }
 
 /// Wait until the device reports that its GATT services have been resolved.
-async fn wait_services_resolved(device: &DeviceProxy<'_>) -> Result<(), Error> {
+async fn wait_services_resolved(device: &DeviceProxy<'_>) -> Result<(), NetworkError> {
     if device.services_resolved().await.unwrap_or(false) {
         return Ok(());
     }
@@ -706,7 +710,7 @@ async fn wait_services_resolved(device: &DeviceProxy<'_>) -> Result<(), Error> {
 async fn discover_matter_characteristics<'a>(
     connection: &'a Connection,
     device_path: &OwnedObjectPath,
-) -> Result<(GattCharacteristicProxy<'a>, GattCharacteristicProxy<'a>), Error> {
+) -> Result<(GattCharacteristicProxy<'a>, GattCharacteristicProxy<'a>), NetworkError> {
     let om = ObjectManagerProxy::new(connection, "org.bluez", "/").await?;
     let objects = om.get_managed_objects().await?;
 
@@ -731,7 +735,7 @@ async fn discover_matter_characteristics<'a>(
 
     let service_path = service_path.ok_or_else(|| {
         warn!("The connected device does not expose the Matter GATT service");
-        Error::from(ErrorCode::NoNetworkInterface)
+        NetworkError::from(NetworkErrorCode::NotFound)
     })?;
 
     // Find C1 and C2 under the service.
@@ -760,11 +764,11 @@ async fn discover_matter_characteristics<'a>(
 
     let c1 = c1.ok_or_else(|| {
         warn!("The Matter GATT service is missing the C1 characteristic");
-        Error::from(ErrorCode::NoNetworkInterface)
+        NetworkError::from(NetworkErrorCode::NotFound)
     })?;
     let c2 = c2.ok_or_else(|| {
         warn!("The Matter GATT service is missing the C2 characteristic");
-        Error::from(ErrorCode::NoNetworkInterface)
+        NetworkError::from(NetworkErrorCode::NotFound)
     })?;
 
     Ok((c1, c2))
@@ -772,23 +776,25 @@ async fn discover_matter_characteristics<'a>(
 
 /// Extract a [`BtAddr`] from a BlueZ device object path of the form
 /// `/org/bluez/<adapter>/dev_XX_XX_XX_XX_XX_XX`.
-fn bt_addr_from_device_path(path: &ObjectPath<'_>) -> Result<BtAddr, Error> {
+fn bt_addr_from_device_path(path: &ObjectPath<'_>) -> Result<BtAddr, NetworkError> {
     let bt_addr_str = path
         .as_str()
         .rsplit('/')
         .next()
         .and_then(|last| last.strip_prefix("dev_"))
-        .ok_or(ErrorCode::InvalidData)?;
+        .ok_or(NetworkErrorCode::InvalidData)?;
 
     let bt_addr = bt_addr_str
         .split('_')
-        .map(|s| u8::from_str_radix(s, 16).map_err(|_| Error::from(ErrorCode::InvalidData)))
+        .map(|s| {
+            u8::from_str_radix(s, 16).map_err(|_| NetworkError::from(NetworkErrorCode::InvalidData))
+        })
         .collect::<Result<storage::Vec<_, 6>, _>>()?;
 
     bt_addr
         .into_array()
         .map(BtAddr)
-        .map_err(|_| ErrorCode::InvalidData.into())
+        .map_err(|_| NetworkErrorCode::InvalidData.into())
 }
 
 /// Get the path to a Bluetooth adapter suitable for the Central role.
@@ -798,7 +804,7 @@ fn bt_addr_from_device_path(path: &ObjectPath<'_>) -> Result<BtAddr, Error> {
 async fn adapter_path_for_central(
     connection: &Connection,
     adapter_name: Option<&str>,
-) -> Result<OwnedObjectPath, Error> {
+) -> Result<OwnedObjectPath, NetworkError> {
     let om = ObjectManagerProxy::new(connection, "org.bluez", "/").await?;
 
     let objects = om.get_managed_objects().await?;
@@ -815,14 +821,14 @@ async fn adapter_path_for_central(
             }
         })
         .map(|(path, _)| path)
-        .ok_or_else(|| ErrorCode::NoNetworkInterface.into())
+        .ok_or_else(|| NetworkErrorCode::NoNetworkInterface.into())
 }
 
 /// Process incoming writes on characteristic `C1` and pass them to the BTP session for processing.
 async fn process_write(
     btp: &Btp,
     receiver: &Receiver<(u16, BtAddr, Vec<u8>)>,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     while let Ok((mtu, addr, value)) = receiver.recv().await {
         btp.process_incoming(Some(mtu), addr, &value)?;
     }
@@ -836,7 +842,7 @@ async fn process_indicate(
     gatt_mtu: Option<u16>,
     notifier: &Async<UnixDatagram>,
     buf: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     loop {
         let len = btp.process_outgoing(gatt_mtu, buf)?;
 
@@ -863,7 +869,7 @@ async fn process_indicate(
 ///   BlueZ <= 5.73 delivered it as a D-Bus `Confirm` call and never writes to
 ///   this socket at all. Treating readability alone as an unsubscription
 ///   therefore drops the session on the first indication against a newer BlueZ.
-async fn wait_complete(btp: &Btp, notifier: &Async<UnixDatagram>) -> Result<(), Error> {
+async fn wait_complete(btp: &Btp, notifier: &Async<UnixDatagram>) -> Result<(), NetworkError> {
     let mut confirmation = [0; 1];
 
     loop {
@@ -902,7 +908,7 @@ async fn wait_complete(btp: &Btp, notifier: &Async<UnixDatagram>) -> Result<(), 
 async fn adapter_path(
     connection: &Connection,
     adapter_name: Option<&str>,
-) -> Result<OwnedObjectPath, Error> {
+) -> Result<OwnedObjectPath, NetworkError> {
     let om = ObjectManagerProxy::new(connection, "org.bluez", "/").await?;
 
     let objects = om.get_managed_objects().await?;
@@ -923,7 +929,7 @@ async fn adapter_path(
         })
         .map(|(path, _)| path);
 
-    adapter_path.ok_or_else(|| ErrorCode::NoNetworkInterface.into())
+    adapter_path.ok_or_else(|| NetworkErrorCode::NoNetworkInterface.into())
 }
 
 /// Add a new peer.
@@ -1260,7 +1266,7 @@ impl<'a> AppReg<'a> {
         c1_cb: Sender<(u16, BtAddr, Vec<u8>)>,
         c2_cb: Sender<Async<UnixDatagram>>,
         c2_notifier_created: Arc<AtomicBool>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, NetworkError> {
         let app_id = Uuid::new_v4().simple().to_string();
         let app_path = Self::path_for(&app_id, "app")?;
 
@@ -1311,7 +1317,7 @@ impl<'a> AppReg<'a> {
     }
 
     /// Start advertising the Matter BTP service.
-    async fn start_adv(&mut self) -> Result<(), Error> {
+    async fn start_adv(&mut self) -> Result<(), NetworkError> {
         if !self.closed {
             self.lm
                 .register_advertisement(&self.ad.path(), HashMap::new())
@@ -1322,7 +1328,7 @@ impl<'a> AppReg<'a> {
     }
 
     /// Stop advertising the Matter BTP service.
-    async fn stop_adv(&mut self) -> Result<(), Error> {
+    async fn stop_adv(&mut self) -> Result<(), NetworkError> {
         if !self.closed {
             self.lm.unregister_advertisement(&self.ad.path()).await?;
         }
@@ -1331,7 +1337,7 @@ impl<'a> AppReg<'a> {
     }
 
     /// Close (unregister) the GATT application registration.
-    async fn close(&mut self) -> Result<(), Error> {
+    async fn close(&mut self) -> Result<(), NetworkError> {
         if !self.closed {
             self.stop_adv().await?;
             self.ad.deregister().await?;
@@ -1348,7 +1354,7 @@ impl<'a> AppReg<'a> {
 
     /// A utility function to create the object path for an object who must live under the
     /// Matter BlueZ GATT service.
-    fn path_for(app_id: &str, obj_name: &str) -> Result<OwnedObjectPath, Error> {
+    fn path_for(app_id: &str, obj_name: &str) -> Result<OwnedObjectPath, NetworkError> {
         Ok(format!("{BLUEZ_PATH_PREFIX}/{app_id}/{obj_name}").try_into()?)
     }
 }
@@ -1380,7 +1386,11 @@ where
     T: Interface,
 {
     /// Create a new instance of the `ObjReg` type and thus register the object in the dBus object server.
-    async fn new(connection: &'a Connection, path: OwnedObjectPath, obj: T) -> Result<Self, Error> {
+    async fn new(
+        connection: &'a Connection,
+        path: OwnedObjectPath,
+        obj: T,
+    ) -> Result<Self, NetworkError> {
         connection.object_server().at(&path, obj).await?;
 
         Ok(Self {
@@ -1397,7 +1407,7 @@ where
     }
 
     /// Deregister the object from the dBus object server.
-    async fn deregister(&mut self) -> Result<(), Error> {
+    async fn deregister(&mut self) -> Result<(), NetworkError> {
         if self.registered {
             // Remove the object from the object server
             self.connection

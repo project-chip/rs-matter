@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -261,7 +261,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
 
                     let Some(fabric) = fabric else {
                         no_fabric = true;
-                        return sc_write(tw, SCStatusCodes::NoSharedTrustRoots, &[]);
+                        return Ok(sc_write(tw, SCStatusCodes::NoSharedTrustRoots, &[])?);
                     };
 
                     if !signature_generated {
@@ -675,7 +675,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                 responder_session_params.to_tlv(&TLVTag::Context(4), &mut *tw)?;
                 tw.end_container()?;
 
-                Ok(Some(OpCode::CASESigma2Resume.into()))
+                Ok::<_, Error>(Some(OpCode::CASESigma2Resume.into()))
             })
             .await?;
 
@@ -709,7 +709,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                 .ok_or(ErrorCode::Invalid)?;
             let peer_addr = exchange.id().session(state.sessions).get_peer_addr();
 
-            session.update_with_sessions(
+            Ok(session.update_with_sessions(
                 state.sessions,
                 local_nodeid,
                 record.peer_nodeid,
@@ -724,7 +724,7 @@ impl<'a, M: ScHost, C: Crypto> CaseResponder<'a, M, C> {
                 Some(enc_key),
                 Some(att_challenge),
                 Some(record.shared_secret.reference()),
-            )
+            )?)
         })?;
 
         // ---- Wait for SigmaFinished (StatusReport). --------------------

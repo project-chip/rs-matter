@@ -57,7 +57,7 @@ use rs_matter_stack::net::{NetSocket, NetStack};
 use rs_matter_stack::{MatterStack, Options};
 use rs_matter_tlv::{FromTLV, Nullable};
 use rs_matter_transport::exchange::Exchange;
-use rs_matter_transport::network::{Address, NetworkReceive, NetworkSend, NoNetwork};
+use rs_matter_transport::network::{Address, NetworkError, NetworkReceive, NetworkSend, NoNetwork};
 use rs_matter_transport::session::{NocCatIds, ReservedSession, SessionMode};
 use rs_matter_transport::MatterBuffers;
 use rs_matter_utils::error::Error;
@@ -362,7 +362,7 @@ struct Pipe {
 struct PipeEnd<'a>(&'a Pipe);
 
 impl NetworkSend for PipeEnd<'_> {
-    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         self.0.packets.lock().unwrap().push_back(data.to_vec());
         self.0.sent.notify();
         Ok(())
@@ -370,14 +370,14 @@ impl NetworkSend for PipeEnd<'_> {
 }
 
 impl NetworkReceive for PipeEnd<'_> {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         while self.0.packets.lock().unwrap().is_empty() {
             self.0.sent.wait().await;
         }
         Ok(())
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         self.wait_available().await?;
         let packet = self.0.packets.lock().unwrap().pop_front().unwrap();
         buffer[..packet.len()].copy_from_slice(&packet);

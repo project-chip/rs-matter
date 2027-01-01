@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -46,10 +46,10 @@ use windows::Devices::Radios::RadioState;
 use windows::Foundation::{Deferral, TypedEventHandler};
 use windows::Storage::Streams::{DataReader, DataWriter, IBuffer};
 
-use crate::error::{Error, ErrorCode};
 use crate::network::btp::Btp;
 use crate::network::mdns::CommissionableFilter;
 use crate::network::BtAddr;
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::futures::{select, select3, Coalesce, Either};
 use crate::utils::timers::{Duration, Instant, Timer};
 
@@ -108,10 +108,10 @@ struct C1Write {
 /// # Arguments
 /// - `service_adv_data`: The advertising data of the service.
 /// - `btp`: The BTP session to drive.
-pub async fn run_peripheral(service_adv_data: &AdvData, btp: &Btp) -> Result<(), Error> {
+pub async fn run_peripheral(service_adv_data: &AdvData, btp: &Btp) -> Result<(), NetworkError> {
     if let Some(why) = peripheral_unavailable().await {
         warn!("Bluetooth: cannot run the GATT peripheral: {}", why);
-        return Err(ErrorCode::NoNetworkInterface.into());
+        return Err(NetworkErrorCode::NoNetworkInterface.into());
     }
 
     let what = "create the Matter GATT service";
@@ -238,7 +238,7 @@ pub async fn run_peripheral(service_adv_data: &AdvData, btp: &Btp) -> Result<(),
 /// This is the discovery half of the Controller / Commissioner role (the connect
 /// half is [`run_central`]). `on_found` decides when to stop: returning
 /// `Some(value)` stops the scan and makes `scan` return `Ok(value)`. If the
-/// timeout elapses with no accepted match, `scan` returns `Err(NoNetworkInterface)`.
+/// timeout elapses with no accepted match, `scan` returns `Err(NotFound)`.
 ///
 /// # Arguments
 /// - `filter`: The commissionable-device filter to match advertisements against.
@@ -248,7 +248,7 @@ pub async fn scan<F, R>(
     filter: &CommissionableFilter,
     scan_timeout: Option<u16>,
     mut on_found: F,
-) -> Result<R, Error>
+) -> Result<R, NetworkError>
 where
     F: FnMut(BtAddr, &AdvData) -> Option<R>,
 {
@@ -299,7 +299,7 @@ where
             warn!(
                 "No commissionable Matter device matching the filter was found within the scan timeout"
             );
-            Err(ErrorCode::NoNetworkInterface.into())
+            Err(NetworkErrorCode::NotFound.into())
         }
     }
 }
@@ -310,7 +310,7 @@ where
 /// The caller passes commissioning requests to the device as `Address::Btp(addr)`
 /// while `matter.run(.., &btp, &btp, ..)` pumps the transport. This function does
 /// not reconnect.
-pub async fn run_central(addr: BtAddr, btp: &Btp) -> Result<(), Error> {
+pub async fn run_central(addr: BtAddr, btp: &Btp) -> Result<(), NetworkError> {
     info!("Connecting to commissionable device {}", addr);
 
     let device = result(BluetoothLEDevice::FromBluetoothAddressAsync(windows_addr(
@@ -362,7 +362,8 @@ pub async fn run_central(addr: BtAddr, btp: &Btp) -> Result<(), Error> {
     let mut buf = [0; 512];
     let len = btp.process_outgoing(gatt_mtu, &mut buf)?;
     if len == 0 {
-        return Err(ErrorCode::InvalidState.into());
+        // Something else drives `btp` already, and it serves one session at a time
+        return Err(NetworkErrorCode::ResourceExhausted.into());
     }
     write_c1(&c1, &buf[..len]).await?;
 
@@ -455,7 +456,7 @@ async fn local_characteristic(
     provider: &GattServiceProvider,
     uuid: u128,
     properties: GattCharacteristicProperties,
-) -> Result<GattLocalCharacteristic, Error> {
+) -> Result<GattLocalCharacteristic, NetworkError> {
     let what = "create a Matter GATT characteristic";
 
     let parameters = GattLocalCharacteristicParameters::new().map_err(btp_error(what))?;
@@ -481,7 +482,7 @@ async fn local_characteristic(
 }
 
 /// Fail once Windows gives up advertising.
-async fn wait_advertising_aborted(aborted: &Receiver<BluetoothError>) -> Result<(), Error> {
+async fn wait_advertising_aborted(aborted: &Receiver<BluetoothError>) -> Result<(), NetworkError> {
     if let Ok(error) = aborted.recv().await {
         warn!(
             "Bluetooth: advertising the Matter GATT service aborted: {:?}",
@@ -489,7 +490,7 @@ async fn wait_advertising_aborted(aborted: &Receiver<BluetoothError>) -> Result<
         );
     }
 
-    Err(ErrorCode::BtpError.into())
+    Err(NetworkErrorCode::Platform.into())
 }
 
 /// Acknowledge the writes to C1 as they come, and queue them for the BTP session.
@@ -499,7 +500,7 @@ async fn wait_advertising_aborted(aborted: &Receiver<BluetoothError>) -> Result<
 async fn accept_c1_writes(
     requests: &Receiver<(GattWriteRequestedEventArgs, Deferral)>,
     writes: &Sender<C1Write>,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     while let Ok((args, deferral)) = requests.recv().await {
         if let Err(e) = accept_c1_write(&args, writes).await {
             warn!("Bluetooth: cannot take a write to C1: {}", e);
@@ -543,7 +544,7 @@ async fn serve_sessions(
     c2: &GattLocalCharacteristic,
     changes: &Receiver<()>,
     writes: &Receiver<C1Write>,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     // The client of the last session, for as long as it stays subscribed: its
     // session may have ended on a timeout.
     let mut served = None;
@@ -580,7 +581,7 @@ async fn wait_subscribed(
     c2: &GattLocalCharacteristic,
     changes: &Receiver<()>,
     served: &mut Option<BtAddr>,
-) -> Result<(GattSubscribedClient, BtAddr), Error> {
+) -> Result<(GattSubscribedClient, BtAddr), NetworkError> {
     loop {
         let clients = subscribed_clients(c2)?;
 
@@ -599,7 +600,7 @@ async fn wait_subscribed(
 /// The clients subscribed to C2, with their addresses.
 fn subscribed_clients(
     c2: &GattLocalCharacteristic,
-) -> Result<Vec<(GattSubscribedClient, BtAddr)>, Error> {
+) -> Result<Vec<(GattSubscribedClient, BtAddr)>, NetworkError> {
     let clients = c2
         .SubscribedClients()
         .map_err(btp_error("read the subscribers of C2"))?;
@@ -620,7 +621,7 @@ async fn wait_complete(
     c2: &GattLocalCharacteristic,
     peer: BtAddr,
     changes: &Receiver<()>,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     match select(wait_unsubscribed(c2, peer, changes), btp.wait_timeout()).await {
         Either::First(result) => {
             info!("Peer unsubscribed");
@@ -637,7 +638,7 @@ async fn wait_unsubscribed(
     c2: &GattLocalCharacteristic,
     peer: BtAddr,
     changes: &Receiver<()>,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     while subscribed_clients(c2)?
         .iter()
         .any(|(_, addr)| *addr == peer)
@@ -650,7 +651,11 @@ async fn wait_unsubscribed(
 
 /// Pass the writes of `peer` to C1 to the BTP session. Other clients are ignored:
 /// there is one session at a time.
-async fn process_write(btp: &Btp, peer: BtAddr, writes: &Receiver<C1Write>) -> Result<(), Error> {
+async fn process_write(
+    btp: &Btp,
+    peer: BtAddr,
+    writes: &Receiver<C1Write>,
+) -> Result<(), NetworkError> {
     while let Ok(write) = writes.recv().await {
         if write.addr == peer {
             btp.process_incoming(Some(write.mtu), write.addr, &write.value)?;
@@ -668,7 +673,7 @@ async fn process_indicate(
     c2: &GattLocalCharacteristic,
     client: &GattSubscribedClient,
     buf: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     let what = "indicate on C2";
 
     loop {
@@ -767,7 +772,7 @@ fn matter_advertisement(
 
 /// The device's Matter GATT service. Asking for it connects, so a device that
 /// is unreachable is asked again a few times.
-async fn matter_service(device: &BluetoothLEDevice) -> Result<GattDeviceService, Error> {
+async fn matter_service(device: &BluetoothLEDevice) -> Result<GattDeviceService, NetworkError> {
     let what = "discover the Matter GATT service";
 
     let mut attempt = 1;
@@ -802,7 +807,7 @@ async fn matter_service(device: &BluetoothLEDevice) -> Result<GattDeviceService,
         .next()
         .ok_or_else(|| {
             warn!("The connected device does not expose the Matter GATT service");
-            ErrorCode::NoNetworkInterface.into()
+            NetworkErrorCode::NotFound.into()
         })
 }
 
@@ -811,7 +816,7 @@ async fn characteristic(
     service: &GattDeviceService,
     uuid: u128,
     name: &str,
-) -> Result<GattCharacteristic, Error> {
+) -> Result<GattCharacteristic, NetworkError> {
     let what = "discover the Matter GATT characteristics";
 
     let characteristics = result(service.GetCharacteristicsForUuidWithCacheModeAsync(
@@ -832,7 +837,7 @@ async fn characteristic(
                 "The Matter GATT service is missing the {} characteristic",
                 name
             );
-            ErrorCode::NoNetworkInterface.into()
+            NetworkErrorCode::NotFound.into()
         })
 }
 
@@ -853,7 +858,7 @@ async fn att_mtu(session: &GattSession) -> Option<u16> {
 
 /// End once the peer has sent nothing for the BTP idle timeout. A disconnect
 /// shows up sooner, as a failed C1 write.
-async fn wait_central_timeout(btp: &Btp) -> Result<(), Error> {
+async fn wait_central_timeout(btp: &Btp) -> Result<(), NetworkError> {
     btp.wait_timeout().await;
     info!("Timeout while waiting for data from the peer");
 
@@ -866,7 +871,7 @@ async fn process_c2_indications(
     peer: BtAddr,
     gatt_mtu: Option<u16>,
     indications: &Receiver<Vec<u8>>,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     while let Ok(value) = indications.recv().await {
         // Never a BTP frame; the BTP layer would fail the session on it.
         if value.is_empty() {
@@ -892,7 +897,7 @@ async fn process_c1_writes(
     gatt_mtu: Option<u16>,
     c1: &GattCharacteristic,
     buf: &mut [u8],
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     loop {
         let len = btp.process_outgoing(gatt_mtu, buf)?;
 
@@ -906,7 +911,7 @@ async fn process_c1_writes(
 
 /// Write `value` to C1 as a Write Request, as Matter requires; waiting for the
 /// response also paces the segments.
-async fn write_c1(c1: &GattCharacteristic, value: &[u8]) -> Result<(), Error> {
+async fn write_c1(c1: &GattCharacteristic, value: &[u8]) -> Result<(), NetworkError> {
     let what = "write to C1";
 
     let status = result(buffer(value).and_then(|value| {
@@ -927,30 +932,30 @@ where
 }
 
 /// Fail unless the GATT request succeeded.
-fn check(status: GattCommunicationStatus, what: &str) -> Result<(), Error> {
+fn check(status: GattCommunicationStatus, what: &str) -> Result<(), NetworkError> {
     if status == GattCommunicationStatus::Success {
         Ok(())
     } else {
         warn!("Bluetooth: cannot {}: GATT status {:?}", what, status);
-        Err(ErrorCode::BtpError.into())
+        Err(NetworkErrorCode::Platform.into())
     }
 }
 
 /// Fail unless the Bluetooth call succeeded.
-fn check_bluetooth(error: BluetoothError, what: &str) -> Result<(), Error> {
+fn check_bluetooth(error: BluetoothError, what: &str) -> Result<(), NetworkError> {
     if error == BluetoothError::Success {
         Ok(())
     } else {
         warn!("Bluetooth: cannot {}: {:?}", what, error);
-        Err(ErrorCode::BtpError.into())
+        Err(NetworkErrorCode::Platform.into())
     }
 }
 
 /// Log a WinRT error with what failed, and turn it into a BTP error.
-fn btp_error(what: &str) -> impl FnOnce(windows::core::Error) -> Error + '_ {
+fn btp_error(what: &str) -> impl FnOnce(windows::core::Error) -> NetworkError + '_ {
     move |e| {
         warn!("Bluetooth: cannot {}: {}", what, e);
-        ErrorCode::BtpError.into()
+        NetworkErrorCode::Platform.into()
     }
 }
 

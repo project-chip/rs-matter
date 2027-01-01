@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -159,7 +159,7 @@ impl<C: Crypto> E2eRunner<C> {
             .send_with(|_, wb| {
                 let meta = test.fill_input(wb)?;
 
-                Ok(Some(meta))
+                Ok::<_, Error>(Some(meta))
             })
             .await?;
         Ok(())

@@ -316,7 +316,7 @@ async fn toggle(
 ) -> Result<(), Error> {
     let exchange = Exchange::initiate(matter, crypto, fab_idx, node).await?;
 
-    exchange.on_off().toggle(endpoint).await
+    Ok(exchange.on_off().toggle(endpoint).await?)
 }
 
 /// Multicast an encrypted, fire-and-forget `OnOff::Toggle` to `group_id`.
@@ -346,7 +346,9 @@ async fn group_toggle(
                 })?
                 .end()
         })
-        .await
+        .await?;
+
+    Ok(())
 }
 
 /// A minimal **momentary** Generic Switch cluster handler.

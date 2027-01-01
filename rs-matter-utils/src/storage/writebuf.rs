@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -228,17 +228,18 @@ impl core::fmt::Write for WriteBuf<'_> {
     }
 }
 
-/// Write the formatted string into `$f`, and split it off the buffer
+/// Write the formatted string into `$f`, and split it off the buffer. Fails with a
+/// `BufferError`
 #[doc(hidden)]
 #[macro_export]
 #[collapse_debuginfo(yes)]
 macro_rules! write_split {
     ($f:expr, $s:literal $(, $x:expr)* $(,)?) => {
-        {
-            write!(&mut $f, $s $(, $x)*).map_err(|_| $crate::error::BufferErrorCode::BufferTooSmall)?;
-
-            Ok::<_, $crate::error::Error>($f.split_str())
-        }
+        write!(&mut $f, $s $(, $x)*)
+            .map(|()| $f.split_str())
+            .map_err(|_| {
+                $crate::error::BufferError::from($crate::error::BufferErrorCode::BufferTooSmall)
+            })
     };
 }
 

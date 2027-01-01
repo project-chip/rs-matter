@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -23,13 +23,13 @@
 //!
 //! - The session table is bounded at `MAX_SESSIONS`. Filling it while holding
 //!   every session busy (each has a live initiator exchange) makes the next
-//!   allocation fail with `NoSpaceSessions`; once the busy exchanges are
+//!   allocation fail with `ResourceExhausted`; once the busy exchanges are
 //!   released the sessions become evictable and further allocation succeeds
 //!   again, so the table never grows past the cap — it recycles under LRU
 //!   eviction instead.
 //! - A single session is bounded at `MAX_EXCHANGES` concurrent exchanges.
 //!   Opening that many without completing them makes the next `initiate` fail
-//!   immediately with `NoSpaceExchanges` (it does not block); releasing one
+//!   immediately with `ResourceExhausted` (it does not block); releasing one
 //!   frees a slot and the following `initiate` succeeds.
 //! - A plaintext session is removed once its last exchange is dropped, but not
 //!   before the last message sent on it has gone out.
@@ -47,10 +47,13 @@ use rs_matter::error::{Error, ErrorCode};
 use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::sc::OpCode;
 use rs_matter::transport::exchange::Exchange;
-use rs_matter::transport::network::{Address, NetworkReceive, NetworkSend, NoNetwork};
+use rs_matter::transport::network::{
+    Address, NetworkError, NetworkReceive, NetworkSend, NoNetwork,
+};
 use rs_matter::transport::session::{
     NocCatIds, ReservedSession, SessionMode, CASE_SESSIONS_PER_FABRIC, MAX_EXCHANGES, MAX_SESSIONS,
 };
+use rs_matter::transport::TransportErrorCode;
 use rs_matter::utils::futures::{block_on, select, Either};
 use rs_matter::utils::timers::{Duration, Timer};
 use rs_matter::Matter;
@@ -91,13 +94,13 @@ fn test_session_table_capped_and_recycled() {
         }
 
         // The table is full and nothing is evictable (every session has a live
-        // exchange), so the next allocation must fail with `NoSpaceSessions`.
+        // exchange), so the next allocation must fail with `ResourceExhausted`.
         let over_cap =
             Exchange::initiate_plaintext(matter.transport(), &crypto, Address::new()).await;
         let outcome = over_cap.as_ref().map(|_| ()).map_err(|e| e.code());
         assert!(
-            matches!(outcome, Err(ErrorCode::NoSpaceSessions)),
-            "expected NoSpaceSessions once the table is full and busy, got {outcome:?}"
+            matches!(outcome, Err(TransportErrorCode::ResourceExhausted)),
+            "expected ResourceExhausted once the table is full and busy, got {outcome:?}"
         );
         drop(over_cap);
 
@@ -165,8 +168,8 @@ fn test_exchange_slots_exhausted_and_released() {
     ));
     let outcome = over_cap.as_ref().map(|_| ()).map_err(|e| e.code());
     assert!(
-        matches!(outcome, Err(ErrorCode::NoSpaceExchanges)),
-        "expected NoSpaceExchanges once all exchange slots are taken, got {outcome:?}"
+        matches!(outcome, Err(ErrorCode::ResourceExhausted)),
+        "expected ResourceExhausted once all exchange slots are taken, got {outcome:?}"
     );
 
     // Release one exchange, freeing its slot.
@@ -318,7 +321,7 @@ fn install_case_session(matter: &Matter<'_>, fab_idx: NonZeroU8, peer_node_id: u
 struct CountingSend<'a>(&'a Cell<u32>);
 
 impl NetworkSend for CountingSend<'_> {
-    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         self.0.set(self.0.get() + 1);
 
         Ok(())
@@ -329,7 +332,7 @@ impl NetworkSend for CountingSend<'_> {
 struct NullSend;
 
 impl NetworkSend for NullSend {
-    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         Ok(())
     }
 }
@@ -338,11 +341,11 @@ impl NetworkSend for NullSend {
 struct NullRecv;
 
 impl NetworkReceive for NullRecv {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         core::future::pending().await
     }
 
-    async fn recv_from(&mut self, _buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, _buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         core::future::pending().await
     }
 }

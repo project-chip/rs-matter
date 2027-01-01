@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -25,20 +25,20 @@ use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use async_io::Async;
 use socket2::{SockRef, TcpKeepalive};
 
-use crate::error::Error;
+use crate::network::NetworkError;
 
 use super::{TcpKeepAlive, TcpNetworkRead, TcpNetworkSocket, TcpNetworkSockets, TcpNetworkWrite};
 
 impl TcpNetworkSockets for Async<TcpListener> {
     type Socket = Async<TcpStream>;
 
-    async fn accept(&self) -> Result<(SocketAddr, Self::Socket), Error> {
+    async fn accept(&self) -> Result<(SocketAddr, Self::Socket), NetworkError> {
         let (stream, addr) = Async::<TcpListener>::accept(self).await?;
         let _ = stream.get_ref().set_nodelay(true);
         Ok((addr, stream))
     }
 
-    async fn connect(&self, addr: SocketAddr) -> Result<Self::Socket, Error> {
+    async fn connect(&self, addr: SocketAddr) -> Result<Self::Socket, NetworkError> {
         let stream = Async::<TcpStream>::connect(addr).await?;
         let _ = stream.get_ref().set_nodelay(true);
         Ok(stream)
@@ -49,7 +49,7 @@ impl TcpNetworkSockets for Async<TcpListener> {
 pub struct AsyncTcpRead<'a>(&'a Async<TcpStream>);
 
 impl TcpNetworkRead for AsyncTcpRead<'_> {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, NetworkError> {
         self.0
             .read_with(|mut stream| stream.read(buf))
             .await
@@ -61,7 +61,7 @@ impl TcpNetworkRead for AsyncTcpRead<'_> {
 pub struct AsyncTcpWrite<'a>(&'a Async<TcpStream>);
 
 impl TcpNetworkWrite for AsyncTcpWrite<'_> {
-    async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, NetworkError> {
         self.0
             .write_with(|mut stream| stream.write(buf))
             .await
@@ -77,12 +77,12 @@ impl TcpNetworkSocket for Async<TcpStream> {
         (AsyncTcpRead(self), AsyncTcpWrite(self))
     }
 
-    async fn close(&mut self) -> Result<(), Error> {
+    async fn close(&mut self) -> Result<(), NetworkError> {
         let _ = self.get_ref().shutdown(Shutdown::Both);
         Ok(())
     }
 
-    fn set_keep_alive(&mut self, keep_alive: Option<TcpKeepAlive>) -> Result<(), Error> {
+    fn set_keep_alive(&mut self, keep_alive: Option<TcpKeepAlive>) -> Result<(), NetworkError> {
         let sock = SockRef::from(self.get_ref());
         match keep_alive {
             Some(ka) => {

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -30,7 +30,7 @@ use crate::crypto::{
 use crate::dm::NodeId;
 use crate::error::{Error, ErrorCode};
 use crate::transport::exchange::Exchange;
-use crate::transport::TransportHost;
+use crate::transport::{TransportErrorCode, TransportHost};
 use crate::OpCode;
 
 /// The Check-In Counter, carried on the wire as a little-endian value inside the
@@ -244,7 +244,9 @@ impl<'k> CheckIn<'k> {
         if sent {
             Ok(())
         } else {
-            Err(last_err.unwrap_or_else(|| ErrorCode::NotFound.into()))
+            Err(last_err
+                .unwrap_or_else(|| TransportErrorCode::NotFound.into())
+                .into())
         }
     }
 }

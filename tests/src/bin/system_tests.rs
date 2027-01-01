@@ -507,7 +507,7 @@ fn main() -> Result<(), Error> {
     #[cfg(feature = "test-tcp")]
     let mut transport = pin!(select(
         matter.run(&crypto, &mut net_send, &mut net_recv, &mut net_multicast),
-        tcp.run(),
+        async { Ok(tcp.run().await?) },
     )
     .coalesce());
     #[cfg(not(feature = "test-tcp"))]

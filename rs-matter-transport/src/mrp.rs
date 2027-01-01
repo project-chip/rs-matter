@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -16,7 +16,7 @@
  */
 
 use crate::basic_info::BasicInfoConfig;
-use crate::error::{Error, ErrorCode};
+use crate::error::{RxError, TransportError, TransportErrorCode};
 use crate::icd::{IcdAdvertisement, IcdOperatingMode};
 use crate::utils::timers::{Duration, Instant};
 
@@ -186,14 +186,18 @@ impl RetransEntry {
     /// Account for a retransmission of the message, whose backoff starts from
     /// `base_delay_interval_ms` - the peer's retry interval at the time of the
     /// retransmission, as it may have gone idle or become active since.
-    pub fn pre_send(&mut self, ctr: u32, base_delay_interval_ms: u32) -> Result<(), Error> {
+    pub fn pre_send(
+        &mut self,
+        ctr: u32,
+        base_delay_interval_ms: u32,
+    ) -> Result<(), TransportError> {
         if self.msg_ctr == Some(ctr) {
             if self.counter < MRP_MAX_TRANSMISSIONS {
                 self.counter += 1;
                 self.base_delay_interval_ms = Self::base_interval_ms(Some(base_delay_interval_ms));
                 Ok(())
             } else {
-                Err(ErrorCode::TxTimeout.into())
+                Err(TransportErrorCode::TxTimeout.into())
             }
         } else {
             // This indicates there was some existing entry for same sess-id/exch-id, which shouldn't happen
@@ -251,7 +255,7 @@ pub struct AckEntry {
 }
 
 impl AckEntry {
-    pub fn new(msg_ctr: u32) -> Result<Self, Error> {
+    pub fn new(msg_ctr: u32) -> Result<Self, TransportError> {
         Ok(Self {
             msg_ctr,
             acknowledged: false,
@@ -319,7 +323,7 @@ impl ReliableMessage {
         tx_proto: &mut ProtoHdr,
         msg_ctr: Option<u32>,
         retry_interval_ms: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), TransportError> {
         // Check if any acknowledgements are pending for this exchange,
         if let Some(ack) = &mut self.ack {
             // if so, piggy back in the encoded header here
@@ -330,7 +334,7 @@ impl ReliableMessage {
         if tx_proto.is_reliable() {
             if let Some(retrans) = &mut self.retrans {
                 // A retransmission: the message was numbered when it was first sent
-                let msg_ctr = msg_ctr.ok_or(ErrorCode::InvalidState)?;
+                let msg_ctr = msg_ctr.ok_or(TransportErrorCode::InvalidState)?;
 
                 if retrans.pre_send(msg_ctr, retry_interval_ms).is_err() {
                     // Too many retransmissions, give up
@@ -345,7 +349,7 @@ impl ReliableMessage {
                     // The error is propagated rather than swallowed: clearing
                     // `retrans` leaves no pending retransmission, which is exactly
                     // what a peer *acknowledging* the message also looks like.
-                    Err(ErrorCode::TxTimeout)?;
+                    Err(TransportErrorCode::TxTimeout)?;
                 }
             } else {
                 self.retrans = Some(RetransEntry::new(Some(retry_interval_ms), msg_ctr));
@@ -379,7 +383,11 @@ impl ReliableMessage {
     /// - there can be only one pending ACK per exchange (so this is per-exchange)
     /// - there can be only one pending retransmission per exchange (so this is per-exchange)
     /// - duplicate detection should happen per session (obviously), so that part is per-session
-    pub fn post_recv(&mut self, rx_plain: &PlainHdr, rx_proto: &ProtoHdr) -> Result<(), Error> {
+    pub(crate) fn post_recv(
+        &mut self,
+        rx_plain: &PlainHdr,
+        rx_proto: &ProtoHdr,
+    ) -> Result<(), RxError> {
         if let Some(ack_msg_ctr) = rx_proto.get_ack() {
             // Handle received Acks
             if let Some(entry) = &self.retrans {
@@ -392,7 +400,7 @@ impl ReliableMessage {
 
                     // In this case, we should ignore the ACK and not process this message any further, as it is
                     // a duplicate.
-                    Err(ErrorCode::Duplicate)?;
+                    return Err(RxError::Duplicate);
                 }
 
                 self.retrans = None;
@@ -444,12 +452,12 @@ mod tests {
         }
 
         let err = unwrap!(entry.pre_send(CTR, 300).err());
-        assert_eq!(err.code(), ErrorCode::TxTimeout);
+        assert_eq!(err.code(), TransportErrorCode::TxTimeout);
 
         // ... and it keeps failing rather than resetting.
         assert_eq!(
             unwrap!(entry.pre_send(CTR, 300).err()).code(),
-            ErrorCode::TxTimeout
+            TransportErrorCode::TxTimeout
         );
     }
 
@@ -580,7 +588,7 @@ mod tests {
         let err = unwrap!(mrp
             .pre_send(&tx_plain, &mut proto(true), Some(tx_plain.ctr), 300)
             .err());
-        assert_eq!(err.code(), ErrorCode::TxTimeout);
+        assert_eq!(err.code(), TransportErrorCode::TxTimeout);
         assert!(!mrp.is_retrans_pending());
         assert!(mrp.ack.is_none());
     }
@@ -627,8 +635,10 @@ mod tests {
 
         let mut rx_proto = proto(false);
         rx_proto.set_ack(Some(19));
-        let err = unwrap!(mrp.post_recv(&plain(5), &rx_proto).err());
-        assert_eq!(err.code(), ErrorCode::Duplicate);
+        assert!(matches!(
+            mrp.post_recv(&plain(5), &rx_proto),
+            Err(RxError::Duplicate)
+        ));
         assert!(mrp.is_retrans_pending());
 
         rx_proto.set_ack(Some(20));
@@ -648,8 +658,10 @@ mod tests {
 
         let mut rx_proto = proto(false);
         rx_proto.set_ack(Some(20));
-        let err = unwrap!(mrp.post_recv(&plain(5), &rx_proto).err());
-        assert_eq!(err.code(), ErrorCode::Duplicate);
+        assert!(matches!(
+            mrp.post_recv(&plain(5), &rx_proto),
+            Err(RxError::Duplicate)
+        ));
         assert!(mrp.is_retrans_pending());
 
         mrp.update_msg_ctr(20);
