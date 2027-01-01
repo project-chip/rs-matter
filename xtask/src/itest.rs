@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -710,10 +710,9 @@ pub(crate) const SYS_TESTS: &[&str] = &[
     // the test-vendor identifiers the example fixtures use when
     // `PICS_SDK_CI_ONLY` is set.
     //
-    // `test_TC_SM_1_1`'s Groupcast conformance block is skipped because the
-    // device declares `SpecificationVersion` 1.6.0 - see
-    // `basic_info::DEFAULT_MATTER_SPEC_VERSION`, which documents why, and what
-    // has to be implemented before that can be raised to 1.6.1.
+    // `test_TC_SM_1_1` checks the Groupcast conformance of devices declaring a
+    // `SpecificationVersion` above 1.6.0 - see
+    // `basic_info::DEFAULT_MATTER_SPEC_VERSION`.
     "TC_DeviceBasicComposition",
     //
     // Runs the upstream device-conformance suite (six sub-tests:
@@ -877,11 +876,12 @@ pub(crate) const LIGHT_TESTS: &[&str] = &[
     //   boot-reason plumbing rs-matter does not have.
 ];
 
-/// Scenes Management YAML tests — run against the `scenes_tests` example.
+/// Scenes Management YAML/Python tests — run against the `scenes_tests` example.
 pub(crate) const SCENES_TESTS: &[&str] = &[
     "Test_TC_S_2_1",
     "Test_TC_S_2_2",
-    "Test_TC_S_2_3",
+    // Python since 1.6.1, replacing the YAML test of the same name
+    "TC_S_2_3",
     "Test_TC_S_2_4",
     "Test_TC_S_2_5",
     "Test_TC_S_2_6",
@@ -1516,6 +1516,18 @@ impl ITests {
         }
     }
 
+    /// Turn off the backtraces of the test executables which a test-runner
+    /// command spawns, unless `RUST_BACKTRACE` is set for `xtask` itself.
+    ///
+    /// The executables turn them on for a debug log (see `tests/src/common/logging.rs`).
+    /// Each chunk of a long report then logs a few of them, for its `NoSpace` error, and
+    /// writing them takes long enough for the timeouts of the tests to expire.
+    fn apply_backtrace_env(cmd: &mut Command) {
+        if std::env::var_os("RUST_BACKTRACE").is_none() {
+            cmd.env("RUST_BACKTRACE", "0");
+        }
+    }
+
     /// Remove the execution profiles of earlier runs, so that the report
     /// covers this run only.
     fn clear_coverage_profiles(&self) -> anyhow::Result<()> {
@@ -1940,6 +1952,7 @@ impl ITests {
             .arg(&test_command);
 
         self.apply_coverage_env(&mut cmd);
+        Self::apply_backtrace_env(&mut cmd);
 
         if let Some(ble_env) = &_ble_env {
             cmd.env("DBUS_SYSTEM_BUS_ADDRESS", ble_env.dbus_address());
@@ -2067,6 +2080,7 @@ impl ITests {
             .arg(&test_command);
 
         self.apply_coverage_env(&mut cmd);
+        Self::apply_backtrace_env(&mut cmd);
 
         if let Some(otbr_env) = &_otbr_env {
             cmd.env("DBUS_SYSTEM_BUS_ADDRESS", otbr_env.dbus_address());
@@ -3147,6 +3161,12 @@ impl ITests {
             // against a non-groupcast app variant.
             "TC_GC_2_1" | "TC_GC_2_2" | "TC_GC_2_3" | "TC_GC_2_4" | "TC_GC_2_5" | "TC_GC_2_6"
             | "TC_GC_2_7" | "TC_GC_2_8" | "TC_ACE_1_6" => Some("--groupcast"),
+            // From Matter 1.6.1 on, a node with a Groups or a Binding server
+            // is only conformant with Groupcast on its root endpoint. The
+            // other apps always have it.
+            "TC_DeviceBasicComposition" | "TC_DeviceConformance" if target == "system_tests" => {
+                Some("--groupcast")
+            }
             // TC_TestEventTrigger validates `GeneralDiagnostics::TestEventTrigger`
             // key/trigger handling — needs the canonical CHIP enable-key
             // 000102030405060708090a0b0c0d0e0f plumbed through to the device's
@@ -3484,7 +3504,13 @@ impl ITests {
             // file the test hangs on `wait_for_user_input` waiting for an
             // operator to commission the DUT_Commissioner from system_tests
             // (which doesn't act as a commissioner).
-            "TC_SC_3_5" => "--PICS src/app/tests/suites/certification/ci-pics-values",
+            //
+            // The test reads `NOCs` and sends `RemoveFabric` without naming an
+            // endpoint. OperationalCredentials is on the root endpoint, so pin
+            // the default there.
+            "TC_SC_3_5" => {
+                "--endpoint 0 --PICS src/app/tests/suites/certification/ci-pics-values"
+            }
             // TC_DA_1_9 ("device attestation: revocation [DUT-Commissioner]")
             // is a commissioner-side test: it spawns `chip-all-clusters-app`
             // with a series of revoked DAC/PAI configurations and uses the

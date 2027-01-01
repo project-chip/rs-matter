@@ -151,13 +151,15 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: .build/itest/connectedhomeip
-          key: chip1-${{ runner.os }}-${{ steps.chip-key.outputs.ref }}
+          key: chip2-${{ runner.os }}-${{ steps.chip-key.outputs.ref }}
+          # Bump the number in the `chip2-` prefix to abandon broken caches.
+          #
           # On a ref bump, start from the previous ref's cache: the pigweed
           # `.environment` and the clone survive `setup_chip`'s `out/` clean,
           # so only chip-tool itself is rebuilt — and the save then stores
           # the rebuilt tree under the new key.
           restore-keys: |
-            chip1-${{ runner.os }}-
+            chip2-${{ runner.os }}-
 
       - name: Setup Chip environment
         run: |
@@ -285,7 +287,7 @@ jobs:
         uses: actions/cache/save@v4
         with:
           path: .build/itest/connectedhomeip
-          key: chip1-${{ runner.os }}-${{ steps.chip-key.outputs.ref }}
+          key: chip2-${{ runner.os }}-${{ steps.chip-key.outputs.ref }}
 
       - name: Upload coverage traces
         if: always()

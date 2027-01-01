@@ -1765,7 +1765,7 @@ cluster GeneralCommissioning = 48 {
 
 /** Functionality to configure, enable, disable network credentials and access on a Matter device. */
 cluster NetworkCommissioning = 49 {
-  revision 3;
+  revision 2;
 
   enum NetworkCommissioningStatusEnum : enum8 {
     kSuccess = 0;
@@ -11806,7 +11806,7 @@ cluster WebRTCTransportProvider = 1363 {
     octet_string<8> kid = 2;
   }
 
-  readonly attribute access(read: manage) WebRTCSessionStruct currentSessions[] = 0;
+  readonly attribute access(read: manage) fabric_sensitive WebRTCSessionStruct currentSessions[] = 0;
   readonly attribute command_id generatedCommandList[] = 65528;
   readonly attribute command_id acceptedCommandList[] = 65529;
   readonly attribute attrib_id attributeList[] = 65531;
@@ -11885,7 +11885,7 @@ cluster WebRTCTransportProvider = 1363 {
 cluster WebRTCTransportRequestor = 1364 {
   revision 2;
 
-  readonly attribute access(read: administer) WebRTCSessionStruct currentSessions[] = 0;
+  readonly attribute access(read: administer) fabric_sensitive WebRTCSessionStruct currentSessions[] = 0;
   readonly attribute command_id generatedCommandList[] = 65528;
   readonly attribute command_id acceptedCommandList[] = 65529;
   readonly attribute attrib_id attributeList[] = 65531;
@@ -13744,3 +13744,4 @@ internal cluster TestHiddenManufacturerSpecific = 4294048801 {
   readonly attribute bitmap32 featureMap = 65532;
   readonly attribute int16u clusterRevision = 65533;
 }
+
