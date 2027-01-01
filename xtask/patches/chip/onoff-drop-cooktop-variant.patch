@@ -1,0 +1,32 @@
+Drop the `all-devices/cooktop` CI variant of `Test_TC_OO_2_2`.
+
+`run_test_suite.py` runs a YAML test once per entry of its `CI` block, against
+whichever binary the entry's `app` key is mapped to. We map every key to our own
+test app, so the `cooktop` entry, which passes `--endpoint "2"` because that is
+where the SDK's cooktop has its OnOff server, runs against `light_tests`. There
+endpoint 2 is a switch without an OnOff server, and the test fails with
+`UNSUPPORTED_CLUSTER`.
+
+This is not an upstream bug: the entry describes a device that we do not run.
+The entries that are left run the same steps against our light on endpoint 1.
+See `CHIP_PATCHES` in `xtask/src/itest/common.rs`.
+
+diff --git a/src/app/tests/suites/certification/Test_TC_OO_2_2.yaml b/src/app/tests/suites/certification/Test_TC_OO_2_2.yaml
+index c1a6b06..b5c1889 100644
+--- a/src/app/tests/suites/certification/Test_TC_OO_2_2.yaml
++++ b/src/app/tests/suites/certification/Test_TC_OO_2_2.yaml
+@@ -22,14 +22,6 @@ CI:
+       args:
+           - --device
+           - on-off-light
+-    - name: "Test against all-devices/cooktop"
+-      app: all-devices
+-      args:
+-          - --device
+-          - cooktop
+-      test_args:
+-          - --endpoint
+-          - "2"
+ 
+ name: 3.2.2. [TC-OO-2.2] Primary functionality with server as DUT
+ 

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -58,6 +58,7 @@ use rs_matter::dm::clusters::decl::globals::MeasurementTypeEnum;
 use rs_matter::dm::clusters::decl::thermostat as thermostat_cluster;
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::gen_diag::GenDiag;
+use rs_matter::dm::clusters::groupcast::{self, GroupcastHandler};
 use rs_matter::dm::clusters::groups::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::identify::{self, IdentifyHandler};
 use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_DET};
@@ -240,6 +241,13 @@ fn main() -> Result<(), Error> {
     futures_lite::future::block_on(all.coalesce())
 }
 
+/// The node hosts a Groups server, so it must support listening to groups.
+const GROUPCAST_FEATURES: groupcast::Feature =
+    groupcast::Feature::LISTENER.union(groupcast::Feature::PER_GROUP);
+
+/// The Groupcast cluster of the root endpoint.
+const GROUPCAST_CLUSTER: Cluster<'static> = groupcast::cluster(GROUPCAST_FEATURES);
+
 /// The Node meta-data describing our Matter device.
 ///
 /// EP1 carries the Thermostat device type (`0x0301`), whose mandatory cluster
@@ -251,7 +259,7 @@ fn main() -> Result<(), Error> {
 /// device types' cluster sets here.
 const NODE: Node<'static> = Node {
     endpoints: &[
-        root_endpoint!(eth),
+        root_endpoint!(eth, acl(aux); GROUPCAST_CLUSTER),
         Endpoint::new(
             THERMOSTAT_ENDPOINT,
             devices!(DEV_TYPE_THERMOSTAT, DEV_TYPE_ELECTRICAL_SENSOR),
@@ -284,6 +292,13 @@ fn data_model<'a, H: ThermostatHooks, P: ElecPwrMeasHooks, E: ElecEnergyMeasHook
             .netif_diag(&SysNetifs)
             .gen_diag(triggers)
             .build(matter, rand)
+            .chain(
+                |e, c| e == endpoints::ROOT_ENDPOINT_ID && c == GROUPCAST_CLUSTER.id,
+                Async(
+                    GroupcastHandler::new(Dataver::new_rand(&mut rand), matter, GROUPCAST_FEATURES)
+                        .adapt(),
+                ),
+            )
             .chain(
                 |e, c| e == THERMOSTAT_ENDPOINT && c == desc::DescHandler::CLUSTER.id,
                 Async(desc::DescHandler::new(Dataver::new_rand(&mut rand)).adapt()),
@@ -422,10 +437,11 @@ const TRIGGER_ENDPOINT_MASK: u64 = 0xFFFF << 32;
 /// around the same means, and `TC_EPM_2_2` and `TC_EEM_2_4` then assert that
 /// two readings three seconds apart differ. A sweep stays inside the bands
 /// those tests check while making "differ" a certainty rather than a
-/// probability: four steps, sampled once a second, never repeat across a
-/// three-second gap.
-const FAKE_POWER_OFFSETS_MW: [i64; 4] = [-18_000, -6_000, 6_000, 18_000];
-const FAKE_VOLTAGE_OFFSETS_MV: [i64; 4] = [-900, -300, 300, 900];
+/// probability. The step advances once a second, so two such readings are three
+/// steps apart, or four when the first one is taken just before a step: with
+/// seven evenly spaced steps, both are at least 18 W apart.
+const FAKE_POWER_OFFSETS_MW: [i64; 7] = [-18_000, -12_000, -6_000, 0, 6_000, 12_000, 18_000];
+const FAKE_VOLTAGE_OFFSETS_MV: [i64; 7] = [-900, -600, -300, 0, 300, 600, 900];
 
 /// What a measurement tick moved, as [`HeatingElement::accumulate`] reports it.
 ///

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -35,15 +35,17 @@ use crate::DeviceType;
 /// Matter Device Library revision history: rev 1 was initial; rev 2
 /// added Power Source (conditional, optional); rev 3 added MNGD-feature
 /// restriction on Access Control; rev 4 added conditions and cluster
-/// requirements for Time Sync, TLS Certificate/Client Management. All four
-/// rev-2..4 additions are either conditional or `O` (optional) per spec;
+/// requirements for Time Sync, TLS Certificate/Client Management; rev 5 added
+/// those for Groupcast, which is mandatory once an endpoint of the node has a
+/// Groups or a Binding server. The rev-2..5 additions are either conditional or `O` (optional) per spec;
 /// rs-matter implements the rev-1 mandatory set (BasicInfo, AccessControl,
 /// GeneralCommissioning, NetworkCommissioning, GeneralDiagnostics,
 /// AdminCommissioning, OperationalCredentials, GroupKeyManagement) and is
-/// therefore conformant at rev 4.
+/// therefore conformant at rev 5, as long as a node with such a server also has
+/// the Groupcast cluster on its root endpoint.
 pub const DEV_TYPE_ROOT_NODE: DeviceType = DeviceType {
     dtype: 0x0016,
-    drev: 4,
+    drev: 5,
 };
 
 /// A constant representing the device type for a power source endpoint in the node.
@@ -126,24 +128,25 @@ pub const DEV_TYPE_JOINT_FABRIC_ADMINISTRATOR: DeviceType = DeviceType {
 /// Matter Device Library revision history: rev 1 was Zigbee-3.0
 /// initial; rev 2 was the new data-model-format/notation rewrite; rev 3
 /// swapped the deprecated Scenes cluster (0x0005) for Scenes Management
-/// (0x0062). Conformance tests (TC_DeviceConformance::test_TC_IDM_10_5/_6)
+/// (0x0062); rev 4 requires a Groupcast listener on the root endpoint.
+/// Conformance tests (TC_DeviceConformance::test_TC_IDM_10_5/_6)
 /// always evaluate the cluster set against the *current* spec, so claiming
 /// the latest revision matches the test framework's expectation.
 pub const DEV_TYPE_ON_OFF_LIGHT: DeviceType = DeviceType {
     dtype: 0x0100,
-    drev: 3,
+    drev: 4,
 };
 
 /// The Dimmable Light device type, a superset of On/Off Light.
 pub const DEV_TYPE_DIMMABLE_LIGHT: DeviceType = DeviceType {
     dtype: 0x0101,
-    drev: 3,
+    drev: 4,
 };
 
 /// The Color Temperature Light device type, a superset of Dimmable Light.
 pub const DEV_TYPE_COLOR_TEMPERATURE_LIGHT: DeviceType = DeviceType {
     dtype: 0x010C,
-    drev: 4,
+    drev: 5,
 };
 
 /// Extended Color Light — mandates OnOff, LevelControl, and
@@ -151,7 +154,7 @@ pub const DEV_TYPE_COLOR_TEMPERATURE_LIGHT: DeviceType = DeviceType {
 /// COLOR_TEMPERATURE, ENHANCED_HUE, COLOR_LOOP).
 pub const DEV_TYPE_EXTENDED_COLOR_LIGHT: DeviceType = DeviceType {
     dtype: 0x010D,
-    drev: 4,
+    drev: 5,
 };
 
 // Smart plugs/outlets and other actuators
@@ -159,32 +162,32 @@ pub const DEV_TYPE_EXTENDED_COLOR_LIGHT: DeviceType = DeviceType {
 /// The On/Off Plug-in Unit device type.
 pub const DEV_TYPE_ON_OFF_PLUG_IN_UNIT: DeviceType = DeviceType {
     dtype: 0x010A,
-    drev: 4,
+    drev: 5,
 };
 
 /// The Dimmable Plug-In Unit device type.
 pub const DEV_TYPE_DIMMABLE_PLUG_IN_UNIT: DeviceType = DeviceType {
     dtype: 0x010B,
-    drev: 5,
+    drev: 6,
 };
 
 /// The Mounted On/Off Control device type, a superset of On/Off Plug-in Unit.
 pub const DEV_TYPE_MOUNTED_ON_OFF_CONTROL: DeviceType = DeviceType {
     dtype: 0x010F,
-    drev: 2,
+    drev: 3,
 };
 
 /// The Mounted Dimmable Load Control device type, a superset of Dimmable
 /// Plug-In Unit.
 pub const DEV_TYPE_MOUNTED_DIMMABLE_LOAD_CONTROL: DeviceType = DeviceType {
     dtype: 0x0110,
-    drev: 2,
+    drev: 3,
 };
 
 /// The Pump device type.
 pub const DEV_TYPE_PUMP: DeviceType = DeviceType {
     dtype: 0x0303,
-    drev: 3,
+    drev: 4,
 };
 
 /// The Water Valve device type.
@@ -207,31 +210,31 @@ pub const DEV_TYPE_IRRIGATION_SYSTEM: DeviceType = DeviceType {
 /// bound targets). See the Matter Device Library spec.
 pub const DEV_TYPE_ON_OFF_LIGHT_SWITCH: DeviceType = DeviceType {
     dtype: 0x0103,
-    drev: 3,
+    drev: 4,
 };
 
 /// The Dimmer Switch device type, a superset of On/Off Light Switch.
 pub const DEV_TYPE_DIMMER_SWITCH: DeviceType = DeviceType {
     dtype: 0x0104,
-    drev: 3,
+    drev: 4,
 };
 
 /// The Color Dimmer Switch device type, a superset of Dimmer Switch.
 pub const DEV_TYPE_COLOR_DIMMER_SWITCH: DeviceType = DeviceType {
     dtype: 0x0105,
-    drev: 3,
+    drev: 4,
 };
 
 /// The Control Bridge device type.
 pub const DEV_TYPE_CONTROL_BRIDGE: DeviceType = DeviceType {
     dtype: 0x0840,
-    drev: 3,
+    drev: 4,
 };
 
 /// The Pump Controller device type.
 pub const DEV_TYPE_PUMP_CONTROLLER: DeviceType = DeviceType {
     dtype: 0x0304,
-    drev: 4,
+    drev: 5,
 };
 
 /// Generic Switch — a device type for a button/switch that reports user
@@ -291,13 +294,13 @@ pub const DEV_TYPE_HUMIDITY_SENSOR: DeviceType = DeviceType {
 /// The On/Off Sensor device type.
 pub const DEV_TYPE_ON_OFF_SENSOR: DeviceType = DeviceType {
     dtype: 0x0850,
-    drev: 3,
+    drev: 4,
 };
 
 /// The Smoke CO Alarm device type.
 pub const DEV_TYPE_SMOKE_CO_ALARM: DeviceType = DeviceType {
     dtype: 0x0076,
-    drev: 1,
+    drev: 2,
 };
 
 /// The Air Quality Sensor device type.
@@ -341,19 +344,19 @@ pub const DEV_TYPE_DOOR_LOCK: DeviceType = DeviceType {
 /// The Door Lock Controller device type.
 pub const DEV_TYPE_DOOR_LOCK_CONTROLLER: DeviceType = DeviceType {
     dtype: 0x000B,
-    drev: 3,
+    drev: 4,
 };
 
 /// The Window Covering device type.
 pub const DEV_TYPE_WINDOW_COVERING: DeviceType = DeviceType {
     dtype: 0x0202,
-    drev: 6,
+    drev: 7,
 };
 
 /// The Window Covering Controller device type.
 pub const DEV_TYPE_WINDOW_COVERING_CONTROLLER: DeviceType = DeviceType {
     dtype: 0x0203,
-    drev: 4,
+    drev: 5,
 };
 
 /// The Closure device type.
@@ -371,27 +374,28 @@ pub const DEV_TYPE_CLOSURE_PANEL: DeviceType = DeviceType {
 /// The Closure Controller device type.
 pub const DEV_TYPE_CLOSURE_CONTROLLER: DeviceType = DeviceType {
     dtype: 0x023E,
-    drev: 1,
+    drev: 2,
 };
 
 // HVAC device types
 
-/// Thermostat (`0x0301`), Matter Device Library revision 6.
+/// Thermostat (`0x0301`), Matter Device Library revision 7.
 ///
 /// Mandates `Identify` and `Thermostat` as servers, plus `Groups` when the
 /// device supports group communication. Revision history: rev 4 dropped Time
 /// Synchronization, Scenes Management and the Zigbee-only clusters; rev 5 moved
 /// the disallowed-element conformance into the Thermostat cluster itself; rev 6
-/// added Ambient Context Sensing as an optional client.
+/// added Ambient Context Sensing as an optional client; rev 7 requires a
+/// Groupcast listener on the root endpoint.
 ///
 /// See [`crate::clusters::app::thermostat`] for the heating-only cluster
 /// handler that backs it.
 pub const DEV_TYPE_THERMOSTAT: DeviceType = DeviceType {
     dtype: 0x0301,
-    drev: 6,
+    drev: 7,
 };
 
-/// Fan (`0x002B`), Matter Device Library revision 4.
+/// Fan (`0x002B`), Matter Device Library revision 5.
 ///
 /// A standalone, ceiling or wall fan that circulates the air in a room.
 /// Mandates `Identify`, `Groups` and `FanControl` as servers, with `OnOff`
@@ -400,25 +404,26 @@ pub const DEV_TYPE_THERMOSTAT: DeviceType = DeviceType {
 /// `SpeedSetting` where the occupant put them and only zeroes
 /// `PercentCurrent` / `SpeedCurrent`. Revision history: rev 2 allowed the
 /// composition with a Thermostat for fan heaters, rev 3 added `OnOff`, rev 4
-/// moved the `FanModeSequence` requirement into the Fan Control cluster.
+/// moved the `FanModeSequence` requirement into the Fan Control cluster, rev 5
+/// requires a Groupcast listener on the root endpoint.
 ///
 /// See [`crate::clusters::app::fan_control`] for the cluster handler that
 /// backs it.
 pub const DEV_TYPE_FAN: DeviceType = DeviceType {
     dtype: 0x002B,
-    drev: 4,
+    drev: 5,
 };
 
 /// The Air Purifier device type.
 pub const DEV_TYPE_AIR_PURIFIER: DeviceType = DeviceType {
     dtype: 0x002D,
-    drev: 2,
+    drev: 3,
 };
 
 /// The Thermostat Controller device type.
 pub const DEV_TYPE_THERMOSTAT_CONTROLLER: DeviceType = DeviceType {
     dtype: 0x030A,
-    drev: 1,
+    drev: 2,
 };
 
 // Media device types
@@ -514,7 +519,7 @@ pub const DEV_TYPE_REFRIGERATOR: DeviceType = DeviceType {
 /// The Room Air Conditioner device type.
 pub const DEV_TYPE_ROOM_AIR_CONDITIONER: DeviceType = DeviceType {
     dtype: 0x0072,
-    drev: 3,
+    drev: 4,
 };
 
 /// The Temperature Controlled Cabinet device type.
@@ -677,7 +682,7 @@ pub const DEV_TYPE_SNAPSHOT_CAMERA: DeviceType = DeviceType {
 /// The Chime device type.
 pub const DEV_TYPE_CHIME: DeviceType = DeviceType {
     dtype: 0x0146,
-    drev: 1,
+    drev: 2,
 };
 
 /// The Camera Controller device type.

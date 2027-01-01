@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -164,6 +164,9 @@ bitflags! {
         const NULLABLE = 0x08;   // Short: X
         const OPTIONAL = 0x10;   // Short: O
         const ARRAY = 0x20;
+        /// The changes of the attribute are not reported to subscribers. It is still
+        /// in the priming report of a subscription.
+        const CHANGES_OMITTED = 0x40; // Short: C
 
         const SN = Self::SCENE.bits() | Self::PERSISTENT.bits();
         const S = Self::SCENE.bits();
@@ -172,6 +175,7 @@ bitflags! {
         const X = Self::NULLABLE.bits();
         const O = Self::OPTIONAL.bits();
         const A = Self::ARRAY.bits();
+        const C = Self::CHANGES_OMITTED.bits();
         const OA = Self::OPTIONAL.bits() | Self::ARRAY.bits();
     }
 }
