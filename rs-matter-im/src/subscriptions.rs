@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -1916,6 +1916,14 @@ impl<'a, 's, const N: usize> ReportContext<'a, 's, N> {
         unwrap!(self.subscription.as_ref()).is_report_due(self.next_reported_at, keep_alive)
     }
 
+    /// Return `true` if this is the first report of the subscription, which has every
+    /// selected attribute rather than the changed ones.
+    pub fn is_priming(&self) -> bool {
+        // A fresh subscription has never reported anything yet;
+        // its `reported_at` sentinel doubles as the "priming" marker
+        self.subscription().reported_at == Instant::MAX
+    }
+
     /// Return `true` if the subscription should report the attribute
     /// identified by the given triple, or `false` if it can skip it.
     pub fn should_report_attr(
@@ -1926,11 +1934,9 @@ impl<'a, 's, const N: usize> ReportContext<'a, 's, N> {
     ) -> bool {
         let sub = self.subscription();
 
-        // A fresh subscription (priming report) has never reported anything
-        // yet; its `reported_at` sentinel doubles as the "priming" marker and
-        // means every selected attribute must be delivered, regardless of
-        // whether it appears in `changed_attrs`.
-        if sub.reported_at == Instant::MAX {
+        // In a priming report every selected attribute must be delivered,
+        // regardless of whether it appears in `changed_attrs`.
+        if self.is_priming() {
             return true;
         }
 
@@ -2963,6 +2969,7 @@ mod tests {
             // `should_send_if_empty` is true so that the snapshot is delivered
             // unconditionally.
             assert!(rctx.should_send_if_empty(KeepAlive::Default));
+            assert!(rctx.is_priming());
             assert!(rctx.should_report_attr(1, 2, 3));
             assert!(rctx.should_report_attr(42, 55555, 1234556677));
 
@@ -2978,6 +2985,7 @@ mod tests {
             .report(later, 0, KeepAlive::Default, false, &subs_bufs)
             .unwrap();
         assert!(!rctx.should_send_if_empty(KeepAlive::Default));
+        assert!(!rctx.is_priming());
         // The priming commit advanced the sub's `since` past the (1, 2, 3)
         // change, so only the new (1, 2, 4) is pending.
         assert!(!rctx.should_report_attr(1, 2, 3));

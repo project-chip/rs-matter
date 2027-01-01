@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -66,6 +66,7 @@ use rs_matter::dm::clusters::decl::chime::{
 use rs_matter::dm::clusters::decl::globals::ICECandidateStruct;
 use rs_matter::dm::clusters::decl::globals::WebRTCEndReasonEnum;
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
+use rs_matter::dm::clusters::groupcast::{self, GroupcastHandler};
 use rs_matter::dm::clusters::groups::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::power_source::{self, PowerSourceConfig, PowerSourceHandler};
 use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_DET};
@@ -73,8 +74,8 @@ use rs_matter::dm::devices::{DEV_TYPE_CAMERA, DEV_TYPE_POWER_SOURCE, DEV_TYPE_RO
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{
-    ArrayAttributeRead, Async, DataModel, Dataver, Endpoint, InvokeContext, Node, ReadContext,
-    WriteContext,
+    ArrayAttributeRead, Async, Cluster, DataModel, Dataver, Endpoint, InvokeContext, Node,
+    ReadContext, WriteContext,
 };
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::FabricIndex;
@@ -663,12 +664,19 @@ const POWER_SOURCE: PowerSourceConfig = PowerSourceConfig {
     ..PowerSourceConfig::MAINS
 };
 
+/// The node hosts a Groups server, so it must support listening to groups.
+const GROUPCAST_FEATURES: groupcast::Feature =
+    groupcast::Feature::LISTENER.union(groupcast::Feature::PER_GROUP);
+
+/// The Groupcast cluster of the root endpoint.
+const GROUPCAST_CLUSTER: Cluster<'static> = groupcast::cluster(GROUPCAST_FEATURES);
+
 const NODE: Node<'static> = Node {
     endpoints: &[
         Endpoint {
             id: endpoints::ROOT_ENDPOINT_ID,
             device_types: devices!(DEV_TYPE_ROOT_NODE, DEV_TYPE_POWER_SOURCE),
-            clusters: clusters!(eth; power_source::CLUSTER),
+            clusters: clusters!(eth, acl(aux); GROUPCAST_CLUSTER, power_source::CLUSTER),
             client_clusters: &[],
             unique_id: None,
             semantic_tags: &[],
@@ -714,6 +722,13 @@ fn data_model<'a>(
         endpoints::EthSysHandlerBuilder::new()
             .netif_diag(&SysNetifs)
             .build(matter, rand)
+            .chain(
+                |e, c| e == endpoints::ROOT_ENDPOINT_ID && c == GROUPCAST_CLUSTER.id,
+                Async(
+                    GroupcastHandler::new(Dataver::new_rand(&mut rand), matter, GROUPCAST_FEATURES)
+                        .adapt(),
+                ),
+            )
             .chain(
                 |e, c| e == 1 && c == desc::DescHandler::CLUSTER.id,
                 Async(desc::DescHandler::new(Dataver::new_rand(&mut rand)).adapt()),

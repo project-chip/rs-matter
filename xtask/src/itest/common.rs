@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -29,24 +29,29 @@ use log::{debug, info, warn};
 
 /// The default Git reference to use for the Chip repository.
 ///
-/// Move to `v1.6.1-branch` only together with the 1.6.1 IDL *and* raising
-/// `DEFAULT_MATTER_SPEC_VERSION` - which additionally requires Groupcast, see
-/// the note on that constant.
-pub const CHIP_DEFAULT_GITREF: &str = "f3af82eb6fd1aed968e04642cb8d2ac305f5a371"; // tip of `v1.6-branch`
+/// Keep it on the release that the IDL and `DEFAULT_MATTER_SPEC_VERSION` are at.
+pub const CHIP_DEFAULT_GITREF: &str = "3bcdd56ba54fb88b2afb4bfef575014671df7aa7"; // `v1.6.1.0`
 
 /// Local patches applied to the checked-out Chip tree after every checkout.
 ///
 /// Each entry is `(name, unified diff)`. The diffs fix *upstream test* bugs
-/// that rs-matter would otherwise have to skip or retry around; they are not
-/// workarounds for rs-matter behaviour. Every patch carries, in its own
-/// preamble, what it changes and why, and is meant to be dropped once the
-/// equivalent fix lands upstream and `CHIP_DEFAULT_GITREF` moves past it.
+/// that rs-matter would otherwise have to skip or retry around, or drop CI
+/// variants that describe a device we do not run; they are not workarounds for
+/// rs-matter behaviour. Every patch carries, in its own preamble, what it
+/// changes and why. A bug fix is meant to be dropped once the equivalent fix
+/// lands upstream and `CHIP_DEFAULT_GITREF` moves past it.
 ///
 /// Application is best-effort and idempotent, see [`ChipBuilder::apply_chip_patches`].
-const CHIP_PATCHES: &[(&str, &str)] = &[(
-    "groupcast-reset-before-mutation",
-    include_str!("../../patches/chip/groupcast-reset-before-mutation.patch"),
-)];
+const CHIP_PATCHES: &[(&str, &str)] = &[
+    (
+        "groupcast-reset-before-mutation",
+        include_str!("../../patches/chip/groupcast-reset-before-mutation.patch"),
+    ),
+    (
+        "onoff-drop-cooktop-variant",
+        include_str!("../../patches/chip/onoff-drop-cooktop-variant.patch"),
+    ),
+];
 
 /// The tooling that is checked for presence in the command line
 const REQUIRED_TOOLING: &[&str] = &[
@@ -371,6 +376,64 @@ impl ChipBuilder {
             );
         }
 
+        // Probe the wheel, a representative pytest dep (`zeroconf`), and
+        // `nest_asyncio` (see the explicit install below). If any is missing we
+        // re-run `build_python.sh` (idempotent with `-c no`) and re-install
+        // `nest_asyncio`.
+        let probe = Command::new(venv_dir.join("bin/python3"))
+            .arg("-c")
+            .arg("import matter.testing.metadata, matter.testing.tasks, zeroconf, nest_asyncio")
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        // Also rebuild when the checkout moved (the wheel is generated from the
+        // chip sources, so a tip bump can make the installed wheel stale even
+        // though the probe imports still succeed).
+        if !force_rebuild
+            && !self.checkout_changed.get()
+            && probe.map(|s| s.success()).unwrap_or(false)
+        {
+            info!("CHIP Python wheel and test requirements already installed in pigweed venv");
+            return Ok(());
+        }
+
+        warn!("Building CHIP Python wheel (this may take several minutes)...");
+
+        // `build_python.sh` starts with `ensurepip --upgrade`, which replaces an
+        // older pip and thereby removes `bin/pip`, as `ensurepip` only installs
+        // `bin/pip3`. The venv of an earlier build, such as one from the CI cache,
+        // has an older pip. Upgrade it here, so that the script leaves it alone and
+        // the alias below survives.
+        run_command_with(
+            Command::new(venv_dir.join("bin/python3"))
+                .current_dir(chip_dir)
+                .args(["-m", "ensurepip", "--upgrade"]),
+            self.print_cmd_output,
+            !self.print_cmd_output,
+        )?;
+
+        // Uninstall what `build_python.sh` does not replace in the venv of an earlier
+        // build. This succeeds also for a package that is not installed.
+        //
+        // - `hypercorn`: the script patches it once installed, and fails if it is
+        //   already patched
+        // - the CHIP wheels: their version is always the same, so pip keeps the
+        //   installed ones, which may be from another CHIP ref
+        run_command_with(
+            Command::new(venv_dir.join("bin/python3"))
+                .current_dir(chip_dir)
+                .args(["-m", "pip", "uninstall", "-y"])
+                .args([
+                    "hypercorn",
+                    "matter-clusters",
+                    "matter-core",
+                    "matter-repl",
+                    "matter-testing",
+                ]),
+            self.print_cmd_output,
+            !self.print_cmd_output,
+        )?;
+
         // `build_python.sh` hard-codes `<venv>/bin/pip`, but on Ubuntu 24.04 /
         // Python 3.12 the pigweed venv ends up with `bin/pip3` and no bare
         // `bin/pip`, so that step dies with exit 127 ("No such file or
@@ -394,29 +457,6 @@ impl ChipBuilder {
                     .with_context(|| format!("Failed to symlink {}", pip.display()))?;
             }
         }
-
-        // Probe the wheel, a representative pytest dep (`zeroconf`), and
-        // `nest_asyncio` (see the explicit install below). If any is missing we
-        // re-run `build_python.sh` (idempotent with `-c no`) and re-install
-        // `nest_asyncio`.
-        let probe = Command::new(venv_dir.join("bin/python3"))
-            .arg("-c")
-            .arg("import matter.testing.metadata, matter.testing.tasks, zeroconf, nest_asyncio")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        // Also rebuild when the checkout moved (the wheel is generated from the
-        // chip sources, so a tip bump can make the installed wheel stale even
-        // though the probe imports still succeed).
-        if !force_rebuild
-            && !self.checkout_changed.get()
-            && probe.map(|s| s.success()).unwrap_or(false)
-        {
-            info!("CHIP Python wheel and test requirements already installed in pigweed venv");
-            return Ok(());
-        }
-
-        warn!("Building CHIP Python wheel (this may take several minutes)...");
 
         // `-i <venv>` installs the wheel into the existing venv; `-c no`
         // keeps the venv (preserves mobly etc.) instead of recreating it.

@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026 Project CHIP Authors
+ * Copyright (c) 2025-2027 Project CHIP Authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -27,6 +27,102 @@ use std::collections::HashSet;
 use super::id::{ident, idl_attribute_name_to_enum_variant_name};
 use super::parser::{AccessPrivilege, Cluster, Entities, EntityContext, StructType};
 use super::IdlGenerateContext;
+
+/// The `(cluster, attribute)` IDs of the attributes with the Changes Omitted quality.
+///
+/// The IDL does not carry this quality, so they are taken from the `changeOmitted`
+/// attributes in `data_model/1.6.1` of the CHIP SDK.
+const CHANGES_OMITTED_ATTRIBUTES: &[(u64, u64)] = &[
+    // Access Control
+    (0x001F, 0x0007), // AuxiliaryACL
+    // Power Source
+    (0x002F, 0x0003), // WiredAssessedInputVoltage
+    (0x002F, 0x0004), // WiredAssessedInputFrequency
+    (0x002F, 0x0006), // WiredAssessedCurrent
+    (0x002F, 0x000B), // BatVoltage
+    (0x002F, 0x001D), // BatChargingCurrent
+    // General Diagnostics
+    (0x0033, 0x0002), // UpTime
+    (0x0033, 0x0003), // TotalOperationalHours
+    (0x0033, 0x000A), // DeviceLoadStatus
+    // Software Diagnostics
+    (0x0034, 0x0000), // ThreadMetrics
+    (0x0034, 0x0001), // CurrentHeapFree
+    (0x0034, 0x0002), // CurrentHeapUsed
+    (0x0034, 0x0003), // CurrentHeapHighWatermark
+    // Thread Network Diagnostics
+    (0x0035, 0x0006), // OverrunCount
+    (0x0035, 0x000E), // DetachedRoleCount
+    (0x0035, 0x000F), // ChildRoleCount
+    (0x0035, 0x0010), // RouterRoleCount
+    (0x0035, 0x0011), // LeaderRoleCount
+    (0x0035, 0x0012), // AttachAttemptCount
+    (0x0035, 0x0013), // PartitionIdChangeCount
+    (0x0035, 0x0014), // BetterPartitionAttachAttemptCount
+    (0x0035, 0x0015), // ParentChangeCount
+    (0x0035, 0x0016), // TxTotalCount
+    (0x0035, 0x0017), // TxUnicastCount
+    (0x0035, 0x0018), // TxBroadcastCount
+    (0x0035, 0x0019), // TxAckRequestedCount
+    (0x0035, 0x001A), // TxAckedCount
+    (0x0035, 0x001B), // TxNoAckRequestedCount
+    (0x0035, 0x001C), // TxDataCount
+    (0x0035, 0x001D), // TxDataPollCount
+    (0x0035, 0x001E), // TxBeaconCount
+    (0x0035, 0x001F), // TxBeaconRequestCount
+    (0x0035, 0x0020), // TxOtherCount
+    (0x0035, 0x0021), // TxRetryCount
+    (0x0035, 0x0022), // TxDirectMaxRetryExpiryCount
+    (0x0035, 0x0023), // TxIndirectMaxRetryExpiryCount
+    (0x0035, 0x0024), // TxErrCcaCount
+    (0x0035, 0x0025), // TxErrAbortCount
+    (0x0035, 0x0026), // TxErrBusyChannelCount
+    (0x0035, 0x0027), // RxTotalCount
+    (0x0035, 0x0028), // RxUnicastCount
+    (0x0035, 0x0029), // RxBroadcastCount
+    (0x0035, 0x002A), // RxDataCount
+    (0x0035, 0x002B), // RxDataPollCount
+    (0x0035, 0x002C), // RxBeaconCount
+    (0x0035, 0x002D), // RxBeaconRequestCount
+    (0x0035, 0x002E), // RxOtherCount
+    (0x0035, 0x002F), // RxAddressFilteredCount
+    (0x0035, 0x0030), // RxDestAddrFilteredCount
+    (0x0035, 0x0031), // RxDuplicatedCount
+    (0x0035, 0x0032), // RxErrNoFrameCount
+    (0x0035, 0x0033), // RxErrUnknownNeighborCount
+    (0x0035, 0x0034), // RxErrInvalidSrcAddrCount
+    (0x0035, 0x0035), // RxErrSecCount
+    (0x0035, 0x0036), // RxErrFcsCount
+    (0x0035, 0x0037), // RxErrOtherCount
+    // Wi-Fi Network Diagnostics
+    (0x0036, 0x0004), // RSSI
+    (0x0036, 0x0005), // BeaconLostCount
+    (0x0036, 0x0006), // BeaconRxCount
+    (0x0036, 0x0007), // PacketMulticastRxCount
+    (0x0036, 0x0008), // PacketMulticastTxCount
+    (0x0036, 0x0009), // PacketUnicastRxCount
+    (0x0036, 0x000A), // PacketUnicastTxCount
+    (0x0036, 0x000B), // CurrentMaxRate
+    (0x0036, 0x000C), // OverrunCount
+    // Ethernet Network Diagnostics
+    (0x0037, 0x0002), // PacketRxCount
+    (0x0037, 0x0003), // PacketTxCount
+    (0x0037, 0x0004), // TxErrCount
+    (0x0037, 0x0005), // CollisionCount
+    (0x0037, 0x0006), // OverrunCount
+    (0x0037, 0x0007), // CarrierDetect
+    (0x0037, 0x0008), // TimeSinceReset
+    // Time Synchronization
+    (0x0038, 0x0000), // UTCTime
+    (0x0038, 0x0007), // LocalTime
+    // Operational Credentials
+    (0x003E, 0x0000), // NOCs
+    (0x003E, 0x0004), // TrustedRootCertificates
+    // Group Key Management
+    (0x003F, 0x0000), // GroupKeyMap
+    // ICD Management
+    (0x0046, 0x0004), // ICDCounter
+];
 
 /// The `(cluster, command)` IDs of the commands with the Large Message quality.
 ///
@@ -602,7 +698,7 @@ pub fn cluster(cluster: &Cluster, globals: &Entities, context: &IdlGenerateConte
             access = quote!(#access.union(#krate::dm::Access::FAB_SENSITIVE));
         }
 
-        let quality = if attr.field.field.data_type.is_list {
+        let mut quality = if attr.field.field.data_type.is_list {
             if attr.field.is_optional {
                 quote!(#krate::dm::Quality::OA)
             } else {
@@ -613,6 +709,10 @@ pub fn cluster(cluster: &Cluster, globals: &Entities, context: &IdlGenerateConte
         } else {
             quote!(#krate::dm::Quality::NONE)
         };
+
+        if CHANGES_OMITTED_ATTRIBUTES.contains(&(cluster.code, attr.field.field.code)) {
+            quality = quote!(#quality.union(#krate::dm::Quality::CHANGES_OMITTED));
+        }
 
         // TODO: Fabric Scoped seems to be on the struct level
 
@@ -726,10 +826,32 @@ mod tests {
 
     use crate::idl::{
         tests::{get_cluster_named, parse_idl},
-        IdlGenerateContext,
+        IdlGenerateContext, CSA_STANDARD_CLUSTERS_IDL_V1_6_1_0,
     };
 
-    use super::cluster;
+    use super::{cluster, CHANGES_OMITTED_ATTRIBUTES};
+
+    /// Each of [`CHANGES_OMITTED_ATTRIBUTES`] is an attribute of the IDL.
+    #[test]
+    fn changes_omitted_attributes_exist() {
+        let idl = parse_idl(CSA_STANDARD_CLUSTERS_IDL_V1_6_1_0);
+
+        for &(cluster_id, attr_id) in CHANGES_OMITTED_ATTRIBUTES {
+            let cluster = idl
+                .clusters
+                .iter()
+                .find(|cluster| cluster.code == cluster_id)
+                .unwrap_or_else(|| panic!("cluster {cluster_id:#06x}"));
+
+            assert!(
+                cluster
+                    .attributes
+                    .iter()
+                    .any(|attr| attr.field.field.code == attr_id),
+                "attribute {attr_id:#06x} of cluster {cluster_id:#06x}"
+            );
+        }
+    }
 
     #[test]
     fn test_cluster() {

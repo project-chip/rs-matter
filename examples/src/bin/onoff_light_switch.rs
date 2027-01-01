@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -56,13 +56,14 @@ use rs_matter::dm::clusters::decl::switch::{
     self, ClusterHandler as _, Feature as SwitchFeature, InitialPress, ShortRelease,
 };
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
+use rs_matter::dm::clusters::groupcast::{self, GroupcastHandler};
 use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::{DEV_TYPE_GENERIC_SWITCH, DEV_TYPE_ON_OFF_LIGHT_SWITCH};
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{
-    Async, DataModel, Dataver, EmptyHandler, Endpoint, Handler, HandlerContext, MatchContext, Node,
-    NonBlockingHandler, ReadContext, ReadReply,
+    Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Handler, HandlerContext,
+    MatchContext, Node, NonBlockingHandler, ReadContext, ReadReply,
 };
 use rs_matter::dm::{DmError, DmErrorCode, ImStatusErrorCode};
 use rs_matter::error::Error;
@@ -71,7 +72,7 @@ use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::utils::init::InitMaybeUninit;
 use rs_matter::utils::sync::MaybeSend;
-use rs_matter::{clusters, devices, root_endpoint, Matter, MATTER_PORT};
+use rs_matter::{clusters, devices, root_endpoint, with, Matter, MATTER_PORT};
 
 use rs_matter::dm::networks::eth::EthNetwork;
 use rs_matter::stack::eth::PreexistingEthernet;
@@ -394,6 +395,21 @@ impl switch::ClusterHandler for SwitchHandler {
     }
 }
 
+/// The node hosts a Binding server, so it must support sending to groups.
+const GROUPCAST_FEATURES: groupcast::Feature =
+    groupcast::Feature::SENDER.union(groupcast::Feature::PER_GROUP);
+
+/// The Groupcast cluster of the root endpoint.
+///
+/// `ConfigureAuxiliaryACL` is only for nodes which listen to groups.
+const GROUPCAST_CLUSTER: Cluster<'static> =
+    groupcast::cluster(GROUPCAST_FEATURES).with_cmds(with!(
+        groupcast::CommandId::JoinGroup
+            | groupcast::CommandId::LeaveGroup
+            | groupcast::CommandId::UpdateGroupKey
+            | groupcast::CommandId::GroupcastTesting
+    ));
+
 /// The Node meta-data describing our Matter switch device.
 ///
 /// It exposes BOTH switch paradigms, on two endpoints:
@@ -403,7 +419,7 @@ impl switch::ClusterHandler for SwitchHandler {
 ///   events ecosystems use as automation triggers.
 const NODE: Node<'static> = Node {
     endpoints: &[
-        root_endpoint!(eth),
+        root_endpoint!(eth, acl(aux); GROUPCAST_CLUSTER),
         Endpoint::new_with_clients(
             SWITCH_ENDPOINT,
             devices!(DEV_TYPE_ON_OFF_LIGHT_SWITCH),
@@ -438,6 +454,13 @@ fn data_model<'a, const N: usize>(
                     &(),
                     rand,
                 )),
+            )
+            .chain(
+                |e, c| e == ROOT_ENDPOINT_ID && c == GROUPCAST_CLUSTER.id,
+                Async(
+                    GroupcastHandler::new(Dataver::new_rand(&mut rand), matter, GROUPCAST_FEATURES)
+                        .adapt(),
+                ),
             )
             .chain(
                 |e, c| e == SWITCH_ENDPOINT && c == desc::DescHandler::CLUSTER.id,
