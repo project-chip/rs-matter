@@ -512,7 +512,7 @@ fn run_until_idle<F: Future>(node: &mut Pin<&mut F>, wire: &Mutex<Wire>) -> bool
 
         let now = wire.lock(|wire| (wire.to_node.len(), wire.sent));
 
-        if now == last && now.0 == 0 {
+        if now == last {
             quiet += 1;
             if quiet >= QUIET_POLLS {
                 break;
