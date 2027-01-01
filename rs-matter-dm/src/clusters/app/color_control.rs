@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -2911,10 +2911,16 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         let hi = max_mireds.min(H::COLOR_TEMP_PHYSICAL_MAX_MIREDS);
 
         let cur = self.with_state(|s| s.color_temperature_mireds) as i32;
-        let target = (cur + signed_step).clamp(lo as i32, hi as i32) as u16;
+        // If the bounds of the command exclude all that the device supports, stay where we are,
+        // as for a move
+        let target = if lo <= hi {
+            (cur + signed_step).clamp(lo as i32, hi as i32)
+        } else {
+            cur
+        };
 
         self.task_signal.signal(Task::ColorTemperatureMoveTo {
-            target_mireds: target,
+            target_mireds: target as u16,
             transition_ms: transition_time_ds as u32 * 100,
         });
 
@@ -4696,6 +4702,48 @@ mod tests {
                 y: 0x2000
             })
         );
+    }
+
+    // ---- commands ----
+
+    /// The bounds come from the client, so they can be anything. The physical range is 153..=500.
+    #[test]
+    fn step_color_temperature_bounds() {
+        let h = handler::<{ Feature::COLOR_TEMPERATURE.bits() }>();
+        h.with_state(|s| s.color_temperature_mireds = 250);
+
+        for (mode, size, min, max, expected) in [
+            (StepModeEnum::Up, 10, 0, 0, 260),
+            (StepModeEnum::Down, 10, 0, 0, 240),
+            (StepModeEnum::Up, 1000, 0, 0, 500),
+            (StepModeEnum::Down, 1000, 0, 0, 153),
+            (StepModeEnum::Up, 100, 200, 300, 300),
+            (StepModeEnum::Down, 100, 200, 300, 200),
+            // Out of the physical range
+            (StepModeEnum::Up, 10, 0, 144, 250),
+            (StepModeEnum::Down, 10, 0, 144, 250),
+            (StepModeEnum::Up, 10, 501, 0, 250),
+            // Reversed
+            (StepModeEnum::Down, 10, 300, 200, 250),
+        ] {
+            h.cmd_step_color_temperature(
+                mode,
+                size,
+                0,
+                min,
+                max,
+                OptionsBitmap::empty(),
+                OptionsBitmap::empty(),
+            )
+            .unwrap();
+
+            let target = h.task_signal.access(|task| match task {
+                Some(Task::ColorTemperatureMoveTo { target_mireds, .. }) => Some(*target_mireds),
+                _ => None,
+            });
+
+            assert_eq!(target, Some(expected), "{min}..={max}");
+        }
     }
 
     // ---- lifecycle ----
