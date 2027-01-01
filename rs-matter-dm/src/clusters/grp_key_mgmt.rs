@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -532,12 +532,6 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
             .epoch_start_time_1(start_time_1)?
             .epoch_key_2(Nullable::<Octets<'_>>::none())?
             .epoch_start_time_2(start_time_2)?
-            // Present only in the Matter 1.6.0 data model, where it is
-            // already marked deprecated (`D`); 1.6.1 drops it again.
-            // `PerGroupID` is the historical behaviour: the group's ID
-            // goes into the multicast address, as
-            // `compute_group_multicast_addr` does.
-            .group_key_multicast_policy(GroupKeyMulticastPolicyEnum::PerGroupID)?
             .end()?
             .end()?)
     }
@@ -599,5 +593,24 @@ impl ClusterHandler for GrpKeyMgmtHandler<'_> {
 
             Ok(ids.end()?.end()?)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{AttributeId, ClusterHandler, GrpKeyMgmtHandler};
+    use crate::dm::Quality;
+
+    /// `GroupKeyMap` has the Changes Omitted quality since revision 4 of the cluster.
+    #[test]
+    fn group_key_map_changes_are_omitted() {
+        for attr in GrpKeyMgmtHandler::CLUSTER.attributes() {
+            assert_eq!(
+                attr.quality.contains(Quality::CHANGES_OMITTED),
+                attr.id == AttributeId::GroupKeyMap as u32,
+                "attribute {}",
+                attr.id
+            );
+        }
     }
 }

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -37,8 +37,12 @@ pub const CONFIGURATION_VERSION_ATTR_ID: AttrId = 0x0018;
 
 /// The default Matter App Clusters specification version
 ///
-/// Currently set to V1.6.0.0.
-pub const DEFAULT_MATTER_SPEC_VERSION: u32 = 0x01060000;
+/// Currently set to V1.6.1.0.
+///
+/// From this version on, the root endpoint of a node must host the Groupcast
+/// cluster if any endpoint hosts a Groups server (`Listener` feature) or a
+/// Binding server (`Sender` feature).
+pub const DEFAULT_MATTER_SPEC_VERSION: u32 = 0x01060100;
 
 /// The default Matter Data Model revision
 ///
