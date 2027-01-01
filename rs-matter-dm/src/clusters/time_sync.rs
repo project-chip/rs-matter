@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -57,11 +57,11 @@ use bitflags::bitflags;
 
 use crate::dm::endpoints::ROOT_ENDPOINT_ID;
 use crate::dm::{
-    ArrayAttributeRead, Attribute, Cluster, Command, Dataver, Event, HandlerContext, InvokeContext,
-    LifecycleOp, Quality, ReadContext,
+    ArrayAttributeRead, Attribute, Cluster, Command, Dataver, DmError, Event, HandlerContext,
+    InvokeContext, LifecycleOp, Quality, ReadContext, RunError,
 };
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist, TIME_ZONE_KEY};
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist, PersistError, TIME_ZONE_KEY};
 use crate::tlv::{
     FromTLV, Nullable, NullableBuilder, TLVBuilderParent, TLVElement, TLVTag, TLVWrite, TlvError,
     ToTLV, Utf8StrBuilder, TLV,
@@ -174,30 +174,30 @@ pub trait TimeZones: MaybeSendSync {
     /// Stream the active time-zone entries into `visit`.
     fn time_zone(
         &self,
-        visit: &mut dyn FnMut(&TimeZoneEntry<'_>) -> Result<(), Error>,
-    ) -> Result<(), Error>;
+        visit: &mut dyn FnMut(&TimeZoneEntry<'_>) -> Result<(), DmError>,
+    ) -> Result<(), DmError>;
 
     /// Stream the active DST-offset entries into `visit`.
     fn dst_offset(
         &self,
-        visit: &mut dyn FnMut(&DSTOffsetEntry) -> Result<(), Error>,
-    ) -> Result<(), Error>;
+        visit: &mut dyn FnMut(&DSTOffsetEntry) -> Result<(), DmError>,
+    ) -> Result<(), DmError>;
 
     /// How complete the device's IANA time-zone database is.
-    fn time_zone_database(&self) -> Result<TimeZoneDatabaseEnum, Error>;
+    fn time_zone_database(&self) -> Result<TimeZoneDatabaseEnum, DmError>;
 
     /// Maximum length of the `TimeZone` list this device accepts.
-    fn time_zone_list_max_size(&self) -> Result<u8, Error>;
+    fn time_zone_list_max_size(&self) -> Result<u8, DmError>;
 
     /// Maximum length of the `DSTOffset` list this device accepts.
-    fn dst_offset_list_max_size(&self) -> Result<u8, Error>;
+    fn dst_offset_list_max_size(&self) -> Result<u8, DmError>;
 
     /// Handle `SetTimeZone`. Returns the `DSTOffsetRequired` field for the
     /// response.
-    fn set_time_zone(&self, request: &SetTimeZoneRequest<'_>) -> Result<bool, Error>;
+    fn set_time_zone(&self, request: &SetTimeZoneRequest<'_>) -> Result<bool, DmError>;
 
     /// Handle `SetDSTOffset`.
-    fn set_dst_offset(&self, request: &SetDSTOffsetRequest<'_>) -> Result<(), Error>;
+    fn set_dst_offset(&self, request: &SetDSTOffsetRequest<'_>) -> Result<(), DmError>;
 
     /// Lifecycle operation, forwarded by the Time Synchronization handler.
     ///
@@ -207,7 +207,7 @@ pub trait TimeZones: MaybeSendSync {
     /// application.
     ///
     /// The default implementation does nothing.
-    fn lifecycle(&self, _op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, _op: LifecycleOp) -> Result<(), DmError> {
         Ok(())
     }
 }
@@ -218,39 +218,39 @@ where
 {
     fn time_zone(
         &self,
-        visit: &mut dyn FnMut(&TimeZoneEntry<'_>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        visit: &mut dyn FnMut(&TimeZoneEntry<'_>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).time_zone(visit)
     }
 
     fn dst_offset(
         &self,
-        visit: &mut dyn FnMut(&DSTOffsetEntry) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        visit: &mut dyn FnMut(&DSTOffsetEntry) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).dst_offset(visit)
     }
 
-    fn time_zone_database(&self) -> Result<TimeZoneDatabaseEnum, Error> {
+    fn time_zone_database(&self) -> Result<TimeZoneDatabaseEnum, DmError> {
         (*self).time_zone_database()
     }
 
-    fn time_zone_list_max_size(&self) -> Result<u8, Error> {
+    fn time_zone_list_max_size(&self) -> Result<u8, DmError> {
         (*self).time_zone_list_max_size()
     }
 
-    fn dst_offset_list_max_size(&self) -> Result<u8, Error> {
+    fn dst_offset_list_max_size(&self) -> Result<u8, DmError> {
         (*self).dst_offset_list_max_size()
     }
 
-    fn set_time_zone(&self, request: &SetTimeZoneRequest<'_>) -> Result<bool, Error> {
+    fn set_time_zone(&self, request: &SetTimeZoneRequest<'_>) -> Result<bool, DmError> {
         (*self).set_time_zone(request)
     }
 
-    fn set_dst_offset(&self, request: &SetDSTOffsetRequest<'_>) -> Result<(), Error> {
+    fn set_dst_offset(&self, request: &SetDSTOffsetRequest<'_>) -> Result<(), DmError> {
         (*self).set_dst_offset(request)
     }
 
-    fn lifecycle(&self, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, op: LifecycleOp) -> Result<(), DmError> {
         (*self).lifecycle(op)
     }
 }
@@ -259,14 +259,14 @@ where
 pub trait NtpClient: MaybeSendSync {
     /// Hostname or IP address of the default NTP server, or `Null` if
     /// none is configured.
-    fn default_ntp(&self) -> Result<Nullable<&str>, Error>;
+    fn default_ntp(&self) -> Result<Nullable<&str>, DmError>;
 
     /// Whether the device's NTP-client resolver supports DNS names
     /// (vs. only literal IP addresses).
-    fn supports_dns_resolve(&self) -> Result<bool, Error>;
+    fn supports_dns_resolve(&self) -> Result<bool, DmError>;
 
     /// Handle `SetDefaultNTP`.
-    fn set_default_ntp(&self, request: &SetDefaultNTPRequest<'_>) -> Result<(), Error>;
+    fn set_default_ntp(&self, request: &SetDefaultNTPRequest<'_>) -> Result<(), DmError>;
 
     /// Lifecycle operation, forwarded by the Time Synchronization handler.
     ///
@@ -275,7 +275,7 @@ pub trait NtpClient: MaybeSendSync {
     /// using storage wired in by the application.
     ///
     /// The default implementation does nothing.
-    fn lifecycle(&self, _op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, _op: LifecycleOp) -> Result<(), DmError> {
         Ok(())
     }
 }
@@ -284,19 +284,19 @@ impl<T> NtpClient for &T
 where
     T: NtpClient,
 {
-    fn default_ntp(&self) -> Result<Nullable<&str>, Error> {
+    fn default_ntp(&self) -> Result<Nullable<&str>, DmError> {
         (*self).default_ntp()
     }
 
-    fn supports_dns_resolve(&self) -> Result<bool, Error> {
+    fn supports_dns_resolve(&self) -> Result<bool, DmError> {
         (*self).supports_dns_resolve()
     }
 
-    fn set_default_ntp(&self, request: &SetDefaultNTPRequest<'_>) -> Result<(), Error> {
+    fn set_default_ntp(&self, request: &SetDefaultNTPRequest<'_>) -> Result<(), DmError> {
         (*self).set_default_ntp(request)
     }
 
-    fn lifecycle(&self, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, op: LifecycleOp) -> Result<(), DmError> {
         (*self).lifecycle(op)
     }
 }
@@ -304,14 +304,14 @@ where
 /// Data provider for the `NTP_SERVER` feature.
 pub trait NtpServer: MaybeSendSync {
     /// Whether the device is currently serving NTP queries.
-    fn ntp_server_available(&self) -> Result<bool, Error>;
+    fn ntp_server_available(&self) -> Result<bool, DmError>;
 }
 
 impl<T> NtpServer for &T
 where
     T: NtpServer,
 {
-    fn ntp_server_available(&self) -> Result<bool, Error> {
+    fn ntp_server_available(&self) -> Result<bool, DmError> {
         (*self).ntp_server_available()
     }
 }
@@ -485,7 +485,7 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// Driven by [`LifecycleOp::Startup`], before the data model starts
     /// serving operations. A missing key (first boot / cleared persistence)
     /// leaves the defaults.
-    fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), Error> {
+    fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), PersistError> {
         // TODO: LARGE BUFFER
         let Some(loaded) = Persist::new(kv).load_tlv(TIME_ZONE_KEY)? else {
             return Ok(());
@@ -507,7 +507,11 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// Driven by [`LifecycleOp::FactoryReset`]. The counterpart of
     /// [`Self::load_persist`]: both lists are `nonVolatile` quality, so a
     /// factory reset has to clear them here as well as in memory.
-    fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
+    fn reset_persist<S: KvBlobStore>(
+        &self,
+        mut store: S,
+        buf: &mut [u8],
+    ) -> Result<(), PersistError> {
         self.state.lock(|state| {
             state.data = TimeZoneStoreData::new();
             state.generation = state.generation.wrapping_add(1);
@@ -527,13 +531,13 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// Serialise both lists to `kv` under [`TIME_ZONE_KEY`]. Called by the
     /// handler after every accepted mutation (the lists are `nonVolatile`
     /// quality per the Matter Core spec).
-    fn store_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), Error> {
+    fn store_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), PersistError> {
         let mut persist = Persist::new(kv);
 
         self.state
             .lock(|state| persist.store_tlv(TIME_ZONE_KEY, &state.data))?;
 
-        Ok(persist.run()?)
+        persist.run()
     }
 
     /// The current change generation; bumped on every accepted mutation.
@@ -639,7 +643,7 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
     /// - only the last entry may have a Null `validUntil`, else
     ///   CONSTRAINT_ERROR
     /// - `validStarting < validUntil` within an entry, else CONSTRAINT_ERROR
-    fn validate_dst_offset(&self, request: &SetDSTOffsetRequest<'_>) -> Result<(), Error> {
+    fn validate_dst_offset(&self, request: &SetDSTOffsetRequest<'_>) -> Result<(), DmError> {
         let mut prev_starting: Option<u64> = None;
         let mut prev_until: Option<u64> = None;
         let mut seen_null_until = false;
@@ -648,34 +652,34 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize>
             let entry = entry?;
 
             if index == DST_OFFSET_MAX {
-                return Err(ErrorCode::ResourceExhausted.into());
+                return Err(ImStatusErrorCode::ResourceExhausted.into());
             }
 
             // A Null `validUntil` on a previous entry means that entry was
             // not last - reject.
             if seen_null_until {
-                Err(ErrorCode::ConstraintError)?;
+                Err(ImStatusErrorCode::ConstraintError)?;
             }
 
             let starting = entry.valid_starting()?;
 
             if let Some(prev) = prev_starting {
                 if starting <= prev {
-                    Err(ErrorCode::ConstraintError)?;
+                    Err(ImStatusErrorCode::ConstraintError)?;
                 }
             }
 
             if let Some(until) = prev_until {
                 if starting < until {
                     // Overlaps the predecessor's still-valid range.
-                    Err(ErrorCode::ConstraintError)?;
+                    Err(ImStatusErrorCode::ConstraintError)?;
                 }
             }
 
             match entry.valid_until()?.into_option() {
                 Some(until) => {
                     if starting >= until {
-                        Err(ErrorCode::ConstraintError)?;
+                        Err(ImStatusErrorCode::ConstraintError)?;
                     }
 
                     prev_until = Some(until);
@@ -703,8 +707,8 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
 {
     fn time_zone(
         &self,
-        visit: &mut dyn FnMut(&TimeZoneEntry<'_>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        visit: &mut dyn FnMut(&TimeZoneEntry<'_>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.state.lock(|state| {
             if state.data.time_zone.is_empty() {
                 // The spec-default entry: reported even before any
@@ -730,8 +734,8 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
 
     fn dst_offset(
         &self,
-        visit: &mut dyn FnMut(&DSTOffsetEntry) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        visit: &mut dyn FnMut(&DSTOffsetEntry) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.state.lock(|state| {
             for entry in state.data.dst_offset.iter() {
                 visit(entry)?;
@@ -741,19 +745,19 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
         })
     }
 
-    fn time_zone_database(&self) -> Result<TimeZoneDatabaseEnum, Error> {
+    fn time_zone_database(&self) -> Result<TimeZoneDatabaseEnum, DmError> {
         Ok(TimeZoneDatabaseEnum::None)
     }
 
-    fn time_zone_list_max_size(&self) -> Result<u8, Error> {
+    fn time_zone_list_max_size(&self) -> Result<u8, DmError> {
         Ok(TIME_ZONE_MAX as u8)
     }
 
-    fn dst_offset_list_max_size(&self) -> Result<u8, Error> {
+    fn dst_offset_list_max_size(&self) -> Result<u8, DmError> {
         Ok(DST_OFFSET_MAX as u8)
     }
 
-    fn set_time_zone(&self, request: &SetTimeZoneRequest<'_>) -> Result<bool, Error> {
+    fn set_time_zone(&self, request: &SetTimeZoneRequest<'_>) -> Result<bool, DmError> {
         // First pass: validate every constraint before mutating anything, so
         // a rejected request leaves the stored list untouched.
         //
@@ -780,18 +784,18 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
             let entry = entry?;
 
             if index == TIME_ZONE_MAX {
-                return Err(ErrorCode::ResourceExhausted.into());
+                return Err(ImStatusErrorCode::ResourceExhausted.into());
             }
 
             let valid_at = entry.valid_at()?;
 
             if (index == 0) != (valid_at == 0) {
-                Err(ErrorCode::ConstraintError)?;
+                Err(ImStatusErrorCode::ConstraintError)?;
             }
 
             if let Some(prev) = prev_valid_at {
                 if valid_at <= prev {
-                    Err(ErrorCode::ConstraintError)?;
+                    Err(ImStatusErrorCode::ConstraintError)?;
                 }
             }
 
@@ -800,12 +804,12 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
             let offset = entry.offset()?;
 
             if !(-12 * 3600..=14 * 3600).contains(&offset) {
-                Err(ErrorCode::ConstraintError)?;
+                Err(ImStatusErrorCode::ConstraintError)?;
             }
 
             if let Some(name) = entry.name()? {
                 if name.len() > TIME_ZONE_NAME_MAX {
-                    Err(ErrorCode::ConstraintError)?;
+                    Err(ImStatusErrorCode::ConstraintError)?;
                 }
             }
         }
@@ -819,9 +823,9 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
                 let entry = entry?;
 
                 let name = match entry.name()? {
-                    Some(name) => {
-                        Some(String::try_from(name).map_err(|_| ErrorCode::ConstraintError)?)
-                    }
+                    Some(name) => Some(
+                        String::try_from(name).map_err(|_| ImStatusErrorCode::ConstraintError)?,
+                    ),
                     None => None,
                 };
 
@@ -840,7 +844,7 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
             state.data.dst_offset.clear();
             state.generation = state.generation.wrapping_add(1);
 
-            Ok::<_, Error>(())
+            Ok::<_, DmError>(())
         })?;
 
         self.note_changed();
@@ -850,7 +854,7 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
         Ok(true)
     }
 
-    fn set_dst_offset(&self, request: &SetDSTOffsetRequest<'_>) -> Result<(), Error> {
+    fn set_dst_offset(&self, request: &SetDSTOffsetRequest<'_>) -> Result<(), DmError> {
         // Matter Core spec (and `TestTimeSynchronization`):
         // - at most `DSTOffsetListMaxSize` entries, else RESOURCE_EXHAUSTED
         // - sorted ascending by `validStarting`, else CONSTRAINT_ERROR
@@ -896,7 +900,7 @@ impl<const TIME_ZONE_MAX: usize, const DST_OFFSET_MAX: usize> TimeZones
 
             state.generation = state.generation.wrapping_add(1);
 
-            Ok::<_, Error>(())
+            Ok::<_, DmError>(())
         })?;
 
         self.note_changed();
@@ -1139,7 +1143,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         if let Some(time_zones) = self.time_zones {
             time_zones.lifecycle(op)?;
         }
@@ -1158,8 +1162,10 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         };
 
         match op {
-            LifecycleOp::Startup => store.load_persist(ctx.kv()),
-            LifecycleOp::FactoryReset => ctx.kv().access(|kv, buf| store.reset_persist(kv, buf)),
+            LifecycleOp::Startup => Ok(store.load_persist(ctx.kv())?),
+            LifecycleOp::FactoryReset => {
+                Ok(ctx.kv().access(|kv, buf| store.reset_persist(kv, buf))?)
+            }
             LifecycleOp::FabricRemoval { .. }
             | LifecycleOp::FailSafeCommit
             | LifecycleOp::FailSafeExpiry => Ok(()),
@@ -1169,7 +1175,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
     // ---- Always-on reads (served from Matter-wide LKG state, not
     // from the user-supplied `TimeSync` provider).
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         // The transition timer only exists for the batteries-included
         // [`TimeZoneStore`] shape; custom providers drive their own events.
         let Some(store) = self.tz_store else {
@@ -1267,7 +1273,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         }
     }
 
-    fn utc_time(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, Error> {
+    fn utc_time(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, DmError> {
         Ok(Nullable::new(
             self.matter
                 .with_state(|state| state.rtc.utc_time())
@@ -1275,14 +1281,14 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         ))
     }
 
-    fn granularity(&self, _ctx: impl ReadContext) -> Result<GranularityEnum, Error> {
+    fn granularity(&self, _ctx: impl ReadContext) -> Result<GranularityEnum, DmError> {
         Ok(granularity_to_cluster(
             self.matter
                 .with_state(|state| state.rtc.utc_time_granularity()),
         ))
     }
 
-    fn time_source(&self, _ctx: impl ReadContext) -> Result<TimeSourceEnum, Error> {
+    fn time_source(&self, _ctx: impl ReadContext) -> Result<TimeSourceEnum, DmError> {
         Ok(time_source_to_cluster(
             self.matter.with_state(|state| state.rtc.utc_time_source()),
         ))
@@ -1297,7 +1303,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, TrustedTimeSourceStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match self
             .matter
             .with_state(|state| state.rtc.trusted_time_source())
@@ -1316,10 +1322,10 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, Utf8StrBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match self
             .ntp_client
-            .ok_or(ErrorCode::AttributeNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
             .default_ntp()?
             .into_option()
         {
@@ -1328,15 +1334,15 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         }
     }
 
-    fn supports_dns_resolve(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    fn supports_dns_resolve(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         self.ntp_client
-            .ok_or(ErrorCode::AttributeNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
             .supports_dns_resolve()
     }
 
-    fn ntp_server_available(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    fn ntp_server_available(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         self.ntp_server
-            .ok_or(ErrorCode::AttributeNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
             .ntp_server_available()
     }
 
@@ -1344,12 +1350,12 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<TimeZoneStructArrayBuilder<P>, TimeZoneStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(array) => {
                 let mut array_opt = Some(array);
                 self.time_zones
-                    .ok_or(ErrorCode::AttributeNotFound)?
+                    .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
                     .time_zone(&mut |entry| {
                         let array = unwrap!(array_opt.take());
                         let next = array
@@ -1368,7 +1374,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                 let mut returned: Option<P> = None;
                 let mut current = 0u16;
                 self.time_zones
-                    .ok_or(ErrorCode::AttributeNotFound)?
+                    .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
                     .time_zone(&mut |entry| {
                         if returned.is_none() && current == index {
                             let b = unwrap!(item_opt.take());
@@ -1382,7 +1388,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                         current = current.saturating_add(1);
                         Ok(())
                     })?;
-                returned.ok_or_else(|| ErrorCode::ConstraintError.into())
+                returned.ok_or_else(|| ImStatusErrorCode::ConstraintError.into())
             }
             ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
@@ -1392,12 +1398,12 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<DSTOffsetStructArrayBuilder<P>, DSTOffsetStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(array) => {
                 let mut array_opt = Some(array);
                 self.time_zones
-                    .ok_or(ErrorCode::AttributeNotFound)?
+                    .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
                     .dst_offset(&mut |entry| {
                         let array = unwrap!(array_opt.take());
                         let next = array
@@ -1416,7 +1422,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                 let mut returned: Option<P> = None;
                 let mut current = 0u16;
                 self.time_zones
-                    .ok_or(ErrorCode::AttributeNotFound)?
+                    .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
                     .dst_offset(&mut |entry| {
                         if returned.is_none() && current == index {
                             let b = unwrap!(item_opt.take());
@@ -1430,13 +1436,13 @@ impl ClusterHandler for TimeSyncHandler<'_> {
                         current = current.saturating_add(1);
                         Ok(())
                     })?;
-                returned.ok_or_else(|| ErrorCode::ConstraintError.into())
+                returned.ok_or_else(|| ImStatusErrorCode::ConstraintError.into())
             }
             ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 
-    fn local_time(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, Error> {
+    fn local_time(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, DmError> {
         // Matter Core spec: `LocalTime = UTCTime + active-TimeZone.offset +
         // active-DSTOffset.offset`, Null whenever UTC time is unknown. Computed
         // here - like `UTCTime`/`Granularity`, which are also handler-owned -
@@ -1454,7 +1460,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
 
         // Active time zone: the last entry whose `valid_at` has passed.
         self.time_zones
-            .ok_or(ErrorCode::AttributeNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
             .time_zone(&mut |entry| {
                 if entry.valid_at <= utc {
                     offset_secs = entry.offset as i64;
@@ -1472,7 +1478,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         let mut active: Option<i32> = None;
 
         self.time_zones
-            .ok_or(ErrorCode::AttributeNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
             .dst_offset(&mut |entry| {
                 let unexpired = entry.valid_until.map(|u| utc < u).unwrap_or(true);
 
@@ -1498,21 +1504,21 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         )))
     }
 
-    fn time_zone_database(&self, _ctx: impl ReadContext) -> Result<TimeZoneDatabaseEnum, Error> {
+    fn time_zone_database(&self, _ctx: impl ReadContext) -> Result<TimeZoneDatabaseEnum, DmError> {
         self.time_zones
-            .ok_or(ErrorCode::AttributeNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
             .time_zone_database()
     }
 
-    fn time_zone_list_max_size(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn time_zone_list_max_size(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         self.time_zones
-            .ok_or(ErrorCode::AttributeNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
             .time_zone_list_max_size()
     }
 
-    fn dst_offset_list_max_size(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn dst_offset_list_max_size(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         self.time_zones
-            .ok_or(ErrorCode::AttributeNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedAttribute)?
             .dst_offset_list_max_size()
     }
 
@@ -1522,7 +1528,7 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: SetUTCTimeRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Matter Core spec: regardless of the optional
         // `TimeSource` field in the request, the device SHALL set
         // `TimeSource` to `Admin` when `SetUTCTime` populates UTCTime.
@@ -1554,14 +1560,14 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: SetTrustedTimeSourceRequest<'_>,
-    ) -> Result<(), Error> {
-        let fab_idx = NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ErrorCode::InvalidCommand)?;
+    ) -> Result<(), DmError> {
+        let fab_idx = NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ImStatusErrorCode::InvalidCommand)?;
 
         let source = request
             .trusted_time_source()?
             .into_option()
             .map(|tts| {
-                Ok::<_, Error>(TrustedTimeSource {
+                Ok::<_, DmError>(TrustedTimeSource {
                     fab_idx,
                     node_id: tts.node_id()?,
                     endpoint: tts.endpoint()?,
@@ -1589,10 +1595,10 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         ctx: impl InvokeContext,
         request: SetTimeZoneRequest<'_>,
         response: SetTimeZoneResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let dst_offset_required = self
             .time_zones
-            .ok_or(ErrorCode::CommandNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedCommand)?
             .set_time_zone(&request)?;
 
         // An accepted SetTimeZone mutates the (nonVolatile) `TimeZone` list
@@ -1614,9 +1620,9 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: SetDSTOffsetRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.time_zones
-            .ok_or(ErrorCode::CommandNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedCommand)?
             .set_dst_offset(&request)?;
 
         if let Some(store) = self.tz_store {
@@ -1632,9 +1638,9 @@ impl ClusterHandler for TimeSyncHandler<'_> {
         &self,
         _ctx: impl InvokeContext,
         request: SetDefaultNTPRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.ntp_client
-            .ok_or(ErrorCode::CommandNotFound)?
+            .ok_or(ImStatusErrorCode::UnsupportedCommand)?
             .set_default_ntp(&request)
     }
 }

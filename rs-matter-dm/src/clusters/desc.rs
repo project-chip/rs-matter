@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -20,9 +20,10 @@
 use core::fmt::Debug;
 
 use crate::dm::{
-    ArrayAttributeRead, Cluster, Dataver, Endpoint, EndptId, Metadata, ReadContext, SemanticTag,
+    ArrayAttributeRead, Cluster, Dataver, DmError, Endpoint, EndptId, Metadata, ReadContext,
+    SemanticTag,
 };
-use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{Nullable, TLVBuilderParent, ToTLVArrayBuilder, ToTLVBuilder, Utf8StrBuilder};
 use crate::utils::sync::MaybeSendSync;
 use crate::with;
@@ -121,7 +122,7 @@ impl<'a> DescHandler<'a> {
     fn push_tag<P: TLVBuilderParent>(
         builder: SemanticTagStructBuilder<P>,
         tag: &SemanticTag<'_>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder
             .mfg_code(Nullable::new(tag.mfg_code))?
             .namespace_id(tag.namespace_id)?
@@ -130,16 +131,16 @@ impl<'a> DescHandler<'a> {
             .end()?)
     }
 
-    fn with_endpoint<F, R>(ctx: impl ReadContext, f: F) -> Result<R, Error>
+    fn with_endpoint<F, R>(ctx: impl ReadContext, f: F) -> Result<R, DmError>
     where
-        F: FnOnce(&Endpoint) -> Result<R, Error>,
+        F: FnOnce(&Endpoint) -> Result<R, DmError>,
     {
         let metadata = ctx.metadata();
 
         metadata.access(|node| {
             let endpoint = node
                 .endpoint(ctx.attr().endpoint_id)
-                .ok_or_else(|| Error::new(ErrorCode::EndpointNotFound))?;
+                .ok_or(ImStatusErrorCode::UnsupportedEndpoint)?;
 
             f(endpoint)
         })
@@ -191,7 +192,7 @@ impl ClusterHandler for DescHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<DeviceTypeStructArrayBuilder<P>, DeviceTypeStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Self::with_endpoint(ctx, |endpoint| match builder {
             ArrayAttributeRead::ReadAll(mut builder) => {
                 for dev_type in endpoint.device_types {
@@ -206,7 +207,7 @@ impl ClusterHandler for DescHandler<'_> {
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let Some(dev_type) = endpoint.device_types.get(index as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
 
                 Ok(builder
@@ -222,7 +223,7 @@ impl ClusterHandler for DescHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<ToTLVArrayBuilder<P, u32>, ToTLVBuilder<P, u32>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Self::with_endpoint(ctx, |endpoint| match builder {
             ArrayAttributeRead::ReadAll(mut builder) => {
                 for cluster in endpoint.clusters {
@@ -233,7 +234,7 @@ impl ClusterHandler for DescHandler<'_> {
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let Some(cluster) = endpoint.clusters.get(index as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
 
                 Ok(builder.set(&cluster.id)?)
@@ -246,7 +247,7 @@ impl ClusterHandler for DescHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<ToTLVArrayBuilder<P, u32>, ToTLVBuilder<P, u32>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Self::with_endpoint(ctx, |endpoint| match builder {
             ArrayAttributeRead::ReadAll(mut builder) => {
                 for client_id in endpoint.client_clusters {
@@ -256,7 +257,7 @@ impl ClusterHandler for DescHandler<'_> {
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let Some(client_id) = endpoint.client_clusters.get(index as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 Ok(builder.set(client_id)?)
             }
@@ -268,7 +269,7 @@ impl ClusterHandler for DescHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<SemanticTagStructArrayBuilder<P>, SemanticTagStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Self::with_endpoint(ctx, |endpoint| match builder {
             ArrayAttributeRead::ReadAll(mut builder) => {
                 for tag in endpoint.semantic_tags {
@@ -279,7 +280,7 @@ impl ClusterHandler for DescHandler<'_> {
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let Some(tag) = endpoint.semantic_tags.get(index as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
 
                 Self::push_tag(builder, tag)
@@ -295,14 +296,14 @@ impl ClusterHandler for DescHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Self::with_endpoint(ctx, |endpoint| {
             // Reaching here means the endpoint's `Descriptor` metadata
             // advertises the attribute (`CLUSTER_ENDPOINT_UNIQUE_ID`), so a
             // missing `Endpoint::unique_id` is a composition error.
             let unique_id = endpoint
                 .unique_id
-                .ok_or_else(|| Error::new(ErrorCode::AttributeNotFound))?;
+                .ok_or(ImStatusErrorCode::UnsupportedAttribute)?;
 
             Ok(builder.set(unique_id)?)
         })
@@ -312,7 +313,7 @@ impl ClusterHandler for DescHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<ToTLVArrayBuilder<P, u16>, ToTLVBuilder<P, u16>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let metadata = ctx.metadata();
 
         metadata.access(|node| {
@@ -332,7 +333,7 @@ impl ClusterHandler for DescHandler<'_> {
                 }
                 ArrayAttributeRead::ReadOne(index, builder) => {
                     let Some(ep_id) = ep_ids.nth(index as usize) else {
-                        return Err(ErrorCode::ConstraintError.into());
+                        return Err(ImStatusErrorCode::ConstraintError.into());
                     };
 
                     builder.set(&ep_id)?

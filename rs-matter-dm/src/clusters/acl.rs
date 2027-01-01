@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -24,11 +24,11 @@ use crate::acl::{
 };
 use crate::dm::endpoints::ROOT_ENDPOINT_ID;
 use crate::dm::{
-    ArrayAttributeRead, ArrayAttributeWrite, AttrDetails, Cluster, Dataver, HandlerContext,
-    InvokeContext, NodeId, Privilege, ReadContext, WriteContext,
+    ArrayAttributeRead, ArrayAttributeWrite, AttrDetails, Cluster, Dataver, DmError,
+    HandlerContext, InvokeContext, NodeId, Privilege, ReadContext, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
 use crate::fabric::{Fabric, FabricPersist, Fabrics};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{Nullable, TLVArray, TLVBuilderParent, TlvError};
 use crate::utils::init::{stack_try_pin_init, Init, IntoFallibleInit};
 use crate::utils::storage::Vec;
@@ -67,7 +67,7 @@ impl<'a> AclHandler<'a> {
             AccessControlEntryStructArrayBuilder<P>,
             AccessControlEntryStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let mut acls = fabrics
             .iter()
             .filter(|fabric| !attr.fab_filter || fabric.fab_idx().get() == attr.fab_idx)
@@ -88,7 +88,7 @@ impl<'a> AclHandler<'a> {
             }
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let Some((fab_idx, entry)) = acls.nth(index as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
 
                 Ok(acl_entry_read_into(
@@ -111,7 +111,7 @@ impl<'a> AclHandler<'a> {
             TLVArray<'_, AccessControlEntryStruct<'_>>,
             AccessControlEntryStruct<'_>,
         >,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         match value {
             ArrayAttributeWrite::Replace(list) => {
                 // Check the well-formedness of the list first & init to check validity
@@ -119,7 +119,7 @@ impl<'a> AclHandler<'a> {
                 for entry in &list {
                     count += 1;
                     if count > MAX_ACL_ENTRIES_PER_FABRIC {
-                        return Err(ErrorCode::ResourceExhausted.into());
+                        return Err(ImStatusErrorCode::ResourceExhausted.into());
                     }
                     let entry = entry?;
                     // Init a dummy to propagate failures for bad inputs
@@ -159,7 +159,7 @@ impl<'a> AclHandler<'a> {
         group_id: u16,
         endpoints: &[crate::dm::EndptId],
         builder: AccessControlEntryStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         use crate::tlv::Nullable;
 
         let same_fab_idx = accessing_fab_idx == fab_idx.get();
@@ -222,7 +222,7 @@ impl ClusterHandler for AclHandler<'_> {
             AccessControlEntryStructArrayBuilder<P>,
             AccessControlEntryStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         ctx.transaction_id().with_state(self.matter, |state| {
             self.acl(state.fabrics, ctx.attr(), builder)
         })
@@ -235,7 +235,7 @@ impl ClusterHandler for AclHandler<'_> {
             AccessControlEntryStructArrayBuilder<P>,
             AccessControlEntryStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // The entries are *derived* on the fly from the producing feature's
         // state - the Groupcast group table - never stored (see the note on
         // [`CLUSTER_AUX`]). Without the `groups` feature no producer exists,
@@ -281,7 +281,7 @@ impl ClusterHandler for AclHandler<'_> {
                     ArrayAttributeRead::ReadOne(index, builder) => {
                         let Some((fabric, group_id, endpoints)) = entries.nth(index as usize)
                         else {
-                            return Err(ErrorCode::ConstraintError.into());
+                            return Err(ImStatusErrorCode::ConstraintError.into());
                         };
 
                         Self::build_auxiliary_entry(
@@ -303,21 +303,21 @@ impl ClusterHandler for AclHandler<'_> {
 
             match builder {
                 ArrayAttributeRead::ReadAll(builder) => Ok(builder.end()?),
-                ArrayAttributeRead::ReadOne(_, _) => Err(ErrorCode::ConstraintError.into()),
+                ArrayAttributeRead::ReadOne(_, _) => Err(ImStatusErrorCode::ConstraintError.into()),
                 ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
             }
         }
     }
 
-    fn subjects_per_access_control_entry(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn subjects_per_access_control_entry(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(acl::MAX_SUBJECTS_PER_ACL_ENTRY as _)
     }
 
-    fn targets_per_access_control_entry(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn targets_per_access_control_entry(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(acl::MAX_TARGETS_PER_ACL_ENTRY as _)
     }
 
-    fn access_control_entries_per_fabric(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn access_control_entries_per_fabric(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(acl::MAX_ACL_ENTRIES_PER_FABRIC as _)
     }
 
@@ -328,7 +328,7 @@ impl ClusterHandler for AclHandler<'_> {
             TLVArray<'_, AccessControlEntryStruct<'_>>,
             AccessControlEntryStruct<'_>,
         >,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let mut persist = FabricPersist::new(ctx.kv());
 
         let accessor = Accessor::for_operation(&ctx, self.matter)?;
@@ -343,7 +343,8 @@ impl ClusterHandler for AclHandler<'_> {
                 Nullable::none()
             };
 
-        let fab_idx = NonZeroU8::new(ctx.attr().fab_idx).ok_or(ErrorCode::UnsupportedAccess)?;
+        let fab_idx =
+            NonZeroU8::new(ctx.attr().fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess)?;
 
         // We emit `AccessControlEntryChanged` events while still holding the
         // matter state lock so that we can compare the *old* and *new* ACL
@@ -450,7 +451,7 @@ impl ClusterHandler for AclHandler<'_> {
                 persist.store(fabric)?;
             }
 
-            Ok(())
+            Ok::<_, DmError>(())
         })?;
 
         Ok(persist.run()?)
@@ -461,7 +462,7 @@ impl ClusterHandler for AclHandler<'_> {
         _ctx: impl InvokeContext,
         _request: ReviewFabricRestrictionsRequest<'_>,
         _response: ReviewFabricRestrictionsResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Only necessary with MNGD feature (ManagedDevice)
         unimplemented!()
     }
@@ -491,7 +492,7 @@ pub fn notify_auxiliary_access_updated(
     ctx: &impl HandlerContext,
     admin_node_id: Option<NodeId>,
     fab_idx: NonZeroU8,
-) -> Result<(), Error> {
+) -> Result<(), DmError> {
     ctx.notify_attr_changed(
         ROOT_ENDPOINT_ID,
         FULL_CLUSTER.id,
@@ -503,8 +504,9 @@ pub fn notify_auxiliary_access_updated(
             .admin_node_id(Nullable::new(admin_node_id))?
             .fabric_index(Some(fab_idx.get()))?
             .end()
-    })
-    .map(|_event_number| ())
+    })?;
+
+    Ok(())
 }
 
 /// Emit one `AccessControlEntryChanged` event with the given change type and
@@ -516,7 +518,7 @@ pub(crate) fn emit_acl_entry_changed<E>(
     change_type: ChangeTypeEnum,
     entry: &AclEntry,
     fab_idx: u8,
-) -> Result<(), Error>
+) -> Result<(), DmError>
 where
     E: crate::dm::EventEmitter,
 {
@@ -544,22 +546,22 @@ where
 fn acl_entry_init<'a>(
     fab_idx: NonZeroU8,
     entry: &'a AccessControlEntryStruct<'a>,
-) -> impl Init<AclEntry, Error> + 'a {
+) -> impl Init<AclEntry, DmError> + 'a {
     AclEntry::init(Some(fab_idx), Privilege::empty(), AuthMode::Pase)
         .into_fallible()
         .chain(|e| {
-            let auth_mode = entry.auth_mode().map_err(|_| ErrorCode::ConstraintError)?.ok_or(ErrorCode::ConstraintError)?;
-            let privilege = entry.privilege().map_err(|_| ErrorCode::ConstraintError)?.ok_or(ErrorCode::ConstraintError)?;
-            let subjects = entry.subjects().map_err(|_| ErrorCode::ConstraintError)?.ok_or(ErrorCode::ConstraintError)?;
-            let targets = entry.targets().map_err(|_| ErrorCode::ConstraintError)?.ok_or(ErrorCode::ConstraintError)?;
-            let auxiliary_type = entry.auxiliary_type().map_err(|_| ErrorCode::ConstraintError)?;
+            let auth_mode = entry.auth_mode().map_err(|_| ImStatusErrorCode::ConstraintError)?.ok_or(ImStatusErrorCode::ConstraintError)?;
+            let privilege = entry.privilege().map_err(|_| ImStatusErrorCode::ConstraintError)?.ok_or(ImStatusErrorCode::ConstraintError)?;
+            let subjects = entry.subjects().map_err(|_| ImStatusErrorCode::ConstraintError)?.ok_or(ImStatusErrorCode::ConstraintError)?;
+            let targets = entry.targets().map_err(|_| ImStatusErrorCode::ConstraintError)?.ok_or(ImStatusErrorCode::ConstraintError)?;
+            let auxiliary_type = entry.auxiliary_type().map_err(|_| ImStatusErrorCode::ConstraintError)?;
 
             // Per the Matter Core spec, the `AuxiliaryType` field SHALL
             // NOT be present in entries in the (writable) `ACL`
             // attribute - it is reserved for the server-generated
             // entries in `AuxiliaryACL`.
             if auxiliary_type.is_some() {
-                Err(ErrorCode::ConstraintError)?;
+                Err(ImStatusErrorCode::ConstraintError)?;
             }
 
             if
@@ -568,7 +570,7 @@ fn acl_entry_init<'a>(
                 // As per spec, Group auth mode cannot have Admin privilege
                 || matches!(auth_mode, AccessControlEntryAuthModeEnum::Group) && matches!(privilege, AccessControlEntryPrivilegeEnum::Administer)
             {
-                Err(ErrorCode::ConstraintError)?;
+                Err(ImStatusErrorCode::ConstraintError)?;
             }
 
             e.set_privilege(privilege_from_acl(privilege));
@@ -584,7 +586,7 @@ fn acl_entry_init<'a>(
 
                     if matches!(auth_mode, AccessControlEntryAuthModeEnum::CASE) && !acl::is_node(subject) && !acl::is_noc_cat(subject) {
                         // As per spec, CASE auth mode only allows node ids and NOC CATs as subjects
-                        Err(ErrorCode::ConstraintError)?;
+                        Err(ImStatusErrorCode::ConstraintError)?;
                     }
 
                     if matches!(auth_mode, AccessControlEntryAuthModeEnum::Group) {
@@ -592,14 +594,14 @@ fn acl_entry_init<'a>(
                         // subject SHALL be a valid 16-bit Group ID. Group ID 0 is reserved
                         // and MUST NOT be used; values larger than `u16::MAX` are also invalid.
                         if subject == 0 || subject > u16::MAX as u64 {
-                            Err(ErrorCode::ConstraintError)?;
+                            Err(ImStatusErrorCode::ConstraintError)?;
                         }
                     }
 
                     // As per spec, on too many subjects we should return a FAILURE status code
-                    // `ErrorCode::BufferTooSmall` translates to a generic FAILURE status code
+                    // `ImStatusErrorCode::Failure` translates to a generic FAILURE status code
                     e.add_subject(subject)
-                        .map_err(|_| ErrorCode::BufferTooSmall)?;
+                        .map_err(|_| ImStatusErrorCode::Failure)?;
                 }
             }
 
@@ -618,17 +620,17 @@ fn acl_entry_init<'a>(
                     if (!has_endpoint && !has_cluster && !has_device_type)
                         || (has_endpoint && has_device_type)
                     {
-                        Err(ErrorCode::ConstraintError)?;
+                        Err(ImStatusErrorCode::ConstraintError)?;
                     }
 
                     // As per spec, on too many targets we should return a FAILURE status code
-                    // `ErrorCode::BufferTooSmall` translates to a generic FAILURE status code
+                    // `ImStatusErrorCode::Failure` translates to a generic FAILURE status code
                     e.add_target(Target::new(
                             target.endpoint()?.into_option(),
                             target.cluster()?.into_option(),
                             target.device_type()?.into_option(),
                         ))
-                        .map_err(|_| ErrorCode::BufferTooSmall)?;
+                        .map_err(|_| ImStatusErrorCode::Failure)?;
                 }
             }
 

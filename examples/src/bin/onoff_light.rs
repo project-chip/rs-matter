@@ -51,7 +51,7 @@ use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TES
 use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
-use rs_matter::dm::{Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node};
+use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, EmptyHandler, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::persist::DirKvBlobStore;
 use rs_matter::tlv::Nullable;
@@ -144,7 +144,7 @@ impl ModeSelectHooks for LightPatternLogic {
         LIGHT_PATTERNS
     }
 
-    fn change_to_mode(&self, mode: ModeId) -> Result<(), Error> {
+    fn change_to_mode(&self, mode: ModeId) -> Result<(), DmError> {
         info!("Light pattern -> {mode}");
 
         // A real device drives its LED here; the handler owns and persists

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -24,8 +24,9 @@ use core::fmt::Debug;
 
 use bitflags::bitflags;
 
-use crate::dm::{Attribute, Cluster, Command, Dataver, Event, InvokeContext, Quality, ReadContext};
-use crate::error::Error;
+use crate::dm::{
+    Attribute, Cluster, Command, Dataver, DmError, Event, InvokeContext, Quality, ReadContext,
+};
 use crate::tlv::{Nullable, NullableBuilder, Octets, OctetsBuilder, TLVBuilderParent};
 use crate::utils::sync::MaybeSendSync;
 
@@ -35,7 +36,7 @@ pub use crate::dm::clusters::decl::wi_fi_network_diagnostics::*;
 /// device is connected to a wireless network
 pub trait WirelessDiag: MaybeSendSync {
     /// Returns true if the device is connected to a wireless network
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         Ok(false)
     }
 }
@@ -44,7 +45,7 @@ impl<T> WirelessDiag for &T
 where
     T: WirelessDiag,
 {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         (*self).connected()
     }
 }
@@ -59,7 +60,7 @@ impl WirelessDiag for () {}
 pub struct AlwaysConnected;
 
 impl WirelessDiag for AlwaysConnected {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         Ok(true)
     }
 }
@@ -70,60 +71,63 @@ impl WirelessDiag for AlwaysConnected {
 /// Wifi Diagnostics cluster.
 pub trait WifiDiag: WirelessDiag {
     #[allow(clippy::type_complexity)]
-    fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
+    fn bssid(
+        &self,
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(None)
     }
 
-    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, Error> {
+    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, Error> {
+    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn channel_number(&self) -> Result<Nullable<u16>, Error> {
+    fn channel_number(&self) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn rssi(&self) -> Result<Nullable<i8>, Error> {
+    fn rssi(&self) -> Result<Nullable<i8>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn beacon_lost_count(&self) -> Result<Nullable<u32>, Error> {
+    fn beacon_lost_count(&self) -> Result<Nullable<u32>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn beacon_rx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn beacon_rx_count(&self) -> Result<Nullable<u32>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn packet_multicast_rx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_multicast_rx_count(&self) -> Result<Nullable<u32>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn packet_multicast_tx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_multicast_tx_count(&self) -> Result<Nullable<u32>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn packet_unicast_rx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_unicast_rx_count(&self) -> Result<Nullable<u32>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn packet_unicast_tx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_unicast_tx_count(&self) -> Result<Nullable<u32>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn current_max_rate(&self) -> Result<Nullable<u64>, Error> {
+    fn current_max_rate(&self) -> Result<Nullable<u64>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn overrun_count(&self) -> Result<Nullable<u64>, Error> {
+    fn overrun_count(&self) -> Result<Nullable<u64>, DmError> {
         Ok(Nullable::none())
     }
 
     /// Reset the beacon and packet counts to 0
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         Ok(())
     }
 }
@@ -132,59 +136,62 @@ impl<T> WifiDiag for &T
 where
     T: WifiDiag,
 {
-    fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
+    fn bssid(
+        &self,
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).bssid(f)
     }
 
-    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, Error> {
+    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, DmError> {
         (*self).security_type()
     }
 
-    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, Error> {
+    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, DmError> {
         (*self).wi_fi_version()
     }
 
-    fn channel_number(&self) -> Result<Nullable<u16>, Error> {
+    fn channel_number(&self) -> Result<Nullable<u16>, DmError> {
         (*self).channel_number()
     }
 
-    fn rssi(&self) -> Result<Nullable<i8>, Error> {
+    fn rssi(&self) -> Result<Nullable<i8>, DmError> {
         (*self).rssi()
     }
 
-    fn beacon_lost_count(&self) -> Result<Nullable<u32>, Error> {
+    fn beacon_lost_count(&self) -> Result<Nullable<u32>, DmError> {
         (*self).beacon_lost_count()
     }
 
-    fn beacon_rx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn beacon_rx_count(&self) -> Result<Nullable<u32>, DmError> {
         (*self).beacon_rx_count()
     }
 
-    fn packet_multicast_rx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_multicast_rx_count(&self) -> Result<Nullable<u32>, DmError> {
         (*self).packet_multicast_rx_count()
     }
 
-    fn packet_multicast_tx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_multicast_tx_count(&self) -> Result<Nullable<u32>, DmError> {
         (*self).packet_multicast_tx_count()
     }
 
-    fn packet_unicast_rx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_unicast_rx_count(&self) -> Result<Nullable<u32>, DmError> {
         (*self).packet_unicast_rx_count()
     }
 
-    fn packet_unicast_tx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_unicast_tx_count(&self) -> Result<Nullable<u32>, DmError> {
         (*self).packet_unicast_tx_count()
     }
 
-    fn current_max_rate(&self) -> Result<Nullable<u64>, Error> {
+    fn current_max_rate(&self) -> Result<Nullable<u64>, DmError> {
         (*self).current_max_rate()
     }
 
-    fn overrun_count(&self) -> Result<Nullable<u64>, Error> {
+    fn overrun_count(&self) -> Result<Nullable<u64>, DmError> {
         (*self).overrun_count()
     }
 
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         (*self).reset_counts()
     }
 }
@@ -300,7 +307,7 @@ impl ClusterHandler for WifiDiagHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, OctetsBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let mut builder = Some(builder);
         let mut parent = None;
 
@@ -319,55 +326,55 @@ impl ClusterHandler for WifiDiagHandler<'_> {
         Ok(unwrap!(parent.take()))
     }
 
-    fn security_type(&self, _ctx: impl ReadContext) -> Result<Nullable<SecurityTypeEnum>, Error> {
+    fn security_type(&self, _ctx: impl ReadContext) -> Result<Nullable<SecurityTypeEnum>, DmError> {
         self.diag.security_type()
     }
 
-    fn wi_fi_version(&self, _ctx: impl ReadContext) -> Result<Nullable<WiFiVersionEnum>, Error> {
+    fn wi_fi_version(&self, _ctx: impl ReadContext) -> Result<Nullable<WiFiVersionEnum>, DmError> {
         self.diag.wi_fi_version()
     }
 
-    fn channel_number(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn channel_number(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         self.diag.channel_number()
     }
 
-    fn rssi(&self, _ctx: impl ReadContext) -> Result<Nullable<i8>, Error> {
+    fn rssi(&self, _ctx: impl ReadContext) -> Result<Nullable<i8>, DmError> {
         self.diag.rssi()
     }
 
-    fn beacon_lost_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, Error> {
+    fn beacon_lost_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, DmError> {
         self.diag.beacon_lost_count()
     }
 
-    fn beacon_rx_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, Error> {
+    fn beacon_rx_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, DmError> {
         self.diag.beacon_rx_count()
     }
 
-    fn packet_multicast_rx_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, Error> {
+    fn packet_multicast_rx_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, DmError> {
         self.diag.packet_multicast_rx_count()
     }
 
-    fn packet_multicast_tx_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, Error> {
+    fn packet_multicast_tx_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, DmError> {
         self.diag.packet_multicast_tx_count()
     }
 
-    fn packet_unicast_rx_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, Error> {
+    fn packet_unicast_rx_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, DmError> {
         self.diag.packet_unicast_rx_count()
     }
 
-    fn packet_unicast_tx_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, Error> {
+    fn packet_unicast_tx_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, DmError> {
         self.diag.packet_unicast_tx_count()
     }
 
-    fn current_max_rate(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, Error> {
+    fn current_max_rate(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, DmError> {
         self.diag.current_max_rate()
     }
 
-    fn overrun_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, Error> {
+    fn overrun_count(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, DmError> {
         self.diag.overrun_count()
     }
 
-    fn handle_reset_counts(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
+    fn handle_reset_counts(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
         self.diag.reset_counts()
     }
 }

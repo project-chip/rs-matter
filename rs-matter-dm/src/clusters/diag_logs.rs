@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -55,8 +55,9 @@ use core::future::Future;
 use core::num::NonZeroU8;
 
 use crate::bdx::{max_tx_block_size, BdxUploadInitiator};
-use crate::dm::{Cluster, Dataver, HandlerContext, InvokeContext};
+use crate::dm::{Cluster, Dataver, DmError, HandlerContext, InvokeContext, RunError};
 use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::sc::ExchangeInitiator as _;
 use crate::tlv::{Octets, TLVBuilderParent};
 use crate::transport::exchange::Exchange;
@@ -104,7 +105,7 @@ pub trait DiagLogs: MaybeSendSync {
         intent: IntentEnum,
         offset: u64,
         buf: &mut [u8],
-    ) -> impl Future<Output = Result<usize, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<usize, DmError>> + MaybeSend;
 
     /// Called once the `intent` log has been successfully delivered to the
     /// requestor - the inline response built with the content, or the BDX transfer
@@ -127,7 +128,12 @@ where
         T::size(self, intent).await
     }
 
-    async fn read(&self, intent: IntentEnum, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+    async fn read(
+        &self,
+        intent: IntentEnum,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, DmError> {
         T::read(self, intent, offset, buf).await
     }
 
@@ -217,7 +223,12 @@ where
     /// Fill `buf` from the `intent` log starting at `offset`, looping until it is
     /// full or the log ends, so only the final read of a transfer is ever short.
     /// Returns the number of bytes read (`< buf.len()` only at end-of-log).
-    async fn fill(&self, intent: IntentEnum, offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+    async fn fill(
+        &self,
+        intent: IntentEnum,
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, DmError> {
         let mut filled = 0;
 
         while filled < buf.len() {
@@ -225,7 +236,7 @@ where
             // near `u64::MAX`, where `offset + filled` would overflow.
             let read_offset = offset
                 .checked_add(filled as u64)
-                .ok_or(ErrorCode::Invalid)?;
+                .ok_or(ImStatusErrorCode::Failure)?;
             let n = self
                 .logs
                 .read(intent, read_offset, &mut buf[filled..])
@@ -236,7 +247,7 @@ where
             // Guard a misbehaving `read` that reports more than the slice it was
             // handed - otherwise `filled` overruns `buf` and the next slice panics.
             if n > buf.len() - filled {
-                return Err(ErrorCode::Invalid.into());
+                return Err(ImStatusErrorCode::Failure.into());
             }
 
             filled += n;
@@ -252,7 +263,7 @@ where
         intent: IntentEnum,
         status: StatusEnum,
         response: RetrieveLogsResponseBuilder<Q>,
-    ) -> Result<Q, Error> {
+    ) -> Result<Q, DmError> {
         let Some(mut buf) = self.buffers.get(MAX_INLINE_LOG).await else {
             return reply_status(response, StatusEnum::Busy);
         };
@@ -347,21 +358,23 @@ where
         ctx: impl InvokeContext,
         request: RetrieveLogsRequestRequest<'_>,
         response: RetrieveLogsResponseBuilder<Q>,
-    ) -> Result<Q, Error> {
+    ) -> Result<Q, DmError> {
         // An unknown enum in a command field is a malformed command.
-        let intent = request.intent().map_err(|_| ErrorCode::InvalidCommand)?;
+        let intent = request
+            .intent()
+            .map_err(|_| ImStatusErrorCode::InvalidCommand)?;
         let protocol = request
             .requested_protocol()
-            .map_err(|_| ErrorCode::InvalidCommand)?;
+            .map_err(|_| ImStatusErrorCode::InvalidCommand)?;
         let file_designator = request.transfer_file_designator()?;
 
         // A BDX request must carry a file designator within the length limit;
         // reject a malformed one up front (regardless of whether a log exists).
         if matches!(protocol, TransferProtocolEnum::BDX) {
             match file_designator {
-                None => return Err(ErrorCode::InvalidCommand.into()),
+                None => return Err(ImStatusErrorCode::InvalidCommand.into()),
                 Some(fd) if fd.len() > MAX_FILE_DESIGNATOR => {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 }
                 _ => {}
             }
@@ -391,11 +404,11 @@ where
 
         // The requestor is the peer of the exchange the command arrived on;
         // capture it so the background streamer can open an exchange back to it.
-        let fab_idx = NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ErrorCode::Invalid)?;
+        let fab_idx = NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ImStatusErrorCode::Failure)?;
         let node_id = ctx
             .transaction_id()
             .peer_node_id(self.matter)?
-            .ok_or(ErrorCode::Invalid)?;
+            .ok_or(ImStatusErrorCode::Failure)?;
 
         let mut fd_str = String::new();
         // Length already bounded to `MAX_FILE_DESIGNATOR` above.
@@ -435,7 +448,7 @@ where
         reply_status(response, status)
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         loop {
             self.job_posted.wait().await;
 
@@ -484,7 +497,7 @@ where
 fn reply_status<Q: TLVBuilderParent>(
     response: RetrieveLogsResponseBuilder<Q>,
     status: StatusEnum,
-) -> Result<Q, Error> {
+) -> Result<Q, DmError> {
     Ok(response
         .status(status)?
         .log_content(Octets(&[]))?

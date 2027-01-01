@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -30,7 +30,7 @@ use crate::utils::storage::pooled::ByteBuffers;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 use crate::{
     DmError, DmErrorCode, EventId, EventNumber, EventTLVWrite, ImStats, ImStatusErrorCode,
-    Metadata, EVENT_DATA_TAG,
+    Metadata, RunError, EVENT_DATA_TAG,
 };
 
 use super::{
@@ -329,7 +329,7 @@ pub trait HandlerContext: AttrChangeNotifier + EventEmitter + MaybeSendSync {
     /// Broadcast a lifecycle operation to every handler in the data model.
     ///
     /// The same caveats as for `notify_fabric_removed` apply.
-    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), Error>;
+    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), DmError>;
 }
 
 impl<T> HandlerContext for &T
@@ -368,7 +368,7 @@ where
         (**self).notify_fabric_removed(fab_idx);
     }
 
-    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), Error> {
+    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), DmError> {
         (**self).broadcast_lifecycle(op)
     }
 }
@@ -626,19 +626,26 @@ pub trait Handler: MaybeSendSync {
     /// operation path - this method is invoked on every handler in the handler chain.
     ///
     /// The default implementation does nothing.
-    fn lifecycle(&self, _ctx: impl HandlerContext, _op: LifecycleOp) -> Result<(), Error> {
+    ///
+    /// The error goes to whoever broadcast the operation: `CommissioningComplete`
+    /// answers with it, and the others log it or return it to the application.
+    fn lifecycle(&self, _ctx: impl HandlerContext, _op: LifecycleOp) -> Result<(), DmError> {
         Ok(())
     }
 
     /// A hook (a scheduling facility) for placing handler-impl-specific code that needs to run
     /// asynchronously - forever and in the "background".
+    ///
+    /// Returning from it, with or without an error, ends the Interaction Model, and
+    /// with it the node. So log a failure and go on if possible, and `await`
+    /// `core::future::pending` when there is nothing left to do. See [`RunError`].
     fn run(
         &self,
         _ctx: impl HandlerContext,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend {
         // Default implementation pends forever.
         // This is useful for handlers that do not need to run any async operations in the background.
-        core::future::pending::<Result<(), Error>>()
+        core::future::pending::<Result<(), RunError>>()
     }
 }
 
@@ -662,11 +669,11 @@ where
         (**self).bump_dataver(ctx)
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         (**self).lifecycle(ctx, op)
     }
 
-    fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), Error>> {
+    fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), RunError>> {
         (**self).run(ctx)
     }
 }
@@ -691,11 +698,11 @@ where
         (**self).bump_dataver(ctx)
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         (**self).lifecycle(ctx, op)
     }
 
-    fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), Error>> {
+    fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), RunError>> {
         (**self).run(ctx)
     }
 }
@@ -729,11 +736,11 @@ where
         self.1.bump_dataver(ctx)
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         self.1.lifecycle(ctx, op)
     }
 
-    fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), Error>> {
+    fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), RunError>> {
         self.1.run(ctx)
     }
 }
@@ -948,7 +955,7 @@ where
         self.next.bump_dataver(ctx)
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         // Lifecycle ops are a broadcast: every handler in the chain gets them,
         // regardless of the matcher, and even if one fails (the first error wins)
         let result = self.handler.lifecycle(&ctx, op);
@@ -956,7 +963,7 @@ where
         result.and(self.next.lifecycle(ctx, op))
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         let mut handler = pin!(self.handler.run(&ctx));
         let mut next = pin!(self.next.run(&ctx));
 
@@ -1013,11 +1020,10 @@ mod asynch {
 
     use either::Either;
 
-    use crate::utils::error::Error;
     use crate::utils::futures::{select, Coalesce};
     use crate::{
         DmError, DmErrorCode, HandlerContext, ImStatusErrorCode, InvokeReply, MatchContext,
-        Matcher, ReadReply,
+        Matcher, ReadReply, RunError,
     };
 
     use crate::utils::sync::{MaybeSend, MaybeSendSync};
@@ -1046,7 +1052,7 @@ mod asynch {
 
         /// Write into the requested attribute using the provided data.
         ///
-        /// The default implementation errors out with `ErrorCode::AttributeNotFound`.
+        /// The default implementation errors out with `UNSUPPORTED_ATTRIBUTE`.
         fn write(
             &self,
             _ctx: impl WriteContext,
@@ -1059,7 +1065,7 @@ mod asynch {
 
         /// Invoke the requested command with the provided data and encode the result using the provided reply type.
         ///
-        /// The default implementation errors out with `ErrorCode::CommandNotFound`.
+        /// The default implementation errors out with `UNSUPPORTED_COMMAND`.
         fn invoke(
             &self,
             _ctx: impl InvokeContext,
@@ -1086,19 +1092,26 @@ mod asynch {
         /// [`HandlerContext::notify_fabric_removed`]).
         ///
         /// The default implementation does nothing.
-        fn lifecycle(&self, _ctx: impl HandlerContext, _op: LifecycleOp) -> Result<(), Error> {
+        ///
+        /// The error goes to whoever broadcast the operation: `CommissioningComplete`
+        /// answers with it, and the others log it or return it to the application.
+        fn lifecycle(&self, _ctx: impl HandlerContext, _op: LifecycleOp) -> Result<(), DmError> {
             Ok(())
         }
 
         /// A hook (a scheduling facility) for placing handler-impl-specific code that needs to run
         /// asynchronously - forever and in the "background".
+        ///
+        /// Returning from it, with or without an error, ends the Interaction Model, and
+        /// with it the node. So log a failure and go on if possible, and `await`
+        /// `core::future::pending` when there is nothing left to do. See [`RunError`].
         fn run(
             &self,
             _ctx: impl HandlerContext,
-        ) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+        ) -> impl Future<Output = Result<(), RunError>> + MaybeSend {
             // Default implementation pends forever.
             // This is useful for handlers that do not need to run any async operations in the background.
-            core::future::pending::<Result<(), Error>>()
+            core::future::pending::<Result<(), RunError>>()
         }
     }
 
@@ -1130,11 +1143,11 @@ mod asynch {
             (**self).bump_dataver(ctx)
         }
 
-        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
             (**self).lifecycle(ctx, op)
         }
 
-        fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), Error>> {
+        fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), RunError>> {
             (**self).run(ctx)
         }
     }
@@ -1167,11 +1180,11 @@ mod asynch {
             (**self).bump_dataver(ctx)
         }
 
-        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
             (**self).lifecycle(ctx, op)
         }
 
-        fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), Error>> {
+        fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), RunError>> {
             (**self).run(ctx)
         }
     }
@@ -1205,11 +1218,11 @@ mod asynch {
             self.1.bump_dataver(ctx)
         }
 
-        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
             self.1.lifecycle(ctx, op)
         }
 
-        fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), Error>> {
+        fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), RunError>> {
             self.1.run(ctx)
         }
     }
@@ -1242,11 +1255,11 @@ mod asynch {
             Handler::bump_dataver(&self.0, ctx)
         }
 
-        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
             Handler::lifecycle(&self.0, ctx, op)
         }
 
-        fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), Error>> {
+        fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), RunError>> {
             Handler::run(&self.0, ctx)
         }
     }
@@ -1258,8 +1271,8 @@ mod asynch {
             _reply: impl ReadReply,
         ) -> impl Future<Output = Result<(), DmError>> {
             // See the blocking-`Handler` impl for the rationale on
-            // returning `EndpointNotFound` rather than
-            // `AttributeNotFound` here.
+            // returning `UnsupportedEndpoint` rather than
+            // `UnsupportedAttribute` here.
             core::future::ready(Err(DmErrorCode::Status(
                 ImStatusErrorCode::UnsupportedEndpoint,
             )
@@ -1336,7 +1349,7 @@ mod asynch {
             self.next.bump_dataver(ctx)
         }
 
-        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
             // Lifecycle ops are a broadcast: every handler in the chain gets them,
             // regardless of the matcher, and even if one fails (the first error wins)
             let result = self.handler.lifecycle(&ctx, op);
@@ -1344,7 +1357,7 @@ mod asynch {
             result.and(self.next.lifecycle(ctx, op))
         }
 
-        async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+        async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
             let mut handler = pin!(self.handler.run(&ctx));
             let mut next = pin!(self.next.run(&ctx));
 
@@ -1379,11 +1392,11 @@ mod asynch {
             self.0.bump_dataver(ctx)
         }
 
-        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+        fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
             self.0.lifecycle(ctx, op)
         }
 
-        fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), Error>> {
+        fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), RunError>> {
             self.0.run(ctx)
         }
     }

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -101,41 +101,90 @@ impl From<ImErrorCode> for ErrorCode {
     }
 }
 
+/// The statuses that have a legacy `ErrorCode` of their own, for the conversions
+/// in both directions.
+///
+/// One table rather than a `match` for each direction, to save flash: the values
+/// of the statuses have gaps, so a `match` on them compiles to many comparisons.
+const LEGACY_CODES: [(ImStatusErrorCode, ErrorCode); 21] = [
+    (ImStatusErrorCode::UnsupportedNode, ErrorCode::NodeNotFound),
+    (
+        ImStatusErrorCode::UnsupportedEndpoint,
+        ErrorCode::EndpointNotFound,
+    ),
+    (
+        ImStatusErrorCode::UnsupportedCluster,
+        ErrorCode::ClusterNotFound,
+    ),
+    (
+        ImStatusErrorCode::UnsupportedAttribute,
+        ErrorCode::AttributeNotFound,
+    ),
+    (
+        ImStatusErrorCode::UnsupportedCommand,
+        ErrorCode::CommandNotFound,
+    ),
+    (
+        ImStatusErrorCode::UnsupportedEvent,
+        ErrorCode::EventNotFound,
+    ),
+    (ImStatusErrorCode::InvalidAction, ErrorCode::InvalidAction),
+    (ImStatusErrorCode::InvalidCommand, ErrorCode::InvalidCommand),
+    (
+        ImStatusErrorCode::InvalidDataType,
+        ErrorCode::InvalidDataType,
+    ),
+    (
+        ImStatusErrorCode::UnsupportedAccess,
+        ErrorCode::UnsupportedAccess,
+    ),
+    (ImStatusErrorCode::Busy, ErrorCode::Busy),
+    (
+        ImStatusErrorCode::DataVersionMismatch,
+        ErrorCode::DataVersionMismatch,
+    ),
+    (
+        ImStatusErrorCode::ResourceExhausted,
+        ErrorCode::ResourceExhausted,
+    ),
+    (
+        ImStatusErrorCode::FailSafeRequired,
+        ErrorCode::FailSafeRequired,
+    ),
+    (
+        ImStatusErrorCode::NeedsTimedInteraction,
+        ErrorCode::NeedsTimedInteraction,
+    ),
+    (
+        ImStatusErrorCode::ConstraintError,
+        ErrorCode::ConstraintError,
+    ),
+    (
+        ImStatusErrorCode::DynamicConstraintError,
+        ErrorCode::DynamicConstraintError,
+    ),
+    (ImStatusErrorCode::NotFound, ErrorCode::NotFound),
+    (ImStatusErrorCode::AlreadyExists, ErrorCode::AlreadyExists),
+    (
+        ImStatusErrorCode::InvalidTransportType,
+        ErrorCode::InvalidTransportType,
+    ),
+    (ImStatusErrorCode::InvalidInState, ErrorCode::InvalidInState),
+];
+
+/// A code that is not in `LEGACY_CODES` becomes `Failure`, except for two codes
+/// that share the status of another code.
 impl From<ErrorCode> for ImStatusErrorCode {
-    // Not inlined, to save flash. The `match` below compiles to a jump table
-    // of about 140 bytes, and the compiler would copy it into each caller
-    // where it inlines this function. The callers handle errors, so the cost
-    // of a call does not matter.
+    // One copy, to save flash
     #[inline(never)]
     fn from(e: ErrorCode) -> Self {
         match e {
-            ErrorCode::NodeNotFound => ImStatusErrorCode::UnsupportedNode,
-            ErrorCode::EndpointNotFound => ImStatusErrorCode::UnsupportedEndpoint,
-            ErrorCode::ClusterNotFound => ImStatusErrorCode::UnsupportedCluster,
-            ErrorCode::AttributeNotFound => ImStatusErrorCode::UnsupportedAttribute,
-            ErrorCode::CommandNotFound => ImStatusErrorCode::UnsupportedCommand,
-            ErrorCode::EventNotFound => ImStatusErrorCode::UnsupportedEvent,
-            ErrorCode::InvalidAction => ImStatusErrorCode::InvalidAction,
-            ErrorCode::InvalidCommand => ImStatusErrorCode::InvalidCommand,
-            ErrorCode::InvalidDataType => ImStatusErrorCode::InvalidDataType,
-            ErrorCode::UnsupportedAccess => ImStatusErrorCode::UnsupportedAccess,
-            ErrorCode::Busy => ImStatusErrorCode::Busy,
-            ErrorCode::DataVersionMismatch => ImStatusErrorCode::DataVersionMismatch,
-            ErrorCode::ResourceExhausted | ErrorCode::NoMemory => {
-                ImStatusErrorCode::ResourceExhausted
-            }
-            ErrorCode::FailSafeRequired => ImStatusErrorCode::FailSafeRequired,
-            ErrorCode::NeedsTimedInteraction => ImStatusErrorCode::NeedsTimedInteraction,
-            ErrorCode::ConstraintError | ErrorCode::TLVUnexpectedNull => {
-                ImStatusErrorCode::ConstraintError
-            }
-            ErrorCode::DynamicConstraintError => ImStatusErrorCode::DynamicConstraintError,
-            ErrorCode::NotFound => ImStatusErrorCode::NotFound,
-            ErrorCode::AlreadyExists => ImStatusErrorCode::AlreadyExists,
-            ErrorCode::InvalidTransportType => ImStatusErrorCode::InvalidTransportType,
-            ErrorCode::InvalidInState => ImStatusErrorCode::InvalidInState,
-            ErrorCode::Failure => ImStatusErrorCode::Failure,
-            _ => ImStatusErrorCode::Failure,
+            ErrorCode::NoMemory => Self::ResourceExhausted,
+            ErrorCode::TLVUnexpectedNull => Self::ConstraintError,
+            _ => LEGACY_CODES
+                .iter()
+                .find(|(_, code)| *code == e)
+                .map_or(Self::Failure, |(status, _)| *status),
         }
     }
 }
@@ -144,31 +193,13 @@ impl ImStatusErrorCode {
     /// Convert a failure status to the legacy `ErrorCode`.
     ///
     /// A status without a legacy code of its own becomes `Failure`.
+    // One copy, to save flash
+    #[inline(never)]
     pub fn to_error_code(self) -> ErrorCode {
-        match self {
-            Self::UnsupportedAccess => ErrorCode::UnsupportedAccess,
-            Self::InvalidAction => ErrorCode::InvalidAction,
-            Self::UnsupportedCommand => ErrorCode::CommandNotFound,
-            Self::InvalidCommand => ErrorCode::InvalidCommand,
-            Self::UnsupportedAttribute => ErrorCode::AttributeNotFound,
-            Self::ConstraintError => ErrorCode::ConstraintError,
-            Self::DynamicConstraintError => ErrorCode::DynamicConstraintError,
-            Self::ResourceExhausted => ErrorCode::ResourceExhausted,
-            Self::NotFound => ErrorCode::NotFound,
-            Self::AlreadyExists => ErrorCode::AlreadyExists,
-            Self::InvalidDataType => ErrorCode::InvalidDataType,
-            Self::DataVersionMismatch => ErrorCode::DataVersionMismatch,
-            Self::Busy => ErrorCode::Busy,
-            Self::UnsupportedNode => ErrorCode::NodeNotFound,
-            Self::UnsupportedEndpoint => ErrorCode::EndpointNotFound,
-            Self::UnsupportedCluster => ErrorCode::ClusterNotFound,
-            Self::UnsupportedEvent => ErrorCode::EventNotFound,
-            Self::NeedsTimedInteraction => ErrorCode::NeedsTimedInteraction,
-            Self::FailSafeRequired => ErrorCode::FailSafeRequired,
-            Self::InvalidTransportType => ErrorCode::InvalidTransportType,
-            Self::InvalidInState => ErrorCode::InvalidInState,
-            _ => ErrorCode::Failure,
-        }
+        LEGACY_CODES
+            .iter()
+            .find(|(status, _)| *status == self)
+            .map_or(ErrorCode::Failure, |(_, code)| *code)
     }
 }
 
@@ -271,6 +302,15 @@ mod tests {
         assert_eq!(
             ImStatusErrorCode::from(ErrorCode::NoSpace),
             ImStatusErrorCode::Failure
+        );
+        // The two codes that share the status of another code
+        assert_eq!(
+            ImStatusErrorCode::from(ErrorCode::NoMemory),
+            ImStatusErrorCode::ResourceExhausted
+        );
+        assert_eq!(
+            ImStatusErrorCode::from(ErrorCode::TLVUnexpectedNull),
+            ImStatusErrorCode::ConstraintError
         );
     }
 

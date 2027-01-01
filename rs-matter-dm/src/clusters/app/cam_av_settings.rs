@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -70,8 +70,10 @@
 
 use core::future::Future;
 
-use crate::dm::{ArrayAttributeRead, Cluster, Dataver, EndptId, InvokeContext, ReadContext};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{
+    ArrayAttributeRead, Cluster, Dataver, DmError, EndptId, InvokeContext, ReadContext,
+};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{TLVBuilderParent, Utf8Str};
 use crate::utils::storage::{String as HString, Vec};
 use crate::utils::sync::blocking::Mutex;
@@ -105,13 +107,13 @@ pub enum CamAvSettingsError {
     DynamicConstraint,
 }
 
-impl From<CamAvSettingsError> for Error {
+impl From<CamAvSettingsError> for DmError {
     fn from(e: CamAvSettingsError) -> Self {
         match e {
-            CamAvSettingsError::Failure => ErrorCode::Failure.into(),
-            CamAvSettingsError::NotFound => ErrorCode::NotFound.into(),
-            CamAvSettingsError::ResourceExhausted => ErrorCode::ResourceExhausted.into(),
-            CamAvSettingsError::DynamicConstraint => ErrorCode::ConstraintError.into(),
+            CamAvSettingsError::Failure => ImStatusErrorCode::Failure.into(),
+            CamAvSettingsError::NotFound => ImStatusErrorCode::NotFound.into(),
+            CamAvSettingsError::ResourceExhausted => ImStatusErrorCode::ResourceExhausted.into(),
+            CamAvSettingsError::DynamicConstraint => ImStatusErrorCode::ConstraintError.into(),
         }
     }
 }
@@ -147,9 +149,9 @@ pub struct DptzView {
 }
 
 impl DptzView {
-    fn validate(&self) -> Result<(), Error> {
+    fn validate(&self) -> Result<(), DmError> {
         if self.x2 <= self.x1 || self.y2 <= self.y1 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         Ok(())
     }
@@ -424,18 +426,18 @@ where
     /// Pre-seed a DPTZ stream entry at boot. Useful when the camera has
     /// a fixed default viewport per video stream that controllers
     /// should see immediately on subscription.
-    pub fn add_preallocated_dptz(&self, view: DptzView) -> Result<(), Error> {
+    pub fn add_preallocated_dptz(&self, view: DptzView) -> Result<(), DmError> {
         view.validate()?;
         self.state.lock(|s| {
             if s.dptz
                 .iter()
                 .any(|v| v.video_stream_id == view.video_stream_id)
             {
-                return Err(Error::from(ErrorCode::ConstraintError));
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
             s.dptz
                 .push(view)
-                .map_err(|_| Error::from(ErrorCode::ResourceExhausted))
+                .map_err(|_| DmError::from(ImStatusErrorCode::ResourceExhausted))
         })?;
         self.dataver.changed();
         Ok(())
@@ -443,13 +445,13 @@ where
 
     /// Remove a DPTZ stream entry by video stream ID.
     /// Returns `NotFound` if no entry with that ID exists.
-    pub fn remove_dptz_stream(&self, video_stream_id: u16) -> Result<(), Error> {
-        self.state.lock(|s| -> Result<(), Error> {
+    pub fn remove_dptz_stream(&self, video_stream_id: u16) -> Result<(), DmError> {
+        self.state.lock(|s| -> Result<(), DmError> {
             let pos = s
                 .dptz
                 .iter()
                 .position(|v| v.video_stream_id == video_stream_id)
-                .ok_or(Error::from(ErrorCode::NotFound))?;
+                .ok_or(ImStatusErrorCode::NotFound)?;
             s.dptz.swap_remove(pos);
             Ok(())
         })?;
@@ -459,19 +461,19 @@ where
 
     /// Pre-seed an MPTZ preset at boot. Returns `ConstraintError` if
     /// the id is out of range, `ResourceExhausted` if the table is full.
-    pub fn add_preallocated_preset(&self, preset: MptzPreset) -> Result<(), Error> {
+    pub fn add_preallocated_preset(&self, preset: MptzPreset) -> Result<(), DmError> {
         self.validate_preset_id(preset.preset_id)?;
         self.validate_mptz(&preset.settings)?;
         if preset.name.is_empty() {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         self.state.lock(|s| {
             if s.presets.iter().any(|p| p.preset_id == preset.preset_id) {
-                return Err(Error::from(ErrorCode::ConstraintError));
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
             s.presets
                 .push(preset)
-                .map_err(|_| Error::from(ErrorCode::ResourceExhausted))
+                .map_err(|_| DmError::from(ImStatusErrorCode::ResourceExhausted))
         })?;
         self.dataver.changed();
         Ok(())
@@ -531,9 +533,9 @@ where
             || self.has_feature(decl::Feature::MECHANICAL_ZOOM.bits())
     }
 
-    fn validate_preset_id(&self, id: u8) -> Result<(), Error> {
+    fn validate_preset_id(&self, id: u8) -> Result<(), DmError> {
         if id == 0 || id > self.config.max_presets {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         Ok(())
     }
@@ -541,33 +543,33 @@ where
     /// Validate an MPTZ target against the enabled feature set and the
     /// configured ranges. Disabled axes must be `None`; enabled axes
     /// must be `Some` and in range.
-    fn validate_mptz(&self, m: &Mptz) -> Result<(), Error> {
+    fn validate_mptz(&self, m: &Mptz) -> Result<(), DmError> {
         let pan_en = self.has_feature(decl::Feature::MECHANICAL_PAN.bits());
         let tilt_en = self.has_feature(decl::Feature::MECHANICAL_TILT.bits());
         let zoom_en = self.has_feature(decl::Feature::MECHANICAL_ZOOM.bits());
 
         match (pan_en, m.pan) {
             (true, Some(v)) if v < self.config.pan_range.0 || v > self.config.pan_range.1 => {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
             (true, None) | (true, Some(_)) => {}
-            (false, Some(_)) => return Err(ErrorCode::ConstraintError.into()),
+            (false, Some(_)) => return Err(ImStatusErrorCode::ConstraintError.into()),
             (false, None) => {}
         }
         match (tilt_en, m.tilt) {
             (true, Some(v)) if v < self.config.tilt_range.0 || v > self.config.tilt_range.1 => {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
             (true, None) | (true, Some(_)) => {}
-            (false, Some(_)) => return Err(ErrorCode::ConstraintError.into()),
+            (false, Some(_)) => return Err(ImStatusErrorCode::ConstraintError.into()),
             (false, None) => {}
         }
         match (zoom_en, m.zoom) {
             (true, Some(v)) if v < 1 || v > self.config.zoom_max => {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
             (true, None) | (true, Some(_)) => {}
-            (false, Some(_)) => return Err(ErrorCode::ConstraintError.into()),
+            (false, Some(_)) => return Err(ImStatusErrorCode::ConstraintError.into()),
             (false, None) => {}
         }
         Ok(())
@@ -606,18 +608,18 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: MPTZStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         if !self.any_mptz_axis() {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         self.ensure_seeded();
         let m = self.state.lock(|state| state.mptz);
         Ok(builder.pan(m.pan)?.tilt(m.tilt)?.zoom(m.zoom)?.end()?)
     }
 
-    async fn max_presets(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn max_presets(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         if !self.has_feature(decl::Feature::MECHANICAL_PRESETS.bits()) {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         Ok(self.config.max_presets.min(NP as u8))
     }
@@ -626,9 +628,9 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<MPTZPresetStructArrayBuilder<P>, MPTZPresetStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         if !self.has_feature(decl::Feature::MECHANICAL_PRESETS.bits()) {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         let snapshot = self.state.lock(|state| state.presets.clone());
         match builder {
@@ -640,7 +642,7 @@ where
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(p) = snapshot.get(idx as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 write_preset(b, p)
             }
@@ -652,9 +654,9 @@ where
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<DPTZStructArrayBuilder<P>, DPTZStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         if !self.has_feature(decl::Feature::DIGITAL_PTZ.bits()) {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         let snapshot = self.state.lock(|state| state.dptz.clone());
         match builder {
@@ -666,7 +668,7 @@ where
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(v) = snapshot.get(idx as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 write_dptz(b, v)
             }
@@ -674,44 +676,47 @@ where
         }
     }
 
-    async fn zoom_max(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    async fn zoom_max(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         if !self.has_feature(decl::Feature::MECHANICAL_ZOOM.bits()) {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         Ok(self.config.zoom_max)
     }
 
-    async fn tilt_min(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    async fn tilt_min(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         if !self.has_feature(decl::Feature::MECHANICAL_TILT.bits()) {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         Ok(self.config.tilt_range.0)
     }
 
-    async fn tilt_max(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    async fn tilt_max(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         if !self.has_feature(decl::Feature::MECHANICAL_TILT.bits()) {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         Ok(self.config.tilt_range.1)
     }
 
-    async fn pan_min(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    async fn pan_min(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         if !self.has_feature(decl::Feature::MECHANICAL_PAN.bits()) {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         Ok(self.config.pan_range.0)
     }
 
-    async fn pan_max(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    async fn pan_max(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         if !self.has_feature(decl::Feature::MECHANICAL_PAN.bits()) {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         Ok(self.config.pan_range.1)
     }
 
-    async fn movement_state(&self, _ctx: impl ReadContext) -> Result<PhysicalMovementEnum, Error> {
+    async fn movement_state(
+        &self,
+        _ctx: impl ReadContext,
+    ) -> Result<PhysicalMovementEnum, DmError> {
         if !self.any_mptz_axis() {
-            return Err(ErrorCode::AttributeNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedAttribute.into());
         }
         // Commands complete synchronously from the data-model's
         // perspective, so we always report Idle outside of an in-flight
@@ -725,9 +730,9 @@ where
         &self,
         ctx: impl InvokeContext,
         request: MPTZSetPositionRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.any_mptz_axis() {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
         self.ensure_seeded();
 
@@ -758,7 +763,7 @@ where
             || (!self.has_feature(decl::Feature::MECHANICAL_TILT.bits()) && req_tilt.is_some())
             || (!self.has_feature(decl::Feature::MECHANICAL_ZOOM.bits()) && req_zoom.is_some())
         {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         self.validate_mptz(&target)?;
 
@@ -775,9 +780,9 @@ where
         &self,
         ctx: impl InvokeContext,
         request: MPTZRelativeMoveRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.any_mptz_axis() {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
         self.ensure_seeded();
 
@@ -789,7 +794,7 @@ where
             || (!self.has_feature(decl::Feature::MECHANICAL_TILT.bits()) && tilt_delta.is_some())
             || (!self.has_feature(decl::Feature::MECHANICAL_ZOOM.bits()) && zoom_delta.is_some())
         {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let prior = self.state.lock(|state| state.mptz);
@@ -831,9 +836,9 @@ where
         &self,
         ctx: impl InvokeContext,
         request: MPTZMoveToPresetRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.has_feature(decl::Feature::MECHANICAL_PRESETS.bits()) {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
         let id = request.preset_id()?;
         self.validate_preset_id(id)?;
@@ -841,7 +846,7 @@ where
             .state
             .lock(|state| state.presets.iter().find(|p| p.preset_id == id).cloned());
         let Some(preset) = preset else {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         };
         // Apply via the same path as set_position, with rollback.
         self.ensure_seeded();
@@ -859,9 +864,9 @@ where
         &self,
         ctx: impl InvokeContext,
         request: MPTZSavePresetRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.has_feature(decl::Feature::MECHANICAL_PRESETS.bits()) {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
         self.ensure_seeded();
 
@@ -872,7 +877,7 @@ where
             || name_str.len() > MAX_PRESET_NAME_LEN
             || name.push_str(name_str).is_err()
         {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let id = match req_id {
@@ -898,7 +903,7 @@ where
                         break;
                     }
                 }
-                chosen.ok_or_else(|| Error::from(ErrorCode::ResourceExhausted))?
+                chosen.ok_or(ImStatusErrorCode::ResourceExhausted)?
             }
         };
 
@@ -923,7 +928,7 @@ where
             }
         });
         if !pushed {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
 
         if let Err(e) = self.hooks.preset_saved(&preset).await {
@@ -945,9 +950,9 @@ where
         &self,
         ctx: impl InvokeContext,
         request: MPTZRemovePresetRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.has_feature(decl::Feature::MECHANICAL_PRESETS.bits()) {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
         let id = request.preset_id()?;
         self.validate_preset_id(id)?;
@@ -955,7 +960,7 @@ where
             .state
             .lock(|state| state.presets.iter().any(|p| p.preset_id == id));
         if !existed {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         }
         self.hooks.preset_removed(id).await?;
         self.state.lock(|s| {
@@ -969,9 +974,9 @@ where
         &self,
         ctx: impl InvokeContext,
         request: DPTZSetViewportRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.has_feature(decl::Feature::DIGITAL_PTZ.bits()) {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
         let stream_id = request.video_stream_id()?;
         let vp = request.viewport()?;
@@ -1000,7 +1005,7 @@ where
             }
         });
         if !pushed {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
 
         if let Err(e) = self.hooks.dptz_apply(&view).await {
@@ -1022,9 +1027,9 @@ where
         &self,
         ctx: impl InvokeContext,
         request: DPTZRelativeMoveRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !self.has_feature(decl::Feature::DIGITAL_PTZ.bits()) {
-            return Err(ErrorCode::InvalidAction.into());
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
         let stream_id = request.video_stream_id()?;
         let dx = request.delta_x()?.unwrap_or(0) as i32;
@@ -1039,7 +1044,7 @@ where
                 .copied()
         });
         let Some(prior) = prior else {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         };
 
         // Translate. Zoom delta is interpreted as a pixel shrink/expand
@@ -1095,7 +1100,7 @@ where
 fn write_preset<P: TLVBuilderParent>(
     builder: MPTZPresetStructBuilder<P>,
     p: &MptzPreset,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     let b = builder.preset_id(p.preset_id)?.name(p.name.as_str())?;
     let s = b.settings()?;
     Ok(s.pan(p.settings.pan)?
@@ -1108,7 +1113,7 @@ fn write_preset<P: TLVBuilderParent>(
 fn write_dptz<P: TLVBuilderParent>(
     builder: DPTZStructBuilder<P>,
     v: &DptzView,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     let b = builder.video_stream_id(v.video_stream_id)?;
     Ok(b.viewport()?
         .x_1(v.x1)?

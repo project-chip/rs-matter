@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -23,8 +23,9 @@
 
 use bitflags::bitflags;
 
-use crate::dm::{Attribute, Cluster, Command, Dataver, InvokeContext, Quality, ReadContext};
-use crate::error::Error;
+use crate::dm::{
+    Attribute, Cluster, Command, Dataver, DmError, InvokeContext, Quality, ReadContext,
+};
 use crate::tlv::Nullable;
 use crate::utils::sync::MaybeSendSync;
 
@@ -55,47 +56,47 @@ bitflags! {
 /// Only the methods of the attributes advertised via [`Options`] are called.
 pub trait EthDiag: MaybeSendSync {
     /// The PHY rate, or `None` if the interface is not configured or operational
-    fn phy_rate(&self) -> Result<Option<PHYRateEnum>, Error> {
+    fn phy_rate(&self) -> Result<Option<PHYRateEnum>, DmError> {
         Ok(None)
     }
 
     /// Whether the interface is in full-duplex mode, or `None` if it is not configured or operational
-    fn full_duplex(&self) -> Result<Option<bool>, Error> {
+    fn full_duplex(&self) -> Result<Option<bool>, DmError> {
         Ok(None)
     }
 
     /// The Carrier Detect signal, or `None` if the interface is not configured or operational
-    fn carrier_detect(&self) -> Result<Option<bool>, Error> {
+    fn carrier_detect(&self) -> Result<Option<bool>, DmError> {
         Ok(None)
     }
 
     /// Minutes since the interface was last reset
-    fn time_since_reset(&self) -> Result<u64, Error> {
+    fn time_since_reset(&self) -> Result<u64, DmError> {
         Ok(0)
     }
 
-    fn packet_rx_count(&self) -> Result<u64, Error> {
+    fn packet_rx_count(&self) -> Result<u64, DmError> {
         Ok(0)
     }
 
-    fn packet_tx_count(&self) -> Result<u64, Error> {
+    fn packet_tx_count(&self) -> Result<u64, DmError> {
         Ok(0)
     }
 
-    fn tx_err_count(&self) -> Result<u64, Error> {
+    fn tx_err_count(&self) -> Result<u64, DmError> {
         Ok(0)
     }
 
-    fn collision_count(&self) -> Result<u64, Error> {
+    fn collision_count(&self) -> Result<u64, DmError> {
         Ok(0)
     }
 
-    fn overrun_count(&self) -> Result<u64, Error> {
+    fn overrun_count(&self) -> Result<u64, DmError> {
         Ok(0)
     }
 
     /// Reset the packet and error counts to 0
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         Ok(())
     }
 }
@@ -104,43 +105,43 @@ impl<T> EthDiag for &T
 where
     T: EthDiag,
 {
-    fn phy_rate(&self) -> Result<Option<PHYRateEnum>, Error> {
+    fn phy_rate(&self) -> Result<Option<PHYRateEnum>, DmError> {
         (*self).phy_rate()
     }
 
-    fn full_duplex(&self) -> Result<Option<bool>, Error> {
+    fn full_duplex(&self) -> Result<Option<bool>, DmError> {
         (*self).full_duplex()
     }
 
-    fn carrier_detect(&self) -> Result<Option<bool>, Error> {
+    fn carrier_detect(&self) -> Result<Option<bool>, DmError> {
         (*self).carrier_detect()
     }
 
-    fn time_since_reset(&self) -> Result<u64, Error> {
+    fn time_since_reset(&self) -> Result<u64, DmError> {
         (*self).time_since_reset()
     }
 
-    fn packet_rx_count(&self) -> Result<u64, Error> {
+    fn packet_rx_count(&self) -> Result<u64, DmError> {
         (*self).packet_rx_count()
     }
 
-    fn packet_tx_count(&self) -> Result<u64, Error> {
+    fn packet_tx_count(&self) -> Result<u64, DmError> {
         (*self).packet_tx_count()
     }
 
-    fn tx_err_count(&self) -> Result<u64, Error> {
+    fn tx_err_count(&self) -> Result<u64, DmError> {
         (*self).tx_err_count()
     }
 
-    fn collision_count(&self) -> Result<u64, Error> {
+    fn collision_count(&self) -> Result<u64, DmError> {
         (*self).collision_count()
     }
 
-    fn overrun_count(&self) -> Result<u64, Error> {
+    fn overrun_count(&self) -> Result<u64, DmError> {
         (*self).overrun_count()
     }
 
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         (*self).reset_counts()
     }
 }
@@ -241,43 +242,43 @@ impl ClusterHandler for EthDiagHandler<'_> {
         self.dataver.changed();
     }
 
-    fn phy_rate(&self, _ctx: impl ReadContext) -> Result<Nullable<PHYRateEnum>, Error> {
+    fn phy_rate(&self, _ctx: impl ReadContext) -> Result<Nullable<PHYRateEnum>, DmError> {
         Ok(Nullable::new(self.diag.phy_rate()?))
     }
 
-    fn full_duplex(&self, _ctx: impl ReadContext) -> Result<Nullable<bool>, Error> {
+    fn full_duplex(&self, _ctx: impl ReadContext) -> Result<Nullable<bool>, DmError> {
         Ok(Nullable::new(self.diag.full_duplex()?))
     }
 
-    fn carrier_detect(&self, _ctx: impl ReadContext) -> Result<Nullable<bool>, Error> {
+    fn carrier_detect(&self, _ctx: impl ReadContext) -> Result<Nullable<bool>, DmError> {
         Ok(Nullable::new(self.diag.carrier_detect()?))
     }
 
-    fn time_since_reset(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn time_since_reset(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         self.diag.time_since_reset()
     }
 
-    fn packet_rx_count(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn packet_rx_count(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         self.diag.packet_rx_count()
     }
 
-    fn packet_tx_count(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn packet_tx_count(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         self.diag.packet_tx_count()
     }
 
-    fn tx_err_count(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn tx_err_count(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         self.diag.tx_err_count()
     }
 
-    fn collision_count(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn collision_count(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         self.diag.collision_count()
     }
 
-    fn overrun_count(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn overrun_count(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         self.diag.overrun_count()
     }
 
-    fn handle_reset_counts(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
+    fn handle_reset_counts(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
         self.diag.reset_counts()
     }
 }

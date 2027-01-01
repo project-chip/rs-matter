@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -23,7 +23,7 @@ use core::num::NonZeroU8;
 
 use crate::crypto::Crypto;
 use crate::dm::{
-    AsyncHandler, AttrChangeNotifier, AttrId, ClusterId, EndptId, EventEmitter, EventId,
+    AsyncHandler, AttrChangeNotifier, AttrId, ClusterId, DmError, EndptId, EventEmitter, EventId,
     EventNumber, HandlerContext, LifecycleOp, Metadata,
 };
 use crate::dm::{EventTLVWrite, ImStats};
@@ -233,7 +233,7 @@ where
         self.context.notify_fabric_removed(fab_idx);
     }
 
-    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), Error> {
+    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), DmError> {
         self.context.broadcast_lifecycle(op)
     }
 }

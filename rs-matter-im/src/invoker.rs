@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -20,13 +20,19 @@
 //! [`HandlerInvoker`] drives a single attribute read/write or command invoke
 //! against the cluster handlers: it builds the handler-facing context and reply
 //! (the `*Instance` realizations in `im::context` and `dm`), calls the handler, and encodes
-//! the wire-format outcome (`AttrResp`/`CmdResp`/status), handling `NoSpace`
-//! rewind and subscription change-notification. Driven by the responders in
+//! the wire-format outcome (`AttrResp`/`CmdResp`/status), handling the rewind on an
+//! error and subscription change-notification. Driven by the responders in
 //! [`crate::im`].
+//!
+//! Two errors of a handler have no status, and are returned to the responder:
+//! - `TlvNoSpace`: the responder sends what it has, and calls the handler again
+//! - `NoTransaction`: the session of the request is gone, so there is nobody to answer,
+//!   and the responder ends the request
 
 use crate::context::{InvokeContextInstance, ReadContextInstance, WriteContextInstance};
 use crate::dm::{
-    AsyncHandler, AttrDetails, CmdDetails, HandlerContext, InvokeReplyInstance, ReadReplyInstance,
+    AsyncHandler, AttrDetails, CmdDetails, DmError, DmErrorCode, HandlerContext,
+    InvokeReplyInstance, ReadReplyInstance,
 };
 use crate::encoding::{AttrResp, AttrStatus, CmdResp, CmdStatus, ImStatusCode, ImStatusErrorCode};
 use crate::error::{Error, ErrorCode};
@@ -81,14 +87,14 @@ where
 
                 match result {
                     Ok(()) => Ok(None),
-                    Err(e) if e.code() != ErrorCode::NoSpace => {
+                    Err(e) if has_status(&e) => {
                         let status = path_status("Reading an attribute", &e);
 
                         tw.rewind_to(pos);
 
                         Ok(attr.status(status.into()))
                     }
-                    Err(e) => Err(e),
+                    Err(e) => Err(e.into()),
                 }
             }
             Err(status) => {
@@ -106,7 +112,7 @@ where
         }
     }
 
-    pub async fn read(&mut self, attr: &AttrDetails, tw: &mut WriteBuf<'_>) -> Result<(), Error> {
+    pub async fn read(&mut self, attr: &AttrDetails, tw: &mut WriteBuf<'_>) -> Result<(), DmError> {
         self.context
             .handler()
             .read(
@@ -114,9 +120,6 @@ where
                 ReadReplyInstance::new(attr, tw),
             )
             .await
-            // TODO: Use the `DmError` of the handler itself in the `im` step, rather
-            // than turn it back into the legacy `Error`
-            .map_err(Into::into)
     }
 
     pub async fn process_write(
@@ -161,14 +164,14 @@ where
                         );
                         Ok(attr.status(ImStatusCode::Success))
                     }
-                    Err(err) if err.code() != ErrorCode::NoSpace => {
+                    Err(err) if has_status(&err) => {
                         let status = path_status("Writing an attribute", &err);
 
                         tw.rewind_to(pos);
 
                         Ok(attr.status(status.into()))
                     }
-                    Err(err) => Err(err),
+                    Err(err) => Err(err.into()),
                 }
             }
             Err(status) => {
@@ -184,7 +187,11 @@ where
         }
     }
 
-    pub async fn write(&mut self, attr: &AttrDetails, data: &TLVElement<'_>) -> Result<(), Error> {
+    pub async fn write(
+        &mut self,
+        attr: &AttrDetails,
+        data: &TLVElement<'_>,
+    ) -> Result<(), DmError> {
         self.context
             .handler()
             .write(WriteContextInstance::new(
@@ -194,9 +201,6 @@ where
                 data,
             ))
             .await
-            // TODO: Use the `DmError` of the handler itself in the `im` step, rather
-            // than turn it back into the legacy `Error`
-            .map_err(Into::into)
     }
 
     /// Process one expanded invoke item.
@@ -239,14 +243,14 @@ where
                             (Ok(None), true)
                         }
                     }
-                    Err(err) if err.code() != ErrorCode::NoSpace => {
+                    Err(err) if has_status(&err) => {
                         let status = path_status("Invoking a command", &err);
 
                         tw.rewind_to(pos);
 
                         (Ok(cmd.status(status.into())), false)
                     }
-                    Err(err) => (Err(err), false),
+                    Err(err) => (Err(err.into()), false),
                 }
             }
             Err(status) => {
@@ -270,7 +274,7 @@ where
         cmd: &CmdDetails,
         data: &TLVElement<'_>,
         tw: &mut WriteBuf<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.context
             .handler()
             .invoke(
@@ -283,20 +287,29 @@ where
                 InvokeReplyInstance::new(cmd, tw),
             )
             .await
-            // TODO: Use the `DmError` of the handler itself in the `im` step, rather
-            // than turn it back into the legacy `Error`
-            .map_err(Into::into)
     }
+}
+
+/// Whether the error of a path is answered with a status. See the module docs.
+fn has_status(err: &DmError) -> bool {
+    !matches!(
+        err.code(),
+        DmErrorCode::TlvNoSpace | DmErrorCode::NoTransaction
+    )
 }
 
 /// Log the error of a path, and return the status that answers it.
 ///
-/// Only an error of the node itself is a warning: `NoMemory`, or `FAILURE`, which
-/// says that it could not tell more. Any other status is an ordinary answer.
-fn path_status(op: &str, err: &Error) -> ImStatusErrorCode {
-    let status = ImStatusErrorCode::from(err.code());
+/// Only `FAILURE` is a warning: it says that the node could not tell more. Any other
+/// status is an ordinary answer.
+fn path_status(op: &str, err: &DmError) -> ImStatusErrorCode {
+    let status = match err.code() {
+        DmErrorCode::Status(status) => status,
+        // TODO: Pick the status of a TLV error by where it happened
+        code => ErrorCode::from(code).into(),
+    };
 
-    if matches!(status, ImStatusErrorCode::Failure) || matches!(err.code(), ErrorCode::NoMemory) {
+    if matches!(status, ImStatusErrorCode::Failure) {
         warn!("{} failed: {:?}", op, err);
     } else {
         debug!("{} failed: {:?}", op, err);

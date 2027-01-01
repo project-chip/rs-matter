@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -18,8 +18,7 @@
 //! Resolving a transaction against the state of a [`Matter`] instance.
 
 use crate::acl::Accessor;
-use crate::dm::{NodeId, TransactionId};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{DmError, DmErrorCode, NodeId, TransactionId};
 use crate::transport::session::{Session, Sessions};
 use crate::{Matter, MatterState};
 
@@ -36,23 +35,18 @@ pub trait Transaction {
         &self,
         matter: &'a Matter<'a>,
         aux_acl_enabled: bool,
-    ) -> Result<Accessor<'a>, Error>;
+    ) -> Result<Accessor<'a>, DmError>;
 
-    /// Run `f` with the state of `matter`, or fail with [`ErrorCode::NoSession`]
+    /// Run `f` with the state of `matter`, or fail with [`DmErrorCode::NoTransaction`]
     /// if the session of the transaction no longer exists.
-    fn with_state<'a, F, T>(&self, matter: &'a Matter<'a>, f: F) -> Result<T, Error>
-    where
-        F: FnOnce(&mut MatterState) -> Result<T, Error>;
-
-    /// Like [`Self::with_state`], for a closure with an error type of its own.
-    fn with_state_ex<'a, F, T, E>(&self, matter: &'a Matter<'a>, f: F) -> Result<T, E>
+    fn with_state<'a, F, T, E>(&self, matter: &'a Matter<'a>, f: F) -> Result<T, E>
     where
         F: FnOnce(&mut MatterState) -> Result<T, E>,
-        E: From<Error>;
+        E: From<DmError>;
 
     /// The node ID of the peer of the session of the transaction, if the session
     /// has one.
-    fn peer_node_id<'a>(&self, matter: &'a Matter<'a>) -> Result<Option<NodeId>, Error> {
+    fn peer_node_id<'a>(&self, matter: &'a Matter<'a>) -> Result<Option<NodeId>, DmError> {
         self.with_state(matter, |state| {
             Ok(self.session(state.sessions).get_peer_node_id())
         })
@@ -68,7 +62,7 @@ impl Transaction for TransactionId {
         &self,
         matter: &'a Matter<'a>,
         aux_acl_enabled: bool,
-    ) -> Result<Accessor<'a>, Error> {
+    ) -> Result<Accessor<'a>, DmError> {
         self.with_state(matter, |state| {
             let sess = self.session(state.sessions);
 
@@ -76,24 +70,17 @@ impl Transaction for TransactionId {
         })
     }
 
-    fn with_state<'a, F, T>(&self, matter: &'a Matter<'a>, f: F) -> Result<T, Error>
-    where
-        F: FnOnce(&mut MatterState) -> Result<T, Error>,
-    {
-        self.with_state_ex(matter, f)
-    }
-
-    fn with_state_ex<'a, F, T, E>(&self, matter: &'a Matter<'a>, f: F) -> Result<T, E>
+    fn with_state<'a, F, T, E>(&self, matter: &'a Matter<'a>, f: F) -> Result<T, E>
     where
         F: FnOnce(&mut MatterState) -> Result<T, E>,
-        E: From<Error>,
+        E: From<DmError>,
     {
         matter.with_state(|state| {
             if state.sessions.get(self.session_id()).is_some() {
                 f(state)
             } else {
                 warn!("Transaction {}: No session", self);
-                Err(Error::from(ErrorCode::NoSession).into())
+                Err(DmError::from(DmErrorCode::NoTransaction).into())
             }
         })
     }

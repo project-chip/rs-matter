@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -43,11 +43,11 @@ use crate::dm::clusters::scenes::{
 };
 use crate::dm::EndptId;
 use crate::dm::{
-    AttrId, Cluster, ClusterId, Dataver, HandlerContext, InvokeContext, LifecycleOp, ReadContext,
-    WriteContext,
+    AttrId, Cluster, ClusterId, Dataver, DmError, HandlerContext, InvokeContext, LifecycleOp,
+    ReadContext, RunError, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStoreAccess, Persist};
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStoreAccess, Persist, PersistError};
 use crate::tlv::{FromTLV, TLVArray, TLVBuilderParent, ToTLV};
 use crate::utils::futures::{select3, select4, Either3, Either4};
 
@@ -303,7 +303,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
 
     /// Restore the persisted attributes, apply the `StartUpOnOff` attribute and
     /// switch the device to the resulting state.
-    fn startup(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    fn startup(&self, ctx: impl HandlerContext) -> Result<(), DmError> {
         if let Some(persisted) = Persist::new(ctx.kv()).load_tlv::<PersistedAttrs>(self.kv_key)? {
             self.on_off.lock(|on_off| *on_off = persisted.on_off);
             self.with_state(|state| state.start_up_on_off = persisted.start_up_on_off);
@@ -347,7 +347,7 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
 
     /// Reset the configuration attributes to their initial values and remove the
     /// persisted attributes. The device keeps its current on/off state.
-    fn factory_reset(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    fn factory_reset(&self, ctx: impl HandlerContext) -> Result<(), DmError> {
         self.persist.clear();
 
         self.with_state(|state| *state = OnOffState::new(self.on_off(), H::START_UP_ON_OFF));
@@ -366,10 +366,10 @@ impl<'a, H: OnOffHooks, LH: LevelControlHooks> OnOffHandler<'a, H, LH> {
     }
 
     /// Save the persisted attributes now.
-    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         self.persist.clear();
 
-        Ok(Persist::new(kv).store_tlv(self.kv_key, self.persisted())?)
+        Persist::new(kv).store_tlv(self.kv_key, self.persisted())
     }
 
     /// Switch the device on or off and record the new `OnOff` value.
@@ -944,17 +944,17 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
-            LifecycleOp::Startup => self.startup(&ctx),
-            LifecycleOp::FactoryReset => self.factory_reset(&ctx),
+            LifecycleOp::Startup => Ok(self.startup(&ctx)?),
+            LifecycleOp::FactoryReset => Ok(self.factory_reset(&ctx)?),
             LifecycleOp::FabricRemoval { .. }
             | LifecycleOp::FailSafeCommit
             | LifecycleOp::FailSafeExpiry => Ok(()),
         }
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         let mut persist = pin!(self
             .persist
             .run(H::PERSIST_DELAY_MS, || self.save(ctx.kv())));
@@ -991,27 +991,30 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
     }
 
     // Attribute accessors
-    fn on_off(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    fn on_off(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         Ok(OnOffHandler::on_off(self))
     }
 
-    fn global_scene_control(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    fn global_scene_control(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         Ok(self.with_state(|state| state.global_scene_control))
     }
 
-    fn on_time(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn on_time(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|state| state.on_time))
     }
 
-    fn off_wait_time(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn off_wait_time(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.with_state(|state| state.off_wait_time))
     }
 
-    fn start_up_on_off(&self, _ctx: impl ReadContext) -> Result<Nullable<StartUpOnOffEnum>, Error> {
+    fn start_up_on_off(
+        &self,
+        _ctx: impl ReadContext,
+    ) -> Result<Nullable<StartUpOnOffEnum>, DmError> {
         Ok(self.with_state(|state| state.start_up_on_off).into())
     }
 
-    fn set_on_time(&self, ctx: impl WriteContext, value: u16) -> Result<(), Error> {
+    fn set_on_time(&self, ctx: impl WriteContext, value: u16) -> Result<(), DmError> {
         self.with_state(|state| {
             state.on_time = value;
             ctx.notify_changed();
@@ -1019,7 +1022,7 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
         })
     }
 
-    fn set_off_wait_time(&self, ctx: impl WriteContext, value: u16) -> Result<(), Error> {
+    fn set_off_wait_time(&self, ctx: impl WriteContext, value: u16) -> Result<(), DmError> {
         self.with_state(|state| {
             state.off_wait_time = value;
             ctx.notify_changed();
@@ -1031,7 +1034,7 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
         &self,
         ctx: impl WriteContext,
         value: Nullable<StartUpOnOffEnum>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let previous = self.with_state(|state| {
             core::mem::replace(&mut state.start_up_on_off, value.into_option())
         });
@@ -1039,7 +1042,7 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
         // A configuration change: saved right away, so that a failed save fails the write.
         if let Err(err) = self.save(ctx.kv()) {
             self.with_state(|state| state.start_up_on_off = previous);
-            return Err(err);
+            return Err(err.into());
         }
 
         ctx.notify_changed();
@@ -1048,17 +1051,17 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
     }
 
     // Commands
-    fn handle_off(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
+    fn handle_off(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
         self.state_change_signal.signal(OnOffCommand::Off);
         Ok(())
     }
 
-    fn handle_on(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
+    fn handle_on(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
         self.state_change_signal.signal(OnOffCommand::On);
         Ok(())
     }
 
-    fn handle_toggle(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
+    fn handle_toggle(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
         self.state_change_signal.signal(OnOffCommand::Toggle);
         Ok(())
     }
@@ -1067,10 +1070,10 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
         &self,
         _ctx: impl InvokeContext,
         request: OffWithEffectRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !Self::supports_feature(on_off::Feature::LIGHTING.bits()) {
             // This error is currently mapped to the IM status UnsupportedCommand.
-            return Err(ErrorCode::CommandNotFound.into());
+            return Err(ImStatusErrorCode::UnsupportedCommand.into());
         }
 
         let effect_variant = match request.effect_identifier() {
@@ -1085,7 +1088,7 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
                 Ok(2) => EffectVariantEnum::DelayedAllOff(
                     DelayedAllOffEffectVariantEnum::DelayedOffSlowFade,
                 ),
-                Ok(_) => return Err(ErrorCode::Failure.into()),
+                Ok(_) => return Err(ImStatusErrorCode::Failure.into()),
             },
             Ok(EffectIdentifierEnum::DyingLight) => match request.effect_variant() {
                 Err(e) => return Err(e.into()),
@@ -1093,7 +1096,7 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
                 Ok(0) => {
                     EffectVariantEnum::DyingLight(DyingLightEffectVariantEnum::DyingLightFadeOff)
                 }
-                Ok(_) => return Err(ErrorCode::Failure.into()),
+                Ok(_) => return Err(ImStatusErrorCode::Failure.into()),
             },
         };
 
@@ -1103,7 +1106,7 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
         Ok(())
     }
 
-    fn handle_on_with_recall_global_scene(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
+    fn handle_on_with_recall_global_scene(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
         self.with_state(|state| {
             // Effect on Receipt
             // On receipt of the OnWithRecallGlobalScene command, if the GlobalSceneControl attribute is equal
@@ -1128,7 +1131,7 @@ impl<H: OnOffHooks, LH: LevelControlHooks> ClusterHandler for OnOffHandler<'_, H
         &self,
         ctx: impl InvokeContext,
         request: OnWithTimedOffRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         match request.on_off_control() {
             Err(e) => Err(e.into()),
             // Effect on Receipt
@@ -1293,7 +1296,7 @@ where
     fn capture<P: TLVBuilderParent>(
         &self,
         avp_array: AttributeValuePairStructArrayBuilder<P>,
-    ) -> Result<AttributeValuePairStructArrayBuilder<P>, Error> {
+    ) -> Result<AttributeValuePairStructArrayBuilder<P>, DmError> {
         let v = self.on_off();
         avp_array.push_u8(AttributeId::OnOff as AttrId, v as u8)
     }
@@ -1303,7 +1306,7 @@ where
         ctx: &C,
         avp_list: &TLVArray<'_, AttributeValuePairStruct<'_>>,
         _transition_time_ms: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         for avp in avp_list.iter() {
             let avp = avp?;
             if avp.attribute_id()? != AttributeId::OnOff as AttrId {

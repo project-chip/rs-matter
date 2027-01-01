@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -31,6 +31,7 @@ use crate::dm::clusters::thread_diag::{
 };
 use crate::dm::clusters::wifi_diag::WirelessDiag;
 use crate::dm::networks::NetChangeNotif;
+use crate::dm::DmError;
 use crate::error::Error;
 use crate::utils::futures::{select, Either};
 use crate::utils::sync::{blocking, MaybeSend};
@@ -264,63 +265,63 @@ impl NetCtl for OtbrCtl<'_> {
 }
 
 impl WirelessDiag for OtbrCtl<'_> {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         Ok(self.state.lock(|state| Self::role_attached(state.role)))
     }
 }
 
 // All getters answer from the cache - see `OtbrCtl::refresh`.
 impl ThreadDiag for OtbrCtl<'_> {
-    fn channel(&self) -> Result<Option<u16>, Error> {
+    fn channel(&self) -> Result<Option<u16>, DmError> {
         Ok(self.state.lock(|state| state.channel))
     }
 
-    fn routing_role(&self) -> Result<Option<RoutingRoleEnum>, Error> {
+    fn routing_role(&self) -> Result<Option<RoutingRoleEnum>, DmError> {
         Ok(Some(self.state.lock(|state| state.role)))
     }
 
     fn network_name(
         &self,
-        f: &mut dyn FnMut(Option<&str>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&str>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.state.lock(|state| f(state.network_name.as_deref()))
     }
 
-    fn pan_id(&self) -> Result<Option<u16>, Error> {
+    fn pan_id(&self) -> Result<Option<u16>, DmError> {
         Ok(self.state.lock(|state| state.pan_id))
     }
 
-    fn extended_pan_id(&self) -> Result<Option<u64>, Error> {
+    fn extended_pan_id(&self) -> Result<Option<u64>, DmError> {
         Ok(self.state.lock(|state| state.ext_pan_id))
     }
 
-    fn ext_address(&self) -> Result<Option<u64>, Error> {
+    fn ext_address(&self) -> Result<Option<u64>, DmError> {
         Ok(self.state.lock(|state| state.ext_address))
     }
 
-    fn rloc_16(&self) -> Result<Option<u16>, Error> {
+    fn rloc_16(&self) -> Result<Option<u16>, DmError> {
         Ok(self.state.lock(|state| state.rloc16))
     }
 
-    fn partition_id(&self) -> Result<Option<u32>, Error> {
+    fn partition_id(&self) -> Result<Option<u32>, DmError> {
         Ok(self
             .state
             .lock(|state| state.leader_data.map(|data| data.partition_id)))
     }
 
-    fn weighting(&self) -> Result<Option<u16>, Error> {
+    fn weighting(&self) -> Result<Option<u16>, DmError> {
         Ok(self
             .state
             .lock(|state| state.leader_data.map(|data| data.weighting as u16)))
     }
 
-    fn data_version(&self) -> Result<Option<u16>, Error> {
+    fn data_version(&self) -> Result<Option<u16>, DmError> {
         Ok(self
             .state
             .lock(|state| state.leader_data.map(|data| data.data_version as u16)))
     }
 
-    fn stable_data_version(&self) -> Result<Option<u16>, Error> {
+    fn stable_data_version(&self) -> Result<Option<u16>, DmError> {
         Ok(self.state.lock(|state| {
             state
                 .leader_data
@@ -328,7 +329,7 @@ impl ThreadDiag for OtbrCtl<'_> {
         }))
     }
 
-    fn leader_router_id(&self) -> Result<Option<u8>, Error> {
+    fn leader_router_id(&self) -> Result<Option<u8>, DmError> {
         Ok(self
             .state
             .lock(|state| state.leader_data.map(|data| data.leader_router_id)))
@@ -336,8 +337,8 @@ impl ThreadDiag for OtbrCtl<'_> {
 
     fn mac_counters(
         &self,
-        f: &mut dyn FnMut(Option<&DiagMacCounters>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&DiagMacCounters>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.state.lock(|state| match state.mac_counters.as_ref() {
             Some(counters) => f(Some(&diag_mac_counters(counters))),
             None => f(None),
@@ -346,8 +347,8 @@ impl ThreadDiag for OtbrCtl<'_> {
 
     fn neighbor_table(
         &self,
-        f: &mut dyn FnMut(&NeighborTable) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(&NeighborTable) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.state.lock(|state| {
             for entry in &state.neighbors {
                 f(entry)?;

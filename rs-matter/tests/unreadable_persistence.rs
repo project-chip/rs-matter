@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -57,8 +57,7 @@ use rs_matter::dm::devices::{DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::endpoints::{self, ROOT_ENDPOINT_ID};
 use rs_matter::dm::networks::wireless::WifiNetworks;
 use rs_matter::dm::networks::SysNetifs;
-use rs_matter::dm::{Async, Cluster, Dataver, Endpoint, Node};
-use rs_matter::error::Error;
+use rs_matter::dm::{Async, Cluster, Dataver, DmError, Endpoint, Node};
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::persist::{
     KvBlobStore, KvBlobStoreAccess, PersistError, PersistErrorCode, NETWORKS_KEY, VENDOR_KEYS_START,
@@ -171,7 +170,7 @@ impl ModeSelectHooks for Patterns {
         PATTERNS
     }
 
-    fn change_to_mode(&self, _mode: mode_select::ModeId) -> Result<(), Error> {
+    fn change_to_mode(&self, _mode: mode_select::ModeId) -> Result<(), DmError> {
         Ok(())
     }
 }

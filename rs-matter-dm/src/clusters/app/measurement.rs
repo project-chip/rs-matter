@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -29,7 +29,7 @@
 //! module only has to encode it.
 
 use crate::dm::clusters::decl::globals::{MeasurementAccuracyStructBuilder, MeasurementTypeEnum};
-use crate::error::Error;
+use crate::dm::DmError;
 use crate::im::Percent100ths;
 use crate::tlv::TLVBuilderParent;
 
@@ -199,7 +199,7 @@ impl MeasurementAccuracyRange {
 pub(crate) fn write_accuracy<P>(
     builder: MeasurementAccuracyStructBuilder<P>,
     accuracy: &MeasurementAccuracy,
-) -> Result<P, Error>
+) -> Result<P, DmError>
 where
     P: TLVBuilderParent,
 {

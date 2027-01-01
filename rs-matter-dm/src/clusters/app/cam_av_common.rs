@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -22,7 +22,8 @@ use crate::dm::clusters::decl::camera_av_stream_management::{
 };
 use crate::dm::clusters::decl::globals::StreamUsageEnum;
 use crate::dm::ArrayAttributeRead;
-use crate::error::{Error, ErrorCode};
+use crate::dm::DmError;
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{TLVBuilderParent, ToTLVArrayBuilder, ToTLVBuilder};
 use crate::utils::storage::Vec;
 
@@ -116,13 +117,13 @@ pub enum CamAvError {
     Failure,
 }
 
-impl From<CamAvError> for Error {
+impl From<CamAvError> for DmError {
     fn from(e: CamAvError) -> Self {
         match e {
-            CamAvError::ResourceExhausted => ErrorCode::ResourceExhausted.into(),
-            CamAvError::DynamicConstraint => ErrorCode::DynamicConstraintError.into(),
-            CamAvError::NotFound => ErrorCode::NotFound.into(),
-            CamAvError::Failure => ErrorCode::Failure.into(),
+            CamAvError::ResourceExhausted => ImStatusErrorCode::ResourceExhausted.into(),
+            CamAvError::DynamicConstraint => ImStatusErrorCode::DynamicConstraintError.into(),
+            CamAvError::NotFound => ImStatusErrorCode::NotFound.into(),
+            CamAvError::Failure => ImStatusErrorCode::Failure.into(),
         }
     }
 }
@@ -132,7 +133,7 @@ pub fn validate_audio_allocate(
     params: &AudioStreamParams,
     capabilities: &AudioCapabilitiesConfig<'_>,
     current_priorities: &[StreamUsageEnum],
-) -> Result<(), Error> {
+) -> Result<(), DmError> {
     if params.channel_count == 0
         || params.channel_count > 8
         || params.sample_rate == 0
@@ -140,10 +141,10 @@ pub fn validate_audio_allocate(
         || !matches!(params.bit_depth, 8 | 16 | 24 | 32)
         || matches!(params.stream_usage, StreamUsageEnum::Internal)
     {
-        return Err(ErrorCode::ConstraintError.into());
+        return Err(ImStatusErrorCode::ConstraintError.into());
     }
     if !current_priorities.contains(&params.stream_usage) {
-        return Err(ErrorCode::InvalidInState.into());
+        return Err(ImStatusErrorCode::InvalidInState.into());
     }
     if !capabilities.supported_codecs.contains(&params.audio_codec)
         || params.channel_count > capabilities.max_channels
@@ -154,7 +155,7 @@ pub fn validate_audio_allocate(
             .supported_bit_depths
             .contains(&params.bit_depth)
     {
-        return Err(ErrorCode::DynamicConstraintError.into());
+        return Err(ImStatusErrorCode::DynamicConstraintError.into());
     }
     Ok(())
 }
@@ -162,22 +163,22 @@ pub fn validate_audio_allocate(
 /// Builds a validated `StreamUsagePriorities` vector conforming to the Matter spec.
 ///
 /// Verifies that each entry is present in `supported_usages`, rejects duplicates with
-/// `ErrorCode::AlreadyExists`, and ensures the total count fits within capacity `N`.
+/// `ALREADY_EXISTS`, and ensures the total count fits within capacity `N`.
 pub fn build_stream_priorities<const N: usize>(
-    new_priorities: impl IntoIterator<Item = Result<StreamUsageEnum, Error>>,
+    new_priorities: impl IntoIterator<Item = Result<StreamUsageEnum, DmError>>,
     supported_usages: &[StreamUsageEnum],
-) -> Result<Vec<StreamUsageEnum, N>, Error> {
+) -> Result<Vec<StreamUsageEnum, N>, DmError> {
     let mut buffer = Vec::new();
     for entry in new_priorities {
         let usage = entry?;
         if !supported_usages.contains(&usage) {
-            return Err(ErrorCode::DynamicConstraintError.into());
+            return Err(ImStatusErrorCode::DynamicConstraintError.into());
         }
         if buffer.contains(&usage) {
-            return Err(ErrorCode::AlreadyExists.into());
+            return Err(ImStatusErrorCode::AlreadyExists.into());
         }
         if buffer.push(usage).is_err() {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
     }
     Ok(buffer)
@@ -191,7 +192,7 @@ pub(crate) fn read_enum_array<P: TLVBuilderParent>(
         ToTLVBuilder<P, StreamUsageEnum>,
     >,
     items: &[StreamUsageEnum],
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     match builder {
         ArrayAttributeRead::ReadAll(mut b) => {
             for item in items {
@@ -201,7 +202,7 @@ pub(crate) fn read_enum_array<P: TLVBuilderParent>(
         }
         ArrayAttributeRead::ReadOne(idx, b) => {
             let Some(item) = items.get(idx as usize) else {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             };
             Ok(b.set(item)?)
         }
@@ -212,7 +213,7 @@ pub(crate) fn read_enum_array<P: TLVBuilderParent>(
 pub(crate) fn write_audio_stream<P: TLVBuilderParent>(
     builder: AudioStreamStructBuilder<P>,
     s: &AudioStream,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     Ok(builder
         .audio_stream_id(s.audio_stream_id)?
         .stream_usage(s.stream_usage)?
@@ -228,7 +229,7 @@ pub(crate) fn write_audio_stream<P: TLVBuilderParent>(
 pub(crate) fn write_audio_capabilities<P: TLVBuilderParent>(
     builder: AudioCapabilitiesStructBuilder<P>,
     caps: &AudioCapabilitiesConfig<'_>,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     let b = builder.max_number_of_channels(caps.max_channels)?;
     let mut codecs = b.supported_codecs()?;
     for codec in caps.supported_codecs {
@@ -305,7 +306,7 @@ impl<const NA: usize> AudioStreamTable<NA> {
     pub fn find_or_create(
         &mut self,
         params: &AudioStreamParams,
-    ) -> Result<StreamAllocation, Error> {
+    ) -> Result<StreamAllocation, DmError> {
         if let Some(existing) = self.find(params) {
             return Ok(StreamAllocation::Found(existing));
         }
@@ -315,21 +316,21 @@ impl<const NA: usize> AudioStreamTable<NA> {
     }
 
     /// Creates and inserts a new audio stream into the table.
-    pub fn create(&mut self, params: &AudioStreamParams) -> Result<AudioStream, Error> {
+    pub fn create(&mut self, params: &AudioStreamParams) -> Result<AudioStream, DmError> {
         if self.streams.len() >= NA {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
 
         let stream = self.create_audio_stream(params);
         self.streams
             .push(stream)
-            .map_err(|_| Error::from(ErrorCode::ResourceExhausted))?;
+            .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
         Ok(stream)
     }
 
-    pub fn add_preallocated(&mut self, mut stream: AudioStream) -> Result<u16, Error> {
+    pub fn add_preallocated(&mut self, mut stream: AudioStream) -> Result<u16, DmError> {
         if self.streams.len() >= NA {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
         if stream.audio_stream_id == 0 {
             stream.audio_stream_id = self.next_stream_id();
@@ -337,7 +338,7 @@ impl<const NA: usize> AudioStreamTable<NA> {
         let id = stream.audio_stream_id;
         self.streams
             .push(stream)
-            .map_err(|_| Error::from(ErrorCode::ResourceExhausted))?;
+            .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
         Ok(id)
     }
 
@@ -347,35 +348,39 @@ impl<const NA: usize> AudioStreamTable<NA> {
     }
 
     /// Validates that a stream can be deallocated: exists, refcount is 0, and not Internal.
-    pub fn can_deallocate(&self, stream_id: u16) -> Result<(), Error> {
-        let stream = self.get(stream_id).ok_or(ErrorCode::NotFound)?;
+    pub fn can_deallocate(&self, stream_id: u16) -> Result<(), DmError> {
+        let stream = self.get(stream_id).ok_or(ImStatusErrorCode::NotFound)?;
         if stream.reference_count > 0 {
-            return Err(ErrorCode::InvalidInState.into());
+            return Err(ImStatusErrorCode::InvalidInState.into());
         }
         if matches!(stream.stream_usage, StreamUsageEnum::Internal) {
-            return Err(ErrorCode::DynamicConstraintError.into());
+            return Err(ImStatusErrorCode::DynamicConstraintError.into());
         }
         Ok(())
     }
 
     /// Deallocates a stream if it exists, has zero references, and is not Internal.
-    pub fn deallocate(&mut self, stream_id: u16) -> Result<(), Error> {
+    pub fn deallocate(&mut self, stream_id: u16) -> Result<(), DmError> {
         self.can_deallocate(stream_id)?;
         self.remove(stream_id);
         Ok(())
     }
 
-    pub fn acquire(&mut self, stream_id: u16) -> Result<(), Error> {
-        let stream = self.find_stream_mut(stream_id).ok_or(ErrorCode::NotFound)?;
+    pub fn acquire(&mut self, stream_id: u16) -> Result<(), DmError> {
+        let stream = self
+            .find_stream_mut(stream_id)
+            .ok_or(ImStatusErrorCode::NotFound)?;
         if stream.reference_count == u8::MAX {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
         stream.reference_count += 1;
         Ok(())
     }
 
-    pub fn release(&mut self, stream_id: u16) -> Result<(), Error> {
-        let stream = self.find_stream_mut(stream_id).ok_or(ErrorCode::NotFound)?;
+    pub fn release(&mut self, stream_id: u16) -> Result<(), DmError> {
+        let stream = self
+            .find_stream_mut(stream_id)
+            .ok_or(ImStatusErrorCode::NotFound)?;
         stream.reference_count = stream.reference_count.saturating_sub(1);
         Ok(())
     }
@@ -464,14 +469,14 @@ mod tests {
     fn build_stream_priorities_rejects_unsupported_usage() {
         let input = [Ok(StreamUsageEnum::LiveView), Ok(StreamUsageEnum::Internal)];
         let err = build_stream_priorities::<4>(input, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::DynamicConstraintError);
+        assert_eq!(err.code(), ImStatusErrorCode::DynamicConstraintError.into());
     }
 
     #[test]
     fn build_stream_priorities_rejects_duplicate_usage() {
         let input = [Ok(StreamUsageEnum::LiveView), Ok(StreamUsageEnum::LiveView)];
         let err = build_stream_priorities::<4>(input, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::AlreadyExists);
+        assert_eq!(err.code(), ImStatusErrorCode::AlreadyExists.into());
     }
 
     #[test]
@@ -483,17 +488,17 @@ mod tests {
         ];
         // Capacity of 2 but 3 items passed
         let err = build_stream_priorities::<2>(input, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ResourceExhausted);
+        assert_eq!(err.code(), ImStatusErrorCode::ResourceExhausted.into());
     }
 
     #[test]
     fn build_stream_priorities_propagates_iterator_error() {
         let input = [
             Ok(StreamUsageEnum::LiveView),
-            Err(ErrorCode::InvalidDataType.into()),
+            Err(ImStatusErrorCode::InvalidDataType.into()),
         ];
         let err = build_stream_priorities::<4>(input, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidDataType);
+        assert_eq!(err.code(), ImStatusErrorCode::InvalidDataType.into());
     }
 
     const TEST_CAPABILITIES: AudioCapabilitiesConfig<'static> = AudioCapabilitiesConfig {
@@ -525,7 +530,7 @@ mod tests {
         let mut params = valid_test_params();
         params.channel_count = 0;
         let err = validate_audio_allocate(&params, &TEST_CAPABILITIES, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ConstraintError);
+        assert_eq!(err.code(), ImStatusErrorCode::ConstraintError.into());
     }
 
     #[test]
@@ -533,7 +538,7 @@ mod tests {
         let mut params = valid_test_params();
         params.channel_count = 9;
         let err = validate_audio_allocate(&params, &TEST_CAPABILITIES, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ConstraintError);
+        assert_eq!(err.code(), ImStatusErrorCode::ConstraintError.into());
     }
 
     #[test]
@@ -541,7 +546,7 @@ mod tests {
         let mut params = valid_test_params();
         params.sample_rate = 0;
         let err = validate_audio_allocate(&params, &TEST_CAPABILITIES, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ConstraintError);
+        assert_eq!(err.code(), ImStatusErrorCode::ConstraintError.into());
     }
 
     #[test]
@@ -549,7 +554,7 @@ mod tests {
         let mut params = valid_test_params();
         params.bit_rate = 0;
         let err = validate_audio_allocate(&params, &TEST_CAPABILITIES, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ConstraintError);
+        assert_eq!(err.code(), ImStatusErrorCode::ConstraintError.into());
     }
 
     #[test]
@@ -557,7 +562,7 @@ mod tests {
         let mut params = valid_test_params();
         params.bit_depth = 12; // Valid schema bit depths are 8, 16, 24, 32
         let err = validate_audio_allocate(&params, &TEST_CAPABILITIES, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ConstraintError);
+        assert_eq!(err.code(), ImStatusErrorCode::ConstraintError.into());
     }
 
     #[test]
@@ -565,7 +570,7 @@ mod tests {
         let mut params = valid_test_params();
         params.stream_usage = StreamUsageEnum::Internal;
         let err = validate_audio_allocate(&params, &TEST_CAPABILITIES, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ConstraintError);
+        assert_eq!(err.code(), ImStatusErrorCode::ConstraintError.into());
     }
 
     #[test]
@@ -574,7 +579,7 @@ mod tests {
         params.stream_usage = StreamUsageEnum::Recording; // Not in active SUPPORTED priorities if we use a subset
         let priorities = &[StreamUsageEnum::LiveView];
         let err = validate_audio_allocate(&params, &TEST_CAPABILITIES, priorities).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidInState);
+        assert_eq!(err.code(), ImStatusErrorCode::InvalidInState.into());
     }
 
     #[test]
@@ -582,7 +587,7 @@ mod tests {
         let mut params = valid_test_params();
         params.sample_rate = 8_000; // Schema valid (> 0), but not in TEST_CAPABILITIES
         let err = validate_audio_allocate(&params, &TEST_CAPABILITIES, SUPPORTED).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::DynamicConstraintError);
+        assert_eq!(err.code(), ImStatusErrorCode::DynamicConstraintError.into());
     }
 
     #[test]

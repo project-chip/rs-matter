@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -24,7 +24,7 @@ use crate::crypto::Crypto;
 use crate::dm::EventTLVWrite;
 use crate::dm::ImStats;
 use crate::dm::{
-    AsyncHandler, AttrChangeNotifier, AttrDetails, AttrId, ClusterId, CmdDetails, EndptId,
+    AsyncHandler, AttrChangeNotifier, AttrDetails, AttrId, ClusterId, CmdDetails, DmError, EndptId,
     EventEmitter, EventId, EventNumber, HandlerContext, InvokeContext, LifecycleOp, MatchContext,
     Metadata, OperationContext, OwnAttrChangeNotifier, OwnEventEmitter, ReadContext, TransactionId,
     WriteContext,
@@ -98,7 +98,7 @@ where
         self.context.notify_fabric_removed(fab_idx);
     }
 
-    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), Error> {
+    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), DmError> {
         self.context.broadcast_lifecycle(op)
     }
 }
@@ -294,7 +294,7 @@ where
         self.context.notify_fabric_removed(fab_idx);
     }
 
-    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), Error> {
+    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), DmError> {
         self.context.broadcast_lifecycle(op)
     }
 }
@@ -494,7 +494,7 @@ where
         self.context.notify_fabric_removed(fab_idx);
     }
 
-    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), Error> {
+    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), DmError> {
         self.context.broadcast_lifecycle(op)
     }
 }

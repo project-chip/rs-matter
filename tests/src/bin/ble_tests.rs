@@ -84,7 +84,7 @@ use rs_matter::dm::networks::wireless::{
     CONNECT_NETWORK_DELAYS_MS,
 };
 use rs_matter::dm::networks::{NetChangeNotif, SysNetifs};
-use rs_matter::dm::{Async, Cluster, DataModel, Dataver, Endpoint, Node};
+use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, Endpoint, Node};
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
@@ -540,7 +540,7 @@ impl NetChangeNotif for DeferredNetCtl<'_> {
 }
 
 impl WirelessDiag for DeferredNetCtl<'_> {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         self.ctl.connected()
     }
 }

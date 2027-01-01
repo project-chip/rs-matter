@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,10 +26,11 @@ use crate::attest::DeviceAttestation;
 use crate::cert::CertRef;
 use crate::crypto::{CanonPkcSignature, Crypto, SigningSecretKey, PKC_CANON_PUBLIC_KEY_LEN};
 use crate::dm::clusters::acl::{emit_acl_entry_changed, ChangeTypeEnum};
-use crate::dm::clusters::gen_comm::GenCommHandler;
-use crate::dm::{ArrayAttributeRead, Cluster, Dataver, InvokeContext, ReadContext};
-use crate::error::{Error, ErrorCode};
-use crate::fabric::{Fabric, FabricPersist, MAX_FABRICS};
+use crate::dm::clusters::gen_comm::{CmdError, GenCommHandler};
+use crate::dm::{ArrayAttributeRead, Cluster, Dataver, DmError, InvokeContext, ReadContext};
+use crate::fabric::{Fabric, FabricError, FabricErrorCode, FabricPersist, MAX_FABRICS};
+use crate::failsafe::{FailSafeError, FailSafeErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{
     Nullable, Octets, OctetsArrayBuilder, OctetsBuilder, TLVBuilder, TLVBuilderParent, TLVElement,
     TLVTag, TLVWrite,
@@ -42,32 +43,41 @@ use rs_matter_node::Transaction as _;
 
 pub use crate::dm::clusters::decl::operational_credentials::*;
 
-/// Mapping of the results of the operational credentials operations to their status codes
-trait NodeOperationalCertStatusMap: Sized {
-    fn map(result: Result<(), Error>) -> Result<Self, Error>;
+impl From<FailSafeError> for CmdError<NodeOperationalCertStatusEnum> {
+    rs_matter_utils::__error_track_caller! {
+        fn from(err: FailSafeError) -> Self {
+            Self::Status(match err.code() {
+                FailSafeErrorCode::Fabric(FabricErrorCode::FabricTableFull) => {
+                    NodeOperationalCertStatusEnum::TableFull
+                }
+                FailSafeErrorCode::ArmedForOtherFabric => {
+                    NodeOperationalCertStatusEnum::InvalidFabricIndex
+                }
+                FailSafeErrorCode::Fabric(FabricErrorCode::LabelConflict) => {
+                    NodeOperationalCertStatusEnum::LabelConflict
+                }
+                FailSafeErrorCode::FabricConflict => NodeOperationalCertStatusEnum::FabricConflict,
+                FailSafeErrorCode::InvalidNoc => NodeOperationalCertStatusEnum::InvalidNOC,
+                FailSafeErrorCode::InvalidPublicKey => {
+                    NodeOperationalCertStatusEnum::InvalidPublicKey
+                }
+                FailSafeErrorCode::InvalidAdminSubject => {
+                    NodeOperationalCertStatusEnum::InvalidAdminSubject
+                }
+                FailSafeErrorCode::MissingCsr => NodeOperationalCertStatusEnum::MissingCsr,
+                // Also `OutOfSequence`, e.g. a second `AddNOC` in the same
+                // fail-safe: per the spec it is answered with the IM status
+                // `CONSTRAINT_ERROR`
+                _ => return Self::Other(err.into()),
+            })
+        }
+    }
 }
 
-impl NodeOperationalCertStatusMap for NodeOperationalCertStatusEnum {
-    fn map(result: Result<(), Error>) -> Result<Self, Error> {
-        match result {
-            Ok(()) => Ok(Self::OK),
-            Err(err) => match err.code() {
-                ErrorCode::NocFabricTableFull => Ok(Self::TableFull),
-                ErrorCode::NocInvalidFabricIndex => Ok(Self::InvalidFabricIndex),
-                ErrorCode::NocFabricConflict => Ok(Self::FabricConflict),
-                ErrorCode::NocLabelConflict => Ok(Self::LabelConflict),
-                ErrorCode::NocInvalidNoc => Ok(Self::InvalidNOC),
-                ErrorCode::NocInvalidPublicKey => Ok(Self::InvalidPublicKey),
-                ErrorCode::NocInvalidAdminSubject => Ok(Self::InvalidAdminSubject),
-                ErrorCode::NocMissingCsr => Ok(Self::MissingCsr),
-                // Bare `ConstraintError` from `FailSafe::check_state`
-                // (e.g. "AddNOC received twice in the same fail-safe
-                // context", spec) is reported as an
-                // IM-level status code per the spec, not as a
-                // `NodeOperationalCertStatusEnum` cluster status — let it
-                // propagate.
-                _ => Err(err),
-            },
+impl From<FabricError> for CmdError<NodeOperationalCertStatusEnum> {
+    rs_matter_utils::__error_track_caller! {
+        fn from(err: FabricError) -> Self {
+            FailSafeError::from(err).into()
         }
     }
 }
@@ -99,10 +109,12 @@ impl<'a> NocHandler<'a> {
         attest_element: &mut WriteBuf,
         attest_challenge: AttChallengeRef<'_>,
         signature: &mut CanonPkcSignature,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let dac_key = crypto.secret_key(dev_att.dac_priv_key())?;
 
-        attest_element.copy_from_slice(attest_challenge.access())?;
+        attest_element
+            .copy_from_slice(attest_challenge.access())
+            .map_err(|_| ImStatusErrorCode::Failure)?;
         dac_key.sign(attest_element.as_slice(), signature)?;
 
         Ok(())
@@ -124,11 +136,11 @@ impl ClusterHandler for NocHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<NOCStructArrayBuilder<P>, NOCStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         fn read_into<P: TLVBuilderParent>(
             fabric: &Fabric,
             builder: NOCStructBuilder<P>,
-        ) -> Result<P, Error> {
+        ) -> Result<P, DmError> {
             Ok(builder
                 .noc(Octets::new(fabric.noc()))?
                 .icac(Nullable::new(
@@ -168,7 +180,7 @@ impl ClusterHandler for NocHandler<'_> {
                     if let Some(fabric) = fabrics.nth(index as _) {
                         read_into(fabric, builder)
                     } else {
-                        Err(ErrorCode::ConstraintError.into())
+                        Err(ImStatusErrorCode::ConstraintError.into())
                     }
                 }
                 ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
@@ -183,16 +195,20 @@ impl ClusterHandler for NocHandler<'_> {
             FabricDescriptorStructArrayBuilder<P>,
             FabricDescriptorStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         fn read_into<P: TLVBuilderParent>(
             fabric: &Fabric,
             builder: FabricDescriptorStructBuilder<P>,
-        ) -> Result<P, Error> {
+        ) -> Result<P, DmError> {
             // Empty `root_ca` might happen in the E2E tests
             let root_ca_cert = CertRef::new(TLVElement::new(fabric.root_ca()));
 
             Ok(builder
-                .root_public_key(Octets::new(root_ca_cert.pubkey()?))?
+                .root_public_key(Octets::new(
+                    root_ca_cert
+                        .pubkey()
+                        .map_err(|_| ImStatusErrorCode::Failure)?,
+                ))?
                 .vendor_id(fabric.vendor_id())?
                 .fabric_id(fabric.fabric_id())?
                 .node_id(fabric.node_id())?
@@ -227,7 +243,7 @@ impl ClusterHandler for NocHandler<'_> {
                     if let Some(fabric) = fabric {
                         read_into(fabric, builder)
                     } else {
-                        Err(ErrorCode::ConstraintError.into())
+                        Err(ImStatusErrorCode::ConstraintError.into())
                     }
                 }
                 ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
@@ -235,11 +251,11 @@ impl ClusterHandler for NocHandler<'_> {
         })
     }
 
-    fn supported_fabrics(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn supported_fabrics(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(MAX_FABRICS as u8)
     }
 
-    fn commissioned_fabrics(&self, ctx: impl ReadContext) -> Result<u8, Error> {
+    fn commissioned_fabrics(&self, ctx: impl ReadContext) -> Result<u8, DmError> {
         ctx.transaction_id()
             .with_state(self.matter, |state| Ok(state.fabrics.iter().count() as u8))
     }
@@ -248,7 +264,7 @@ impl ClusterHandler for NocHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<OctetsArrayBuilder<P>, OctetsBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         ctx.transaction_id().with_state(self.matter, |state| {
             // `TrustedRootCertificates` is a plain `list[octet_string]`, not a
             // fabric-scoped struct list, so fabric filtering does not apply
@@ -279,7 +295,7 @@ impl ClusterHandler for NocHandler<'_> {
                     if let Some(cert) = certs.nth(index as _) {
                         Ok(builder.set(Octets::new(cert))?)
                     } else {
-                        Err(ErrorCode::ConstraintError.into())
+                        Err(ImStatusErrorCode::ConstraintError.into())
                     }
                 }
                 ArrayAttributeRead::ReadNone(builder) => builder.end().map_err(Into::into),
@@ -287,7 +303,7 @@ impl ClusterHandler for NocHandler<'_> {
         })
     }
 
-    fn current_fabric_index(&self, ctx: impl ReadContext) -> Result<u8, Error> {
+    fn current_fabric_index(&self, ctx: impl ReadContext) -> Result<u8, DmError> {
         let attr = ctx.attr();
         Ok(attr.fab_idx)
     }
@@ -297,7 +313,7 @@ impl ClusterHandler for NocHandler<'_> {
         ctx: impl InvokeContext,
         request: AttestationRequestRequest<'_>,
         response: AttestationResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Got Attestation Request");
 
         // Per Matter Core spec, the `AttestationNonce` field MUST
@@ -306,7 +322,7 @@ impl ClusterHandler for NocHandler<'_> {
         const ATTESTATION_NONCE_LEN: usize = 32;
 
         if request.attestation_nonce()?.0.len() != ATTESTATION_NONCE_LEN {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         ctx.transaction_id().with_state(self.matter, |state| {
@@ -349,11 +365,11 @@ impl ClusterHandler for NocHandler<'_> {
                     ctx.crypto(),
                     dev_att,
                     &mut wb,
-                    sess.get_att_challenge().ok_or(ErrorCode::InvalidState)?,
+                    sess.get_att_challenge().ok_or(ImStatusErrorCode::Failure)?,
                     signature,
                 )?;
 
-                Ok::<_, Error>(len)
+                Ok::<_, DmError>(len)
             })?;
 
             writer.str(&TLVTag::Context(1), signature.access())?;
@@ -369,7 +385,7 @@ impl ClusterHandler for NocHandler<'_> {
         _ctx: impl InvokeContext,
         request: CertificateChainRequestRequest<'_>,
         response: CertificateChainResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Got Cert Chain Request");
 
         // Switch to raw writer for the response
@@ -401,7 +417,7 @@ impl ClusterHandler for NocHandler<'_> {
         ctx: impl InvokeContext,
         request: CSRRequestRequest<'_>,
         response: CSRResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Got CSR Request");
 
         // Per Matter Core spec, the `CSRNonce` field MUST be
@@ -410,7 +426,7 @@ impl ClusterHandler for NocHandler<'_> {
         const CSR_NONCE_LEN: usize = 32;
 
         if request.csr_nonce()?.0.len() != CSR_NONCE_LEN {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         let is_for_update_noc = request.is_for_update_noc()?.unwrap_or(false);
@@ -424,7 +440,7 @@ impl ClusterHandler for NocHandler<'_> {
             // PASE is rejected with IM `INVALID_COMMAND` rather than
             // bubbling up the generic auth failure as `Failure`.
             if is_for_update_noc && !matches!(sess.get_session_mode(), SessionMode::Case { .. }) {
-                return Err(ErrorCode::InvalidCommand.into());
+                return Err(ImStatusErrorCode::InvalidCommand.into());
             }
 
             let secret_key = if is_for_update_noc {
@@ -453,7 +469,7 @@ impl ClusterHandler for NocHandler<'_> {
                 let mut wb = WriteBuf::new(buf);
 
                 wb.start_struct(&TLVTag::Anonymous)?;
-                wb.str_cb(&TLVTag::Context(1), |buf| -> Result<_, Error> {
+                wb.str_cb(&TLVTag::Context(1), |buf| -> Result<_, DmError> {
                     Ok(ctx.crypto().secret_key(secret_key)?.csr(buf)?.len())
                 })?;
                 wb.str(&TLVTag::Context(2), request.csr_nonce()?.0)?;
@@ -465,11 +481,11 @@ impl ClusterHandler for NocHandler<'_> {
                     ctx.crypto(),
                     self.matter.dev_att(),
                     &mut wb,
-                    sess.get_att_challenge().ok_or(ErrorCode::InvalidState)?,
+                    sess.get_att_challenge().ok_or(ImStatusErrorCode::Failure)?,
                     signature,
                 )?;
 
-                Ok::<_, Error>(len)
+                Ok::<_, DmError>(len)
             })?;
 
             writer.str(&TLVTag::Context(1), signature.access())?;
@@ -485,7 +501,7 @@ impl ClusterHandler for NocHandler<'_> {
         ctx: impl InvokeContext,
         request: AddNOCRequest<'_>,
         mut response: NOCResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Got Add NOC Request");
 
         let icac = request
@@ -505,10 +521,8 @@ impl ClusterHandler for NocHandler<'_> {
 
         let buf = response.writer().available_space();
 
-        let status = NodeOperationalCertStatusEnum::map(GenCommHandler::with_armed_failsafe(
-            self.matter,
-            &ctx,
-            |state, mut notify_mdns| {
+        let status = CmdError::status(
+            GenCommHandler::with_armed_failsafe(self.matter, &ctx, |state, mut notify_mdns| {
                 let sess = ctx.transaction_id().session(state.sessions);
 
                 let fabric = state.failsafe.add_noc(
@@ -554,8 +568,9 @@ impl ClusterHandler for NocHandler<'_> {
                 admin_acl_entry = captured_admin_entry;
 
                 Ok(())
-            },
-        ));
+            }),
+            NodeOperationalCertStatusEnum::OK,
+        );
 
         // Broadcast `LifecycleOp::FabricRemoval` for a fabric the rollback
         // scopeguard just removed - on both the mapped-status and the
@@ -597,7 +612,7 @@ impl ClusterHandler for NocHandler<'_> {
         ctx: impl InvokeContext,
         request: UpdateNOCRequest<'_>,
         mut response: NOCResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Got Update NOC Request");
 
         let icac = request
@@ -608,10 +623,8 @@ impl ClusterHandler for NocHandler<'_> {
 
         let buf = response.writer().available_space();
 
-        let status = NodeOperationalCertStatusEnum::map(GenCommHandler::with_armed_failsafe(
-            self.matter,
-            &ctx,
-            |state, notify_mdns| {
+        let status = CmdError::status(
+            GenCommHandler::with_armed_failsafe(self.matter, &ctx, |state, notify_mdns| {
                 let sess = ctx.transaction_id().session(state.sessions);
 
                 state.failsafe.update_noc(
@@ -626,8 +639,9 @@ impl ClusterHandler for NocHandler<'_> {
                 )?;
 
                 Ok(())
-            },
-        ))?;
+            }),
+            NodeOperationalCertStatusEnum::OK,
+        )?;
 
         // UpdateNOC mutates the NOCs / Fabrics lists for the calling fabric
         ctx.notify_own_cluster_changed();
@@ -644,14 +658,13 @@ impl ClusterHandler for NocHandler<'_> {
         ctx: impl InvokeContext,
         request: UpdateFabricLabelRequest<'_>,
         response: NOCResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Got Update Fabric Label Request: {:?}", request.label());
 
         let mut updated_fab_idx = None;
 
-        let status = NodeOperationalCertStatusEnum::map(ctx.transaction_id().with_state(
-            self.matter,
-            |state| {
+        let status = CmdError::status(
+            ctx.transaction_id().with_state(self.matter, |state| {
                 let sess = ctx.transaction_id().session(state.sessions);
 
                 // `UpdateFabricLabel` is fabric-scoped and the IM access-control
@@ -664,15 +677,16 @@ impl ClusterHandler for NocHandler<'_> {
                 // Pase as long as fab_idx > 0; the `accessing_fab_idx()` helper
                 // returns 0 only for plain-text / un-upgraded PASE.
                 let fab_idx = NonZeroU8::new(sess.get_local_fabric_idx())
-                    .ok_or(ErrorCode::GennCommInvalidAuthentication)?;
+                    .ok_or_else(|| DmError::from(ImStatusErrorCode::Failure))?;
 
                 let fabric = state.fabrics.update_label(fab_idx, request.label()?)?;
 
                 updated_fab_idx = Some(fabric.fab_idx().get());
 
                 Ok(())
-            },
-        ))?;
+            }),
+            NodeOperationalCertStatusEnum::OK,
+        )?;
 
         // UpdateFabricLabel mutates the Fabrics list
         ctx.notify_own_cluster_changed();
@@ -689,10 +703,11 @@ impl ClusterHandler for NocHandler<'_> {
         ctx: impl InvokeContext,
         request: RemoveFabricRequest<'_>,
         response: NOCResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Got Remove Fabric Request");
 
-        let fab_idx = NonZeroU8::new(request.fabric_index()?).ok_or(ErrorCode::ConstraintError)?;
+        let fab_idx =
+            NonZeroU8::new(request.fabric_index()?).ok_or(ImStatusErrorCode::ConstraintError)?;
 
         // If our own session is running on the fabric being removed, it is
         // expired rather than removed at once, so that the response can be
@@ -727,7 +742,7 @@ impl ClusterHandler for NocHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: AddTrustedRootCertificateRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         info!("Got Add Trusted Root Cert Request");
 
         // Self-signature validation in `add_trusted_root_cert` re-encodes the
@@ -757,7 +772,7 @@ impl ClusterHandler for NocHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: SetVIDVerificationStatementRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         info!("Got Set VID Verification Statement Request");
 
         let vendor_id = request.vendor_id()?;
@@ -768,7 +783,7 @@ impl ClusterHandler for NocHandler<'_> {
         // least one field must be present, otherwise the command SHALL
         // be rejected with `INVALID_COMMAND`.
         if vendor_id.is_none() && vvs.is_none() && vvsc.is_none() {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         // Per Matter Core spec, valid VendorIDs are
@@ -776,7 +791,7 @@ impl ClusterHandler for NocHandler<'_> {
         // values not allowed for SetVIDVerificationStatement.
         if let Some(vid) = vendor_id {
             if vid == 0 || vid > 0xFFF4 {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
         }
 
@@ -785,7 +800,7 @@ impl ClusterHandler for NocHandler<'_> {
         // bytes (cluster XML: `length="85" minLength="85"`).
         if let Some(s) = &vvs {
             if !s.0.is_empty() && s.0.len() != crate::fabric::VID_VERIFICATION_STATEMENT_LEN {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
         }
 
@@ -795,11 +810,12 @@ impl ClusterHandler for NocHandler<'_> {
         // clears the existing one.
         if let Some(v) = &vvsc {
             if v.0.len() > crate::cert::MAX_CERT_TLV_LEN {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
         }
 
-        let fab_idx = NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ErrorCode::UnsupportedAccess)?;
+        let fab_idx =
+            NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess)?;
 
         let mut persist = FabricPersist::new(ctx.kv());
 
@@ -813,7 +829,7 @@ impl ClusterHandler for NocHandler<'_> {
             // that already carries an ICAC.
             if let Some(v) = &vvsc {
                 if !v.0.is_empty() && !fabric.icac().is_empty() {
-                    return Err(ErrorCode::InvalidCommand.into());
+                    return Err(ImStatusErrorCode::InvalidCommand.into());
                 }
             }
 
@@ -839,7 +855,7 @@ impl ClusterHandler for NocHandler<'_> {
                 persist.store(fabric)?;
             }
 
-            Ok(())
+            Ok::<_, DmError>(())
         })?;
 
         persist.run()?;
@@ -856,7 +872,7 @@ impl ClusterHandler for NocHandler<'_> {
         ctx: impl InvokeContext,
         request: SignVIDVerificationRequestRequest<'_>,
         mut response: SignVIDVerificationResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Got Sign VID Verification Request");
 
         // Spec: `FabricIndex` must be in [1..254];
@@ -864,34 +880,35 @@ impl ClusterHandler for NocHandler<'_> {
         let fab_idx_raw = request.fabric_index()?;
         let fab_idx = NonZeroU8::new(fab_idx_raw)
             .filter(|fi| fi.get() != u8::MAX)
-            .ok_or(ErrorCode::ConstraintError)?;
+            .ok_or(ImStatusErrorCode::ConstraintError)?;
 
         // `ClientChallenge` is fixed at 32 octets per cluster XML
         // (`length="32" minLength="32"`). Anything else is a
         // `CONSTRAINT_ERROR`.
         let client_challenge = request.client_challenge()?.0;
         if client_challenge.len() != VID_VERIFY_CLIENT_CHALLENGE_LEN {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         ctx.transaction_id().with_state(self.matter, |state| {
             let sess = ctx.transaction_id().session(state.sessions);
-            let attestation_challenge = sess.get_att_challenge().ok_or(ErrorCode::InvalidState)?;
+            let attestation_challenge =
+                sess.get_att_challenge().ok_or(ImStatusErrorCode::Failure)?;
             let attestation_challenge_bytes: [u8; ATT_CHALLENGE_LEN] =
                 *attestation_challenge.access();
 
             let fabric = state
                 .fabrics
                 .get(fab_idx)
-                .ok_or(ErrorCode::ConstraintError)?;
+                .ok_or(ImStatusErrorCode::ConstraintError)?;
 
             // Build VendorFabricBindingMessage (Matter Core spec):
             //   1B fabric_binding_version || 65B root_pub_key
             //   || 8B fabric_id BE || 2B vendor_id BE
             let root_ref = CertRef::new(TLVElement::new(fabric.root_ca()));
-            let root_pub_key = root_ref.pubkey()?;
+            let root_pub_key = root_ref.pubkey().map_err(|_| ImStatusErrorCode::Failure)?;
             if root_pub_key.len() != PKC_CANON_PUBLIC_KEY_LEN {
-                return Err(ErrorCode::InvalidData.into());
+                return Err(ImStatusErrorCode::Failure.into());
             }
 
             let fabric_id_be = fabric.fabric_id().to_be_bytes();
@@ -959,3 +976,73 @@ const FABRIC_BINDING_VERSION_1: u8 = 1;
 /// `ClientChallenge` is fixed at 32 octets (cluster XML
 /// `length="32" minLength="32"` on `SignVIDVerificationRequest`).
 const VID_VERIFY_CLIENT_CHALLENGE_LEN: usize = 32;
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use crate::dm::DmErrorCode;
+
+    use super::*;
+
+    #[test]
+    fn failsafe_errors_are_answered_as_the_cluster_defines() {
+        let status = |code: FailSafeErrorCode| {
+            CmdError::status(
+                Err(FailSafeError::new(code).into()),
+                NodeOperationalCertStatusEnum::OK,
+            )
+            .map_err(|err| err.code())
+        };
+
+        for (code, expected) in [
+            (
+                FailSafeErrorCode::Fabric(FabricErrorCode::FabricTableFull),
+                NodeOperationalCertStatusEnum::TableFull,
+            ),
+            (
+                FailSafeErrorCode::ArmedForOtherFabric,
+                NodeOperationalCertStatusEnum::InvalidFabricIndex,
+            ),
+            (
+                FailSafeErrorCode::Fabric(FabricErrorCode::LabelConflict),
+                NodeOperationalCertStatusEnum::LabelConflict,
+            ),
+            (
+                FailSafeErrorCode::FabricConflict,
+                NodeOperationalCertStatusEnum::FabricConflict,
+            ),
+            (
+                FailSafeErrorCode::InvalidNoc,
+                NodeOperationalCertStatusEnum::InvalidNOC,
+            ),
+            (
+                FailSafeErrorCode::InvalidPublicKey,
+                NodeOperationalCertStatusEnum::InvalidPublicKey,
+            ),
+            (
+                FailSafeErrorCode::InvalidAdminSubject,
+                NodeOperationalCertStatusEnum::InvalidAdminSubject,
+            ),
+            (
+                FailSafeErrorCode::MissingCsr,
+                NodeOperationalCertStatusEnum::MissingCsr,
+            ),
+        ] {
+            assert_eq!(status(code), Ok(expected), "{code:?}");
+        }
+
+        // Answered with an IM status
+        for (code, expected) in [
+            (
+                FailSafeErrorCode::OutOfSequence,
+                ImStatusErrorCode::ConstraintError,
+            ),
+            (
+                FailSafeErrorCode::FailSafeRequired,
+                ImStatusErrorCode::FailSafeRequired,
+            ),
+        ] {
+            assert_eq!(status(code), Err(DmErrorCode::Status(expected)), "{code:?}");
+        }
+    }
+}

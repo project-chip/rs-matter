@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -25,10 +25,10 @@ use core::fmt::Debug;
 use bitflags::bitflags;
 
 use crate::dm::{
-    ArrayAttributeRead, Attribute, Cluster, Command, Dataver, Event, InvokeContext, Quality,
-    ReadContext,
+    ArrayAttributeRead, Attribute, Cluster, Command, Dataver, DmError, Event, InvokeContext,
+    Quality, ReadContext,
 };
-use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{
     FromTLV, Nullable, NullableBuilder, Octets, OctetsBuilder, TLVBuilderParent, ToTLV,
     ToTLVArrayBuilder, ToTLVBuilder, Utf8StrBuilder,
@@ -124,7 +124,7 @@ impl NeighborTable {
     fn read_into<P: TLVBuilderParent>(
         &self,
         builder: NeighborTableStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder
             .ext_address(self.ext_address)?
             .age(self.age)?
@@ -165,7 +165,7 @@ impl RouteTable {
     fn read_into<P: TLVBuilderParent>(
         &self,
         builder: RouteTableStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder
             .ext_address(self.ext_address)?
             .rloc_16(self.rloc16)?
@@ -212,7 +212,7 @@ impl OperationalDatasetComponents {
     fn read_into<P: TLVBuilderParent>(
         &self,
         builder: OperationalDatasetComponentsBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder
             .active_timestamp_present(self.active_timestamp_present)?
             .pending_timestamp_present(self.pending_timestamp_present)?
@@ -235,104 +235,104 @@ impl OperationalDatasetComponents {
 /// The names of the methods in this trait are matching 1:1 the mandatory attributes of the
 /// Thread Network Diagnostics Cluster.
 pub trait ThreadDiag: WirelessDiag {
-    fn channel(&self) -> Result<Option<u16>, Error> {
+    fn channel(&self) -> Result<Option<u16>, DmError> {
         Ok(None)
     }
 
-    fn routing_role(&self) -> Result<Option<RoutingRoleEnum>, Error> {
+    fn routing_role(&self) -> Result<Option<RoutingRoleEnum>, DmError> {
         Ok(None)
     }
 
     fn network_name(
         &self,
-        f: &mut dyn FnMut(Option<&str>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&str>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(None)
     }
 
-    fn pan_id(&self) -> Result<Option<u16>, Error> {
+    fn pan_id(&self) -> Result<Option<u16>, DmError> {
         Ok(None)
     }
 
-    fn extended_pan_id(&self) -> Result<Option<u64>, Error> {
+    fn extended_pan_id(&self) -> Result<Option<u64>, DmError> {
         Ok(None)
     }
 
     #[allow(clippy::type_complexity)]
     fn mesh_local_prefix(
         &self,
-        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(None)
     }
 
     fn neighbor_table(
         &self,
-        _f: &mut dyn FnMut(&NeighborTable) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        _f: &mut dyn FnMut(&NeighborTable) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         Ok(())
     }
 
     fn route_table(
         &self,
-        _f: &mut dyn FnMut(&RouteTable) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        _f: &mut dyn FnMut(&RouteTable) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         Ok(())
     }
 
-    fn partition_id(&self) -> Result<Option<u32>, Error> {
+    fn partition_id(&self) -> Result<Option<u32>, DmError> {
         Ok(None)
     }
 
-    fn weighting(&self) -> Result<Option<u16>, Error> {
+    fn weighting(&self) -> Result<Option<u16>, DmError> {
         Ok(None)
     }
 
-    fn data_version(&self) -> Result<Option<u16>, Error> {
+    fn data_version(&self) -> Result<Option<u16>, DmError> {
         Ok(None)
     }
 
-    fn stable_data_version(&self) -> Result<Option<u16>, Error> {
+    fn stable_data_version(&self) -> Result<Option<u16>, DmError> {
         Ok(None)
     }
 
-    fn leader_router_id(&self) -> Result<Option<u8>, Error> {
+    fn leader_router_id(&self) -> Result<Option<u8>, DmError> {
         Ok(None)
     }
 
-    fn ext_address(&self) -> Result<Option<u64>, Error> {
+    fn ext_address(&self) -> Result<Option<u64>, DmError> {
         Ok(None)
     }
 
-    fn rloc_16(&self) -> Result<Option<u16>, Error> {
+    fn rloc_16(&self) -> Result<Option<u16>, DmError> {
         Ok(None)
     }
 
-    fn security_policy(&self) -> Result<Option<SecurityPolicy>, Error> {
+    fn security_policy(&self) -> Result<Option<SecurityPolicy>, DmError> {
         Ok(None)
     }
 
     #[allow(clippy::type_complexity)]
     fn channel_page0_mask(
         &self,
-        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(None)
     }
 
     #[allow(clippy::type_complexity)]
     fn operational_dataset_components(
         &self,
-        f: &mut dyn FnMut(Option<&OperationalDatasetComponents>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&OperationalDatasetComponents>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(None)
     }
 
     #[allow(clippy::type_complexity)]
     fn active_network_faults_list(
         &self,
-        _f: &mut dyn FnMut(NetworkFaultEnum) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        _f: &mut dyn FnMut(NetworkFaultEnum) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         Ok(())
     }
 
@@ -346,8 +346,8 @@ pub trait ThreadDiag: WirelessDiag {
     #[allow(clippy::type_complexity)]
     fn mac_counters(
         &self,
-        f: &mut dyn FnMut(Option<&MacCounters>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&MacCounters>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(None)
     }
 
@@ -357,33 +357,33 @@ pub trait ThreadDiag: WirelessDiag {
     #[allow(clippy::type_complexity)]
     fn mle_counters(
         &self,
-        f: &mut dyn FnMut(Option<&MleCounters>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&MleCounters>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(None)
     }
 
     /// The `OverrunCount` attribute (the `ErrorCounts` feature set)
-    fn overrun_count(&self) -> Result<u64, Error> {
+    fn overrun_count(&self) -> Result<u64, DmError> {
         Ok(0)
     }
 
     /// Reset `OverrunCount` to 0
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         Ok(())
     }
 
     /// The Active Timestamp of the Operational Dataset
-    fn active_timestamp(&self) -> Result<Option<u64>, Error> {
+    fn active_timestamp(&self) -> Result<Option<u64>, DmError> {
         Ok(None)
     }
 
     /// The Pending Timestamp of the Operational Dataset
-    fn pending_timestamp(&self) -> Result<Option<u64>, Error> {
+    fn pending_timestamp(&self) -> Result<Option<u64>, DmError> {
         Ok(None)
     }
 
     /// The Delay Timer of the Operational Dataset
-    fn delay(&self) -> Result<Option<u32>, Error> {
+    fn delay(&self) -> Result<Option<u32>, DmError> {
         Ok(None)
     }
 }
@@ -394,132 +394,132 @@ where
 {
     fn mac_counters(
         &self,
-        f: &mut dyn FnMut(Option<&MacCounters>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&MacCounters>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).mac_counters(f)
     }
 
     fn mle_counters(
         &self,
-        f: &mut dyn FnMut(Option<&MleCounters>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&MleCounters>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).mle_counters(f)
     }
 
-    fn overrun_count(&self) -> Result<u64, Error> {
+    fn overrun_count(&self) -> Result<u64, DmError> {
         (*self).overrun_count()
     }
 
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         (*self).reset_counts()
     }
 
-    fn active_timestamp(&self) -> Result<Option<u64>, Error> {
+    fn active_timestamp(&self) -> Result<Option<u64>, DmError> {
         (*self).active_timestamp()
     }
 
-    fn pending_timestamp(&self) -> Result<Option<u64>, Error> {
+    fn pending_timestamp(&self) -> Result<Option<u64>, DmError> {
         (*self).pending_timestamp()
     }
 
-    fn delay(&self) -> Result<Option<u32>, Error> {
+    fn delay(&self) -> Result<Option<u32>, DmError> {
         (*self).delay()
     }
 
-    fn channel(&self) -> Result<Option<u16>, Error> {
+    fn channel(&self) -> Result<Option<u16>, DmError> {
         (*self).channel()
     }
 
-    fn routing_role(&self) -> Result<Option<RoutingRoleEnum>, Error> {
+    fn routing_role(&self) -> Result<Option<RoutingRoleEnum>, DmError> {
         (*self).routing_role()
     }
 
     fn network_name(
         &self,
-        f: &mut dyn FnMut(Option<&str>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&str>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).network_name(f)
     }
 
-    fn pan_id(&self) -> Result<Option<u16>, Error> {
+    fn pan_id(&self) -> Result<Option<u16>, DmError> {
         (*self).pan_id()
     }
 
-    fn extended_pan_id(&self) -> Result<Option<u64>, Error> {
+    fn extended_pan_id(&self) -> Result<Option<u64>, DmError> {
         (*self).extended_pan_id()
     }
 
     fn mesh_local_prefix(
         &self,
-        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).mesh_local_prefix(f)
     }
 
     fn neighbor_table(
         &self,
-        f: &mut dyn FnMut(&NeighborTable) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(&NeighborTable) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).neighbor_table(f)
     }
 
     fn route_table(
         &self,
-        f: &mut dyn FnMut(&RouteTable) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(&RouteTable) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).route_table(f)
     }
 
-    fn partition_id(&self) -> Result<Option<u32>, Error> {
+    fn partition_id(&self) -> Result<Option<u32>, DmError> {
         (*self).partition_id()
     }
 
-    fn weighting(&self) -> Result<Option<u16>, Error> {
+    fn weighting(&self) -> Result<Option<u16>, DmError> {
         (*self).weighting()
     }
 
-    fn data_version(&self) -> Result<Option<u16>, Error> {
+    fn data_version(&self) -> Result<Option<u16>, DmError> {
         (*self).data_version()
     }
 
-    fn stable_data_version(&self) -> Result<Option<u16>, Error> {
+    fn stable_data_version(&self) -> Result<Option<u16>, DmError> {
         (*self).stable_data_version()
     }
 
-    fn leader_router_id(&self) -> Result<Option<u8>, Error> {
+    fn leader_router_id(&self) -> Result<Option<u8>, DmError> {
         (*self).leader_router_id()
     }
 
-    fn ext_address(&self) -> Result<Option<u64>, Error> {
+    fn ext_address(&self) -> Result<Option<u64>, DmError> {
         (*self).ext_address()
     }
 
-    fn rloc_16(&self) -> Result<Option<u16>, Error> {
+    fn rloc_16(&self) -> Result<Option<u16>, DmError> {
         (*self).rloc_16()
     }
 
-    fn security_policy(&self) -> Result<Option<SecurityPolicy>, Error> {
+    fn security_policy(&self) -> Result<Option<SecurityPolicy>, DmError> {
         (*self).security_policy()
     }
 
     fn channel_page0_mask(
         &self,
-        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).channel_page0_mask(f)
     }
 
     fn operational_dataset_components(
         &self,
-        f: &mut dyn FnMut(Option<&OperationalDatasetComponents>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&OperationalDatasetComponents>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).operational_dataset_components(f)
     }
 
     fn active_network_faults_list(
         &self,
-        f: &mut dyn FnMut(NetworkFaultEnum) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(NetworkFaultEnum) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).active_network_faults_list(f)
     }
 }
@@ -626,7 +626,7 @@ impl<'a> ThreadDiagHandler<'a> {
 
     /// Read one MAC counter off the wrapped [`ThreadDiag`]'s (lent) snapshot;
     /// 0 when the backend does not track the counters (or this particular one).
-    fn counter(&self, pick: impl FnOnce(&MacCounters) -> Option<u32>) -> Result<u32, Error> {
+    fn counter(&self, pick: impl FnOnce(&MacCounters) -> Option<u32>) -> Result<u32, DmError> {
         let mut pick = Some(pick);
         let mut value = None;
 
@@ -643,7 +643,7 @@ impl<'a> ThreadDiagHandler<'a> {
 
     /// Read one MLE counter off the wrapped [`ThreadDiag`]'s (lent) snapshot;
     /// 0 when the backend does not track the counters.
-    fn mle_counter(&self, pick: impl FnOnce(&MleCounters) -> u16) -> Result<u16, Error> {
+    fn mle_counter(&self, pick: impl FnOnce(&MleCounters) -> u16) -> Result<u16, DmError> {
         let mut pick = Some(pick);
         let mut value = None;
 
@@ -675,11 +675,11 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
         self.dataver.changed();
     }
 
-    fn channel(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn channel(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::new(self.diag.channel()?))
     }
 
-    fn routing_role(&self, _ctx: impl ReadContext) -> Result<Nullable<RoutingRoleEnum>, Error> {
+    fn routing_role(&self, _ctx: impl ReadContext) -> Result<Nullable<RoutingRoleEnum>, DmError> {
         Ok(Nullable::new(self.diag.routing_role()?))
     }
 
@@ -687,7 +687,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, Utf8StrBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let mut builder = Some(builder);
         let mut parent = None;
 
@@ -704,11 +704,11 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
         Ok(unwrap!(parent))
     }
 
-    fn pan_id(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn pan_id(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::new(self.diag.pan_id()?))
     }
 
-    fn extended_pan_id(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, Error> {
+    fn extended_pan_id(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, DmError> {
         Ok(Nullable::new(self.diag.extended_pan_id()?))
     }
 
@@ -716,7 +716,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, OctetsBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let mut builder = Some(builder);
         let mut parent = None;
 
@@ -744,7 +744,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
             NeighborTableStructArrayBuilder<P>,
             NeighborTableStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(builder) => {
                 let mut builder = Some(builder);
@@ -775,7 +775,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
                 if let Some(parent) = parent {
                     Ok(parent)
                 } else {
-                    Err(ErrorCode::ConstraintError.into())
+                    Err(ImStatusErrorCode::ConstraintError.into())
                 }
             }
             ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
@@ -786,7 +786,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<RouteTableStructArrayBuilder<P>, RouteTableStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(builder) => {
                 let mut builder = Some(builder);
@@ -817,30 +817,30 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
                 if let Some(parent) = parent {
                     Ok(parent)
                 } else {
-                    Err(ErrorCode::ConstraintError.into())
+                    Err(ImStatusErrorCode::ConstraintError.into())
                 }
             }
             ArrayAttributeRead::ReadNone(builder) => Ok(builder.end()?),
         }
     }
 
-    fn partition_id(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, Error> {
+    fn partition_id(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, DmError> {
         Ok(Nullable::new(self.diag.partition_id()?))
     }
 
-    fn weighting(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn weighting(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::new(self.diag.weighting()?))
     }
 
-    fn data_version(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn data_version(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::new(self.diag.data_version()?))
     }
 
-    fn stable_data_version(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn stable_data_version(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::new(self.diag.stable_data_version()?))
     }
 
-    fn leader_router_id(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, Error> {
+    fn leader_router_id(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, DmError> {
         Ok(Nullable::new(self.diag.leader_router_id()?))
     }
 
@@ -848,7 +848,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, SecurityPolicyBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let security_policy = self.diag.security_policy()?;
         if let Some(security_policy) = security_policy {
             Ok(builder
@@ -865,7 +865,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, OctetsBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let mut builder = Some(builder);
         let mut parent = None;
 
@@ -886,7 +886,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: NullableBuilder<P, OperationalDatasetComponentsBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let mut builder = Some(builder);
         let mut parent = None;
 
@@ -910,7 +910,7 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
             ToTLVArrayBuilder<P, NetworkFaultEnum>,
             ToTLVBuilder<P, NetworkFaultEnum>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(builder) => {
                 let mut builder = Some(builder);
@@ -941,208 +941,211 @@ impl ClusterHandler for ThreadDiagHandler<'_> {
                 if let Some(parent) = parent {
                     Ok(parent)
                 } else {
-                    Err(ErrorCode::ConstraintError.into())
+                    Err(ImStatusErrorCode::ConstraintError.into())
                 }
             }
             ArrayAttributeRead::ReadNone(builder) => builder.end().map_err(Into::into),
         }
     }
-    fn ext_address(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, Error> {
+    fn ext_address(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, DmError> {
         Ok(Nullable::new(self.diag.ext_address()?))
     }
 
-    fn rloc_16(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn rloc_16(&self, _ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::new(self.diag.rloc_16()?))
     }
 
     // The MAC counter attributes (`MACCounts` feature set), all served off
     // one `ThreadDiag::mac_counters` snapshot.
 
-    fn tx_total_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_total_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_total_count))
     }
 
-    fn tx_unicast_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_unicast_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_unicast_count))
     }
 
-    fn tx_broadcast_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_broadcast_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_broadcast_count))
     }
 
-    fn tx_ack_requested_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_ack_requested_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_ack_requested_count))
     }
 
-    fn tx_acked_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_acked_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_acked_count))
     }
 
-    fn tx_no_ack_requested_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_no_ack_requested_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_no_ack_requested_count))
     }
 
-    fn tx_data_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_data_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_data_count))
     }
 
-    fn tx_data_poll_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_data_poll_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_data_poll_count))
     }
 
-    fn tx_beacon_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_beacon_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_beacon_count))
     }
 
-    fn tx_beacon_request_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_beacon_request_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_beacon_request_count))
     }
 
-    fn tx_other_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_other_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_other_count))
     }
 
-    fn tx_retry_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_retry_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_retry_count))
     }
 
-    fn tx_err_cca_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_err_cca_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_err_cca_count))
     }
 
-    fn tx_err_abort_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_err_abort_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_err_abort_count))
     }
 
-    fn tx_err_busy_channel_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_err_busy_channel_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.tx_err_busy_channel_count))
     }
 
-    fn rx_total_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_total_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_total_count))
     }
 
-    fn rx_unicast_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_unicast_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_unicast_count))
     }
 
-    fn rx_broadcast_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_broadcast_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_broadcast_count))
     }
 
-    fn rx_data_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_data_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_data_count))
     }
 
-    fn rx_data_poll_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_data_poll_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_data_poll_count))
     }
 
-    fn rx_beacon_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_beacon_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_beacon_count))
     }
 
-    fn rx_beacon_request_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_beacon_request_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_beacon_request_count))
     }
 
-    fn rx_other_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_other_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_other_count))
     }
 
-    fn rx_address_filtered_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_address_filtered_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_address_filtered_count))
     }
 
-    fn rx_dest_addr_filtered_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_dest_addr_filtered_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_dest_addr_filtered_count))
     }
 
-    fn rx_duplicated_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_duplicated_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_duplicated_count))
     }
 
-    fn rx_err_no_frame_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_err_no_frame_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_err_no_frame_count))
     }
 
-    fn rx_err_unknown_neighbor_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_err_unknown_neighbor_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_err_unknown_neighbor_count))
     }
 
-    fn rx_err_invalid_src_addr_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_err_invalid_src_addr_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_err_invalid_src_addr_count))
     }
 
-    fn rx_err_sec_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_err_sec_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_err_sec_count))
     }
 
-    fn rx_err_fcs_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_err_fcs_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_err_fcs_count))
     }
 
-    fn rx_err_other_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn rx_err_other_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| Some(counters.rx_err_other_count))
     }
 
-    fn tx_direct_max_retry_expiry_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_direct_max_retry_expiry_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| counters.tx_direct_max_retry_expiry_count)
     }
 
-    fn tx_indirect_max_retry_expiry_count(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn tx_indirect_max_retry_expiry_count(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         self.counter(|counters| counters.tx_indirect_max_retry_expiry_count)
     }
 
-    fn overrun_count(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn overrun_count(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         self.diag.overrun_count()
     }
 
-    fn detached_role_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn detached_role_count(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         self.mle_counter(|counters| counters.detached_role_count)
     }
 
-    fn child_role_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn child_role_count(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         self.mle_counter(|counters| counters.child_role_count)
     }
 
-    fn router_role_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn router_role_count(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         self.mle_counter(|counters| counters.router_role_count)
     }
 
-    fn leader_role_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn leader_role_count(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         self.mle_counter(|counters| counters.leader_role_count)
     }
 
-    fn attach_attempt_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn attach_attempt_count(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         self.mle_counter(|counters| counters.attach_attempt_count)
     }
 
-    fn partition_id_change_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn partition_id_change_count(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         self.mle_counter(|counters| counters.partition_id_change_count)
     }
 
-    fn better_partition_attach_attempt_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn better_partition_attach_attempt_count(
+        &self,
+        _ctx: impl ReadContext,
+    ) -> Result<u16, DmError> {
         self.mle_counter(|counters| counters.better_partition_attach_attempt_count)
     }
 
-    fn parent_change_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn parent_change_count(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         self.mle_counter(|counters| counters.parent_change_count)
     }
 
-    fn active_timestamp(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, Error> {
+    fn active_timestamp(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, DmError> {
         Ok(Nullable::new(self.diag.active_timestamp()?))
     }
 
-    fn pending_timestamp(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, Error> {
+    fn pending_timestamp(&self, _ctx: impl ReadContext) -> Result<Nullable<u64>, DmError> {
         Ok(Nullable::new(self.diag.pending_timestamp()?))
     }
 
-    fn delay(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, Error> {
+    fn delay(&self, _ctx: impl ReadContext) -> Result<Nullable<u32>, DmError> {
         Ok(Nullable::new(self.diag.delay()?))
     }
 
-    fn handle_reset_counts(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
+    fn handle_reset_counts(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
         self.diag.reset_counts()
     }
 }

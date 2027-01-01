@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -73,10 +73,10 @@
 
 use crate::dm::FabricIndex;
 use crate::dm::{
-    ArrayAttributeRead, Cluster, Dataver, EndptId, EventEmitter, HandlerContext, InvokeContext,
-    LifecycleOp, ReadContext,
+    ArrayAttributeRead, Cluster, Dataver, DmError, EndptId, EventEmitter, HandlerContext,
+    InvokeContext, LifecycleOp, ReadContext, RunError,
 };
-use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{TLVBuilderParent, TLVElement, TLVSequence, TLVTag, ToTLV};
 use crate::utils::storage::{Vec, WriteBuf};
 use crate::utils::sync::blocking::{CellMutex, Mutex};
@@ -118,14 +118,14 @@ pub enum PushAvError {
     InvalidInState,
 }
 
-impl From<PushAvError> for Error {
+impl From<PushAvError> for DmError {
     fn from(e: PushAvError) -> Self {
         match e {
-            PushAvError::Failure => ErrorCode::Failure.into(),
-            PushAvError::NotFound => ErrorCode::NotFound.into(),
-            PushAvError::ResourceExhausted => ErrorCode::ResourceExhausted.into(),
-            PushAvError::DynamicConstraint => ErrorCode::ConstraintError.into(),
-            PushAvError::InvalidInState => ErrorCode::InvalidInState.into(),
+            PushAvError::Failure => ImStatusErrorCode::Failure.into(),
+            PushAvError::NotFound => ImStatusErrorCode::NotFound.into(),
+            PushAvError::ResourceExhausted => ImStatusErrorCode::ResourceExhausted.into(),
+            PushAvError::DynamicConstraint => ImStatusErrorCode::ConstraintError.into(),
+            PushAvError::InvalidInState => ImStatusErrorCode::InvalidInState.into(),
         }
     }
 }
@@ -395,7 +395,7 @@ where
         trigger_type: TransportTriggerTypeEnum,
         activation_reason: Option<TriggerActivationReasonEnum>,
         cmaf_session_number: Option<u64>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let container = self.container_type(connection_id)?;
 
         PushTransportBegin::emit_for(emitter, self.endpoint_id, |event| {
@@ -420,7 +420,7 @@ where
         emitter: impl EventEmitter,
         connection_id: u16,
         cmaf_session_number: Option<u64>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let container = self.container_type(connection_id)?;
 
         PushTransportEnd::emit_for(emitter, self.endpoint_id, |event| {
@@ -436,13 +436,13 @@ where
 
     /// The container connection `connection_id` pushes, as its transport
     /// options say.
-    fn container_type(&self, connection_id: u16) -> Result<ContainerFormatEnum, Error> {
+    fn container_type(&self, connection_id: u16) -> Result<ContainerFormatEnum, DmError> {
         self.state.lock(|state| {
             let connection = state
                 .connections
                 .iter()
                 .find(|c| c.connection_id == connection_id)
-                .ok_or(ErrorCode::NotFound)?;
+                .ok_or(ImStatusErrorCode::NotFound)?;
 
             Ok(
                 TransportOptionsStruct::new(TLVElement::new(&connection.transport_options))
@@ -541,7 +541,7 @@ where
     fn capture_options(
         &self,
         options: &TransportOptionsStruct<'_>,
-    ) -> Result<Vec<u8, MAX_TRANSPORT_OPTIONS_BYTES>, Error> {
+    ) -> Result<Vec<u8, MAX_TRANSPORT_OPTIONS_BYTES>, DmError> {
         let mut buf = [0u8; MAX_TRANSPORT_OPTIONS_BYTES];
         let mut wb = WriteBuf::new(&mut buf);
         options.to_tlv(&TLVTag::Anonymous, &mut wb)?;
@@ -549,12 +549,12 @@ where
         // The options go back to the peers as they are, so all of their
         // elements must read, e.g. their strings must be valid UTF-8
         for tlv in TLVSequence(bytes).tlv_iter() {
-            tlv.map_err(|_| ErrorCode::InvalidCommand)?;
+            tlv.map_err(|_| ImStatusErrorCode::InvalidCommand)?;
         }
         let mut stored: Vec<u8, MAX_TRANSPORT_OPTIONS_BYTES> = Vec::new();
         stored
             .extend_from_slice(bytes)
-            .map_err(|_| Error::from(ErrorCode::ResourceExhausted))?;
+            .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
         Ok(stored)
     }
 }
@@ -573,7 +573,7 @@ where
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         if let LifecycleOp::FabricRemoval { fab_idx } = op {
             if self.remove_fabric_connections(fab_idx.get()) {
                 ctx.notify_attr_changed(
@@ -587,7 +587,7 @@ where
         Ok(())
     }
 
-    async fn run(&self, _ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, _ctx: impl HandlerContext) -> Result<(), RunError> {
         // Tell the hooks about the connections dropped on fabric removal. This
         // is done here because `lifecycle` is synchronous and the hooks are not.
         loop {
@@ -605,7 +605,7 @@ where
             SupportedFormatStructArrayBuilder<P>,
             SupportedFormatStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(mut b) => {
                 for f in self.config.supported_formats {
@@ -615,7 +615,7 @@ where
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(f) = self.config.supported_formats.get(idx as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 write_supported_format(b, f)
             }
@@ -630,7 +630,7 @@ where
             TransportConfigurationStructArrayBuilder<P>,
             TransportConfigurationStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let attr = ctx.attr();
         let mut snapshot: Vec<PushConnection, NC> = Vec::new();
         self.state.lock(|state| {
@@ -650,7 +650,7 @@ where
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 let Some(c) = snapshot.get(idx as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
                 write_connection(b, c)
             }
@@ -665,7 +665,7 @@ where
         ctx: impl InvokeContext,
         request: AllocatePushTransportRequest<'_>,
         response: AllocatePushTransportResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
 
@@ -674,13 +674,13 @@ where
         // Spec: URL must be non-empty.
         let url = options.url()?;
         if url.is_empty() {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // Capacity.
         let full = self.state.lock(|state| state.connections.len() >= NC);
         if full {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
 
         // Capture raw options before crossing the await boundary so
@@ -705,7 +705,7 @@ where
         });
         if !pushed {
             let _ = self.hooks.on_deallocate(connection_id).await;
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
         ctx.notify_own_attr_changed(AttributeId::CurrentConnections as _);
 
@@ -713,7 +713,7 @@ where
         let snapshot = self
             .state
             .lock(|state| state.connections.last().cloned())
-            .ok_or(Error::from(ErrorCode::Failure))?;
+            .ok_or(ImStatusErrorCode::Failure)?;
         let cfg = response.transport_configuration()?;
         Ok(write_connection(cfg, &snapshot)?.end()?)
     }
@@ -722,7 +722,7 @@ where
         &self,
         ctx: impl InvokeContext,
         request: DeallocatePushTransportRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
         let connection_id = request.connection_id()?;
@@ -734,7 +734,7 @@ where
                 .any(|c| c.connection_id == connection_id && c.fabric_index == fab_idx)
         });
         if !exists {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         }
 
         self.hooks.on_deallocate(connection_id).await?;
@@ -752,7 +752,7 @@ where
         &self,
         ctx: impl InvokeContext,
         request: ModifyPushTransportRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
         let connection_id = request.connection_id()?;
@@ -760,7 +760,7 @@ where
 
         let url = options.url()?;
         if url.is_empty() {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let exists = self.state.lock(|state| {
@@ -770,7 +770,7 @@ where
                 .any(|c| c.connection_id == connection_id && c.fabric_index == fab_idx)
         });
         if !exists {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         }
 
         let stored_options = self.capture_options(&options)?;
@@ -794,7 +794,7 @@ where
         &self,
         ctx: impl InvokeContext,
         request: SetTransportStatusRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
         let connection_id = request.connection_id()?.into_option();
@@ -809,7 +809,7 @@ where
                     .any(|c| c.connection_id == id && c.fabric_index == fab_idx)
             });
             if !owned {
-                return Err(ErrorCode::NotFound.into());
+                return Err(ImStatusErrorCode::NotFound.into());
             }
         }
 
@@ -835,7 +835,7 @@ where
         &self,
         ctx: impl InvokeContext,
         request: ManuallyTriggerTransportRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
         let connection_id = request.connection_id()?;
@@ -850,7 +850,7 @@ where
                 .any(|c| c.connection_id == connection_id && c.fabric_index == fab_idx)
         });
         if !owned {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         }
 
         self.hooks
@@ -882,7 +882,7 @@ where
         ctx: impl InvokeContext,
         request: FindTransportRequest<'_>,
         response: FindTransportResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let cmd = ctx.cmd();
         let fab_idx = cmd.fab_idx;
         let connection_id = request.connection_id()?.into_option();
@@ -905,7 +905,7 @@ where
 
         // Spec: NOT_FOUND if no matching transport.
         if snapshot.is_empty() {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         }
 
         let mut arr = response.transport_configurations()?;
@@ -919,7 +919,7 @@ where
 fn write_supported_format<P: TLVBuilderParent>(
     builder: SupportedFormatStructBuilder<P>,
     f: &SupportedFormat,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     Ok(builder
         .container_format(f.container_format)?
         .ingest_method(f.ingest_method)?
@@ -939,7 +939,7 @@ fn write_supported_format<P: TLVBuilderParent>(
 fn write_connection<P: TLVBuilderParent>(
     builder: TransportConfigurationStructBuilder<P>,
     c: &PushConnection,
-) -> Result<P, Error> {
+) -> Result<P, DmError> {
     let b = builder
         .connection_id(c.connection_id)?
         .transport_status(c.status)?;
@@ -1099,7 +1099,7 @@ mod tests {
         assert_eq!(options(b"main"), Ok(()));
         assert_eq!(
             options(&[0x93, 0x9e, b'i', b'n']),
-            Err(ErrorCode::InvalidCommand)
+            Err(ImStatusErrorCode::InvalidCommand.into())
         );
     }
 

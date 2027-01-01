@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -49,11 +49,11 @@
 //! ```
 
 use crate::dm::{
-    ArrayAttributeRead, ArrayAttributeWrite, Cluster, Dataver, EndptId, HandlerContext,
+    ArrayAttributeRead, ArrayAttributeWrite, Cluster, Dataver, DmError, EndptId, HandlerContext,
     LifecycleOp, ReadContext, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist};
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist, PersistError};
 use crate::tlv::{
     FromTLV, TLVArray, TLVBuilderParent, TLVElement, TLVTag, TLVWrite, TlvError, ToTLV, TLV,
 };
@@ -197,7 +197,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     ///
     /// Missing key (first boot, or persistence cleared) is not an
     /// error — the registry simply stays empty.
-    fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), Error> {
+    fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), PersistError> {
         let Some(loaded) =
             Persist::new(kv).load_tlv::<Vec<EndpointLabels<N>, E>>(USER_LABELS_KEY)?
         else {
@@ -221,22 +221,26 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     /// Called on factory reset via the [`LifecycleOp::FactoryReset`] lifecycle
     /// operation delivered to the [`UserLabelHandler`] instance(s) borrowing
     /// this registry.
-    fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
+    fn reset_persist<S: KvBlobStore>(
+        &self,
+        mut store: S,
+        buf: &mut [u8],
+    ) -> Result<(), PersistError> {
         self.state.lock(|state| state.clear());
 
-        Ok(store.remove(USER_LABELS_KEY, buf)?)
+        store.remove(USER_LABELS_KEY, buf)
     }
 
     /// Serialise the current registry to `ctx.kv()` under
     /// [`USER_LABELS_KEY`]. Called from every mutating handler path
     /// after the in-memory change is committed.
-    fn store_persist<C: WriteContext>(&self, ctx: &C) -> Result<(), Error> {
+    fn store_persist<C: WriteContext>(&self, ctx: &C) -> Result<(), PersistError> {
         let mut persist = Persist::new(ctx.kv());
 
         self.state
             .lock(|state| persist.store_tlv(USER_LABELS_KEY, &*state))?;
 
-        Ok(persist.run()?)
+        persist.run()
     }
 
     /// Run a closure with read-only access to the `LabelList` for
@@ -245,8 +249,8 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     fn with_entries<R>(
         &self,
         endpoint_id: EndptId,
-        f: impl FnOnce(&[LabelEntry]) -> Result<R, Error>,
-    ) -> Result<R, Error> {
+        f: impl FnOnce(&[LabelEntry]) -> Result<R, DmError>,
+    ) -> Result<R, DmError> {
         self.state.lock(
             |state| match state.iter().find(|slot| slot.endpoint_id == endpoint_id) {
                 Some(slot) => f(slot.entries.as_slice()),
@@ -265,7 +269,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
         ctx: &C,
         endpoint_id: EndptId,
         list: &TLVArray<'a, LabelStruct<'a>>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Two-pass validation: count + spec checks first, so a
         // malformed input never partially mutates the registry.
         let mut count = 0usize;
@@ -274,7 +278,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
             Self::validate_entry(&entry)?;
             count += 1;
             if count > N {
-                return Err(ErrorCode::ResourceExhausted.into());
+                return Err(ImStatusErrorCode::ResourceExhausted.into());
             }
         }
 
@@ -286,10 +290,10 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
                 let (label, value) = Self::validate_entry(&entry)?;
                 Self::push_into(&mut slot.entries, label, value)?;
             }
-            Ok::<_, Error>(())
+            Ok::<_, DmError>(())
         })?;
 
-        self.store_persist(ctx)
+        Ok(self.store_persist(ctx)?)
     }
 
     /// Append one entry to this endpoint's `LabelList`. Validates the
@@ -299,7 +303,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
         ctx: &C,
         endpoint_id: EndptId,
         entry: &LabelStruct<'a>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let (label, value) = Self::validate_entry(entry)?;
 
         self.state.lock(|state| {
@@ -307,7 +311,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
             Self::push_into(&mut slot.entries, label, value)
         })?;
 
-        self.store_persist(ctx)
+        Ok(self.store_persist(ctx)?)
     }
 
     /// Return a mutable reference to the slot for `endpoint_id`,
@@ -315,7 +319,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     fn slot_mut(
         state: &mut Vec<EndpointLabels<N>, E>,
         endpoint_id: EndptId,
-    ) -> Result<&mut EndpointLabels<N>, Error> {
+    ) -> Result<&mut EndpointLabels<N>, DmError> {
         if let Some(idx) = state.iter().position(|s| s.endpoint_id == endpoint_id) {
             return Ok(&mut state[idx]);
         }
@@ -324,7 +328,7 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
                 endpoint_id,
                 entries: Vec::new(),
             })
-            .map_err(|_| ErrorCode::ResourceExhausted)?;
+            .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
         // `push` succeeded → the new slot is the last element.
         Ok(state.last_mut().expect("just pushed"))
     }
@@ -333,22 +337,22 @@ impl<const E: usize, const N: usize> UserLabels<E, N> {
     /// Returns `ConstraintError` when the entry violates the limits —
     /// `TestUserLabelClusterConstraints` writes oversized entries and
     /// expects this exact failure mode.
-    fn validate_entry<'a>(entry: &'a LabelStruct<'a>) -> Result<(&'a str, &'a str), Error> {
+    fn validate_entry<'a>(entry: &'a LabelStruct<'a>) -> Result<(&'a str, &'a str), DmError> {
         let label = entry.label()?;
         let value = entry.value()?;
         if label.len() > MAX_LABEL_LEN || value.len() > MAX_VALUE_LEN {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         Ok((label, value))
     }
 
     /// Push a `(label, value)` pair into a bounded vec. Returns
     /// `ResourceExhausted` when the vec is full.
-    fn push_into(list: &mut Vec<LabelEntry, N>, label: &str, value: &str) -> Result<(), Error> {
-        let label = String::try_from(label).map_err(|_| ErrorCode::ConstraintError)?;
-        let value = String::try_from(value).map_err(|_| ErrorCode::ConstraintError)?;
+    fn push_into(list: &mut Vec<LabelEntry, N>, label: &str, value: &str) -> Result<(), DmError> {
+        let label = String::try_from(label).map_err(|_| ImStatusErrorCode::ConstraintError)?;
+        let value = String::try_from(value).map_err(|_| ImStatusErrorCode::ConstraintError)?;
         list.push(LabelEntry { label, value })
-            .map_err(|_| ErrorCode::ResourceExhausted)?;
+            .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
         Ok(())
     }
 }
@@ -398,12 +402,12 @@ impl<const E: usize, const N: usize> ClusterHandler for UserLabelHandler<'_, E, 
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
-            LifecycleOp::Startup => self.labels.load_persist(ctx.kv()),
-            LifecycleOp::FactoryReset => ctx
+            LifecycleOp::Startup => Ok(self.labels.load_persist(ctx.kv())?),
+            LifecycleOp::FactoryReset => Ok(ctx
                 .kv()
-                .access(|store, buf| self.labels.reset_persist(store, buf)),
+                .access(|store, buf| self.labels.reset_persist(store, buf))?),
             LifecycleOp::FabricRemoval { .. }
             | LifecycleOp::FailSafeCommit
             | LifecycleOp::FailSafeExpiry => Ok(()),
@@ -414,7 +418,7 @@ impl<const E: usize, const N: usize> ClusterHandler for UserLabelHandler<'_, E, 
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<LabelStructArrayBuilder<P>, LabelStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         self.labels
             .with_entries(self.endpoint_id, |entries| match builder {
                 ArrayAttributeRead::ReadAll(mut array) => {
@@ -429,7 +433,7 @@ impl<const E: usize, const N: usize> ClusterHandler for UserLabelHandler<'_, E, 
                 }
                 ArrayAttributeRead::ReadOne(index, item) => {
                     let Some(entry) = entries.get(index as usize) else {
-                        return Err(ErrorCode::ConstraintError.into());
+                        return Err(ImStatusErrorCode::ConstraintError.into());
                     };
                     Ok(item
                         .label(entry.label.as_str())?
@@ -444,7 +448,7 @@ impl<const E: usize, const N: usize> ClusterHandler for UserLabelHandler<'_, E, 
         &self,
         ctx: impl WriteContext,
         value: ArrayAttributeWrite<TLVArray<'_, LabelStruct<'_>>, LabelStruct<'_>>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         match value {
             ArrayAttributeWrite::Replace(list) => {
                 self.labels.replace_entries(&ctx, self.endpoint_id, &list)
@@ -457,7 +461,7 @@ impl<const E: usize, const N: usize> ClusterHandler for UserLabelHandler<'_, E, 
             // framework already converts these to `InvalidAction` before
             // the value reaches us, but match exhaustively to be safe.
             ArrayAttributeWrite::Update(_, _) | ArrayAttributeWrite::Remove(_) => {
-                Err(ErrorCode::InvalidAction.into())
+                Err(ImStatusErrorCode::InvalidAction.into())
             }
         }
     }

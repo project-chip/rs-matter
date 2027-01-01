@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -36,6 +36,7 @@ use rs_matter_dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter_dm::networks::eth::EthNetwork;
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm_core::persist::MemKvBlobStore;
+use rs_matter_dm_core::DmError;
 use rs_matter_dm_core::{
     Async, AttrChangeNotifier, Cluster, Dataver, EmptyHandler, Endpoint, Node, Privilege,
     ReadContext,
@@ -307,15 +308,15 @@ impl temperature_measurement::ClusterHandler for &Sensor {
         self.dataver.changed();
     }
 
-    fn measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+    fn measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, DmError> {
         Ok(Nullable::some(*self.value.lock().unwrap()))
     }
 
-    fn min_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+    fn min_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn max_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+    fn max_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, DmError> {
         Ok(Nullable::none())
     }
 }
@@ -429,7 +430,7 @@ impl NetSocket for PipeSocket<'_> {
 struct FakeNetif;
 
 impl NetifDiag for FakeNetif {
-    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), Error>) -> Result<(), Error> {
+    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
         f(&NetifInfo {
             name: "fake0",
             operational: true,

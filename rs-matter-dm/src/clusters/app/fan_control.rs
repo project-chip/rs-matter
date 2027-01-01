@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -112,12 +112,12 @@ use core::future::{pending, Future};
 use crate::dm::clusters::app::deferred_persist::DeferredPersist;
 pub use crate::dm::clusters::decl::fan_control::*;
 use crate::dm::{
-    AttrChangeNotifier, Cluster, Dataver, EndptId, HandlerContext, InvokeContext, LifecycleOp,
-    ReadContext, WriteContext,
+    AttrChangeNotifier, Cluster, Dataver, DmError, EndptId, HandlerContext, InvokeContext,
+    LifecycleOp, ReadContext, RunError, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::im::Percent;
-use crate::persist::{KvBlobStoreAccess, Persist};
+use crate::persist::{KvBlobStoreAccess, Persist, PersistError};
 use crate::tlv::{FromTLV, Nullable, ToTLV};
 use crate::utils::futures::{select, Either};
 use crate::utils::sync::blocking::CellMutex;
@@ -780,7 +780,7 @@ where
     }
 
     /// Restore the persisted attributes, if any.
-    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         if let Some(persisted) = Persist::new(kv).load_tlv::<PersistedAttrs>(self.kv_key)? {
             self.state.lock(|state| state.attrs = persisted);
         }
@@ -789,10 +789,10 @@ where
     }
 
     /// Save the persisted attributes now.
-    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         self.persist.clear();
 
-        Ok(Persist::new(kv).store_tlv(self.kv_key, self.state().attrs)?)
+        Persist::new(kv).store_tlv(self.kv_key, self.state().attrs)
     }
 
     fn notify(&self, notifier: &impl AttrChangeNotifier, attr: AttributeId) {
@@ -829,9 +829,9 @@ where
         &self,
         notifier: &impl AttrChangeNotifier,
         setting: Option<Percent>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if self.hooks.set_fan(Self::fan_setting(setting)).is_err() {
-            return Err(ErrorCode::InvalidInState.into());
+            return Err(ImStatusErrorCode::InvalidInState.into());
         }
 
         self.adopt(notifier, setting);
@@ -851,7 +851,7 @@ where
         &self,
         notifier: &impl AttrChangeNotifier,
         value: FanModeEnum,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let mode = match value {
             FanModeEnum::On => FanModeEnum::High,
             FanModeEnum::Smart if Self::supports_mode(FanModeEnum::Auto) => FanModeEnum::Auto,
@@ -860,7 +860,7 @@ where
         };
 
         if !Self::supports_mode(mode) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if self.fan_mode() == mode {
@@ -884,7 +884,7 @@ where
         &self,
         notifier: &impl AttrChangeNotifier,
         value: Nullable<Percent>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let current = self.percent_setting();
 
         let Some(percent) = value.into_option() else {
@@ -892,7 +892,7 @@ where
         };
 
         if percent > 100 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if current == Some(percent) {
@@ -908,7 +908,7 @@ where
         &self,
         notifier: &impl AttrChangeNotifier,
         value: Nullable<u8>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let current = self.percent_setting();
 
         let Some(speed) = value.into_option() else {
@@ -916,7 +916,7 @@ where
         };
 
         if speed > H::SPEED_MAX {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if Self::speed_of_setting(current) == Some(speed) {
@@ -927,11 +927,11 @@ where
     }
 
     /// The status of a null write to `PercentSetting` or `SpeedSetting`.
-    fn null_write(current: Option<Percent>) -> Result<(), Error> {
+    fn null_write(current: Option<Percent>) -> Result<(), DmError> {
         if current.is_none() {
             Ok(())
         } else {
-            Err(ErrorCode::InvalidInState.into())
+            Err(ImStatusErrorCode::InvalidInState.into())
         }
     }
 
@@ -941,9 +941,9 @@ where
         &self,
         notifier: &impl AttrChangeNotifier,
         value: RockBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !H::ROCK_SUPPORT.contains(value) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if self.rock_setting() != value {
@@ -960,9 +960,9 @@ where
         &self,
         notifier: &impl AttrChangeNotifier,
         value: WindBitmap,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !H::WIND_SUPPORT.contains(value) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if self.wind_setting() != value {
@@ -979,7 +979,7 @@ where
         &self,
         notifier: &impl AttrChangeNotifier,
         value: AirflowDirectionEnum,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if self.airflow_direction() != value {
             self.hooks.set_airflow_direction(value);
 
@@ -1030,7 +1030,7 @@ where
         direction: StepDirectionEnum,
         wrap: bool,
         lowest_off: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let multi_speed = Self::has(Feature::MULTI_SPEED);
         let sequence = H::FAN_MODE_SEQUENCE;
 
@@ -1149,7 +1149,7 @@ where
     /// Reset the settings to their initial values, drop any pending save and
     /// remove the persisted ones. The fan keeps running as it is until the
     /// next write.
-    fn factory_reset(&self, ctx: &impl HandlerContext) -> Result<(), Error> {
+    fn factory_reset(&self, ctx: &impl HandlerContext) -> Result<(), DmError> {
         self.persist.clear();
         self.state
             .lock(|state| state.attrs = PersistedAttrs::new::<H>());
@@ -1409,7 +1409,7 @@ where
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
             LifecycleOp::Startup => {
                 self.validate();
@@ -1420,14 +1420,14 @@ where
 
                 Ok(())
             }
-            LifecycleOp::FactoryReset => self.factory_reset(&ctx),
+            LifecycleOp::FactoryReset => Ok(self.factory_reset(&ctx)?),
             LifecycleOp::FabricRemoval { .. }
             | LifecycleOp::FailSafeCommit
             | LifecycleOp::FailSafeExpiry => Ok(()),
         }
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         let persist = self
             .persist
             .run(H::PERSIST_DELAY_MS, || self.save(ctx.kv()));
@@ -1442,55 +1442,55 @@ where
         }
     }
 
-    fn fan_mode(&self, _ctx: impl ReadContext) -> Result<FanModeEnum, Error> {
+    fn fan_mode(&self, _ctx: impl ReadContext) -> Result<FanModeEnum, DmError> {
         Ok(FanControlHandler::fan_mode(self))
     }
 
-    fn fan_mode_sequence(&self, _ctx: impl ReadContext) -> Result<FanModeSequenceEnum, Error> {
+    fn fan_mode_sequence(&self, _ctx: impl ReadContext) -> Result<FanModeSequenceEnum, DmError> {
         Ok(H::FAN_MODE_SEQUENCE)
     }
 
-    fn percent_setting(&self, _ctx: impl ReadContext) -> Result<Nullable<Percent>, Error> {
+    fn percent_setting(&self, _ctx: impl ReadContext) -> Result<Nullable<Percent>, DmError> {
         Ok(Nullable::new(FanControlHandler::percent_setting(self)))
     }
 
-    fn percent_current(&self, _ctx: impl ReadContext) -> Result<Percent, Error> {
+    fn percent_current(&self, _ctx: impl ReadContext) -> Result<Percent, DmError> {
         Ok(FanControlHandler::percent_current(self))
     }
 
-    fn speed_max(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn speed_max(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(H::SPEED_MAX)
     }
 
-    fn speed_setting(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, Error> {
+    fn speed_setting(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, DmError> {
         Ok(Nullable::new(FanControlHandler::speed_setting(self)))
     }
 
-    fn speed_current(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn speed_current(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(FanControlHandler::speed_current(self))
     }
 
-    fn rock_support(&self, _ctx: impl ReadContext) -> Result<RockBitmap, Error> {
+    fn rock_support(&self, _ctx: impl ReadContext) -> Result<RockBitmap, DmError> {
         Ok(H::ROCK_SUPPORT)
     }
 
-    fn rock_setting(&self, _ctx: impl ReadContext) -> Result<RockBitmap, Error> {
+    fn rock_setting(&self, _ctx: impl ReadContext) -> Result<RockBitmap, DmError> {
         Ok(FanControlHandler::rock_setting(self))
     }
 
-    fn wind_support(&self, _ctx: impl ReadContext) -> Result<WindBitmap, Error> {
+    fn wind_support(&self, _ctx: impl ReadContext) -> Result<WindBitmap, DmError> {
         Ok(H::WIND_SUPPORT)
     }
 
-    fn wind_setting(&self, _ctx: impl ReadContext) -> Result<WindBitmap, Error> {
+    fn wind_setting(&self, _ctx: impl ReadContext) -> Result<WindBitmap, DmError> {
         Ok(FanControlHandler::wind_setting(self))
     }
 
-    fn airflow_direction(&self, _ctx: impl ReadContext) -> Result<AirflowDirectionEnum, Error> {
+    fn airflow_direction(&self, _ctx: impl ReadContext) -> Result<AirflowDirectionEnum, DmError> {
         Ok(FanControlHandler::airflow_direction(self))
     }
 
-    fn set_fan_mode(&self, ctx: impl WriteContext, value: FanModeEnum) -> Result<(), Error> {
+    fn set_fan_mode(&self, ctx: impl WriteContext, value: FanModeEnum) -> Result<(), DmError> {
         self.write_fan_mode(&ctx, value)
     }
 
@@ -1498,19 +1498,23 @@ where
         &self,
         ctx: impl WriteContext,
         value: Nullable<Percent>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.write_percent_setting(&ctx, value)
     }
 
-    fn set_speed_setting(&self, ctx: impl WriteContext, value: Nullable<u8>) -> Result<(), Error> {
+    fn set_speed_setting(
+        &self,
+        ctx: impl WriteContext,
+        value: Nullable<u8>,
+    ) -> Result<(), DmError> {
         self.write_speed_setting(&ctx, value)
     }
 
-    fn set_rock_setting(&self, ctx: impl WriteContext, value: RockBitmap) -> Result<(), Error> {
+    fn set_rock_setting(&self, ctx: impl WriteContext, value: RockBitmap) -> Result<(), DmError> {
         self.write_rock_setting(&ctx, value)
     }
 
-    fn set_wind_setting(&self, ctx: impl WriteContext, value: WindBitmap) -> Result<(), Error> {
+    fn set_wind_setting(&self, ctx: impl WriteContext, value: WindBitmap) -> Result<(), DmError> {
         self.write_wind_setting(&ctx, value)
     }
 
@@ -1518,11 +1522,15 @@ where
         &self,
         ctx: impl WriteContext,
         value: AirflowDirectionEnum,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.write_airflow_direction(&ctx, value)
     }
 
-    fn handle_step(&self, ctx: impl InvokeContext, request: StepRequest<'_>) -> Result<(), Error> {
+    fn handle_step(
+        &self,
+        ctx: impl InvokeContext,
+        request: StepRequest<'_>,
+    ) -> Result<(), DmError> {
         let direction = request.direction()?;
         // The spec's fallbacks: no wrap, and Off counts as a step.
         let wrap = request.wrap()?.unwrap_or(false);
@@ -1726,8 +1734,7 @@ mod tests {
     //! `()` is a no-op one.
 
     use crate::dm::clusters::app::test_util::RecordingNotifier;
-    use crate::dm::{AttrId, Cluster, Dataver};
-    use crate::error::{Error, ErrorCode};
+    use crate::dm::{AttrId, Cluster, Dataver, DmErrorCode};
     use crate::persist::MemKvBlobStore;
     use crate::persist::SharedKvBlobStore;
     use crate::tlv::Nullable;
@@ -1898,7 +1905,7 @@ mod tests {
         FanControlHandler::new(Dataver::new(0), 1, KV_KEY, TwoMode::new())
     }
 
-    fn code(result: Result<(), Error>) -> Result<(), ErrorCode> {
+    fn code(result: Result<(), DmError>) -> Result<(), DmErrorCode> {
         result.map_err(|e| e.code())
     }
 
@@ -2048,7 +2055,7 @@ mod tests {
 
         assert_eq!(
             code(handler.write_speed_setting(NULL_CTX, Nullable::some(4))),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
     }
 
@@ -2117,11 +2124,11 @@ mod tests {
 
         assert_eq!(
             code(handler.write_fan_mode(NULL_CTX, FanModeEnum::Medium)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
         assert_eq!(
             code(handler.write_fan_mode(NULL_CTX, FanModeEnum::Auto)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
 
         // Low's range is the lower half here, and Low is where 50% lands.
@@ -2131,7 +2138,7 @@ mod tests {
 
         assert_eq!(
             code(handler.write_percent_setting(NULL_CTX, Nullable::some(101))),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
     }
 
@@ -2145,11 +2152,11 @@ mod tests {
 
         assert_eq!(
             code(handler.write_percent_setting(NULL_CTX, Nullable::none())),
-            Err(ErrorCode::InvalidInState)
+            Err(ImStatusErrorCode::InvalidInState.into())
         );
         assert_eq!(
             code(handler.write_speed_setting(NULL_CTX, Nullable::none())),
-            Err(ErrorCode::InvalidInState)
+            Err(ImStatusErrorCode::InvalidInState.into())
         );
         assert_eq!(handler.percent_setting(), Some(50));
 
@@ -2176,11 +2183,11 @@ mod tests {
 
         assert_eq!(
             code(handler.write_percent_setting(NULL_CTX, Nullable::some(80))),
-            Err(ErrorCode::InvalidInState)
+            Err(ImStatusErrorCode::InvalidInState.into())
         );
         assert_eq!(
             code(handler.write_fan_mode(NULL_CTX, FanModeEnum::Off)),
-            Err(ErrorCode::InvalidInState)
+            Err(ImStatusErrorCode::InvalidInState.into())
         );
 
         assert_eq!(setting(&handler), (FanModeEnum::Medium, Some(50), Some(2)));
@@ -2406,11 +2413,11 @@ mod tests {
 
         assert_eq!(
             code(handler.write_rock_setting(NULL_CTX, RockBitmap::ROCK_ROUND)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
         assert_eq!(
             code(handler.write_wind_setting(NULL_CTX, WindBitmap::SLEEP_WIND)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
 
         handler

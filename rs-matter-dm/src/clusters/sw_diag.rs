@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -59,8 +59,8 @@
 
 use bitflags::bitflags;
 
-use crate::dm::{ArrayAttributeRead, Cluster, Dataver, Event, InvokeContext, ReadContext};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{ArrayAttributeRead, Cluster, Dataver, DmError, Event, InvokeContext, ReadContext};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::TLVBuilderParent;
 use crate::utils::sync::MaybeSendSync;
 use crate::with;
@@ -133,15 +133,15 @@ pub struct ThreadMetric<'a> {
 pub trait SwDiag: MaybeSendSync {
     /// Free bytes on the device's heap right now. Default `0` for
     /// "not tracked".
-    fn current_heap_free(&self) -> Result<u64, Error>;
+    fn current_heap_free(&self) -> Result<u64, DmError>;
 
     /// Used bytes on the device's heap right now. Default `0`.
-    fn current_heap_used(&self) -> Result<u64, Error>;
+    fn current_heap_used(&self) -> Result<u64, DmError>;
 
     /// Maximum used bytes observed since boot or since the last
     /// `ResetWatermarks` invocation. Default `0`. Only meaningful
     /// when the handler is configured to claim the `WATERMARKS` feature.
-    fn current_heap_high_watermark(&self) -> Result<u64, Error>;
+    fn current_heap_high_watermark(&self) -> Result<u64, DmError>;
 
     /// Stream per-thread metrics into `visit`. The implementor calls
     /// `visit(&ThreadMetric { … })` once per thread it wants to
@@ -156,39 +156,39 @@ pub trait SwDiag: MaybeSendSync {
     /// `ThreadMetrics` attribute reads as an empty list.
     fn thread_metrics(
         &self,
-        _visit: &mut dyn FnMut(&ThreadMetric<'_>) -> Result<(), Error>,
-    ) -> Result<(), Error>;
+        _visit: &mut dyn FnMut(&ThreadMetric<'_>) -> Result<(), DmError>,
+    ) -> Result<(), DmError>;
 
     /// Reset the high-watermark tracker. Default refuses with
     /// `UnsupportedAccess` — `ResetWatermarks` is gated on the
     /// `WATERMARKS` feature, which the current handler doesn't claim.
-    fn reset_watermarks(&self) -> Result<(), Error>;
+    fn reset_watermarks(&self) -> Result<(), DmError>;
 }
 
 impl<T> SwDiag for &T
 where
     T: SwDiag,
 {
-    fn current_heap_free(&self) -> Result<u64, Error> {
+    fn current_heap_free(&self) -> Result<u64, DmError> {
         (*self).current_heap_free()
     }
 
-    fn current_heap_used(&self) -> Result<u64, Error> {
+    fn current_heap_used(&self) -> Result<u64, DmError> {
         (*self).current_heap_used()
     }
 
-    fn current_heap_high_watermark(&self) -> Result<u64, Error> {
+    fn current_heap_high_watermark(&self) -> Result<u64, DmError> {
         (*self).current_heap_high_watermark()
     }
 
     fn thread_metrics(
         &self,
-        visit: &mut dyn FnMut(&ThreadMetric<'_>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        visit: &mut dyn FnMut(&ThreadMetric<'_>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         (*self).thread_metrics(visit)
     }
 
-    fn reset_watermarks(&self) -> Result<(), Error> {
+    fn reset_watermarks(&self) -> Result<(), DmError> {
         (*self).reset_watermarks()
     }
 }
@@ -196,27 +196,27 @@ where
 /// No-op `SwDiag` provider used as `&()` for "no heap / thread
 /// telemetry" — matches the convention used by [`crate::dm::clusters::wifi_diag::WifiDiag`].
 impl SwDiag for () {
-    fn current_heap_free(&self) -> Result<u64, Error> {
+    fn current_heap_free(&self) -> Result<u64, DmError> {
         Ok(0)
     }
 
-    fn current_heap_used(&self) -> Result<u64, Error> {
+    fn current_heap_used(&self) -> Result<u64, DmError> {
         Ok(0)
     }
 
-    fn current_heap_high_watermark(&self) -> Result<u64, Error> {
+    fn current_heap_high_watermark(&self) -> Result<u64, DmError> {
         Ok(0)
     }
 
     fn thread_metrics(
         &self,
-        _visit: &mut dyn FnMut(&ThreadMetric<'_>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        _visit: &mut dyn FnMut(&ThreadMetric<'_>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         Ok(())
     }
 
-    fn reset_watermarks(&self) -> Result<(), Error> {
-        Err(ErrorCode::UnsupportedAccess.into())
+    fn reset_watermarks(&self) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedAccess.into())
     }
 }
 
@@ -333,15 +333,15 @@ impl ClusterHandler for SwDiagHandler<'_> {
         self.dataver.changed();
     }
 
-    fn current_heap_free(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn current_heap_free(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         self.sw_diag.current_heap_free()
     }
 
-    fn current_heap_used(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn current_heap_used(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         self.sw_diag.current_heap_used()
     }
 
-    fn current_heap_high_watermark(&self, _ctx: impl ReadContext) -> Result<u64, Error> {
+    fn current_heap_high_watermark(&self, _ctx: impl ReadContext) -> Result<u64, DmError> {
         self.sw_diag.current_heap_high_watermark()
     }
 
@@ -352,7 +352,7 @@ impl ClusterHandler for SwDiagHandler<'_> {
             ThreadMetricsStructArrayBuilder<P>,
             ThreadMetricsStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(array) => {
                 // Stream the implementor's thread metrics into the
@@ -401,13 +401,13 @@ impl ClusterHandler for SwDiagHandler<'_> {
                     current = current.saturating_add(1);
                     Ok(())
                 })?;
-                returned.ok_or_else(|| ErrorCode::ConstraintError.into())
+                returned.ok_or_else(|| ImStatusErrorCode::ConstraintError.into())
             }
             ArrayAttributeRead::ReadNone(array) => Ok(array.end()?),
         }
     }
 
-    fn handle_reset_watermarks(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
+    fn handle_reset_watermarks(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
         self.sw_diag.reset_watermarks()
     }
 }

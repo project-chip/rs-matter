@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -100,7 +100,6 @@ pub const FABRIC_INDEX_TAG: u8 = 0xFE;
 ///
 /// The value of each variant is its value on the wire.
 #[derive(FromPrimitive, Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u8)]
 pub enum ImStatusErrorCode {
     Failure = 1,
@@ -137,6 +136,82 @@ pub enum ImStatusErrorCode {
     DynamicConstraintError = 0xcf,
     AlreadyExists = 0xd0,
     InvalidTransportType = 0xd1,
+}
+
+/// Logs the name of the status, as `derive(defmt::Format)` does.
+///
+/// The derive needs about 250 bytes more flash: the values have gaps, so it
+/// compares them one by one. Here each status is one bit of a `defmt::bitflags!`
+/// type, and the host turns the bit into the name.
+#[cfg(feature = "defmt")]
+impl defmt::Format for ImStatusErrorCode {
+    #[allow(non_upper_case_globals)]
+    fn format(&self, f: defmt::Formatter<'_>) {
+        /// The bit of a status: 0 for `Failure`, and from 1 on for the others,
+        /// which start at 0x7D. With 128 bits, there is room up to 0xFB.
+        const fn bit(status: ImStatusErrorCode) -> u8 {
+            (status as u8).saturating_sub(0x7C)
+        }
+
+        macro_rules! names {
+            ($($name:ident,)*) => {
+                defmt::bitflags! {
+                    struct Name: u128 {
+                        $(const $name = 1 << bit(ImStatusErrorCode::$name);)*
+                    }
+                }
+
+                // Does not compile if a status is missing below
+                match self {
+                    $(Self::$name)|* => (),
+                }
+            };
+        }
+
+        names! {
+            Failure,
+            InvalidSubscription,
+            UnsupportedAccess,
+            UnsupportedEndpoint,
+            InvalidAction,
+            UnsupportedCommand,
+            InvalidCommand,
+            UnsupportedAttribute,
+            ConstraintError,
+            UnsupportedWrite,
+            ResourceExhausted,
+            NotFound,
+            UnreportableAttribute,
+            InvalidDataType,
+            UnsupportedRead,
+            DataVersionMismatch,
+            Timeout,
+            UnsupportedNode,
+            Busy,
+            AccessRestricted,
+            UnsupportedCluster,
+            NoUpstreamSubscription,
+            NeedsTimedInteraction,
+            UnsupportedEvent,
+            PathsExhausted,
+            TimedRequestMisMatch,
+            FailSafeRequired,
+            InvalidInState,
+            NoCommandResponse,
+            TermsAndConditionsChanged,
+            MaintenanceRequired,
+            DynamicConstraintError,
+            AlreadyExists,
+            InvalidTransportType,
+        }
+
+        // Smaller than a shift of a `u128`
+        let bit = bit(*self);
+        let mut bits = [0; 16];
+        bits[usize::from(bit / 8) % 16] = 1 << (bit % 8);
+
+        defmt::write!(f, "{}", Name::from_bits_truncate(u128::from_le_bytes(bits)));
+    }
 }
 
 /// A status of the Interaction Model, as sent in a reply: `Success`, or the

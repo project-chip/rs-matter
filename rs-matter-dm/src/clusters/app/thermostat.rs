@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -46,11 +46,11 @@ use core::pin::pin;
 use crate::dm::clusters::app::deferred_persist::DeferredPersist;
 use crate::dm::EndptId;
 use crate::dm::{
-    AttrChangeNotifier, AttrId, Cluster, Dataver, EventEmitter, HandlerContext, InvokeContext,
-    LifecycleOp, ReadContext, WriteContext,
+    AttrChangeNotifier, AttrId, Cluster, Dataver, DmError, EventEmitter, HandlerContext,
+    InvokeContext, LifecycleOp, ReadContext, RunError, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStoreAccess, Persist};
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStoreAccess, Persist, PersistError};
 use crate::tlv::{FromTLV, Nullable, TLVBuilderParent, ToTLV};
 use crate::utils::futures::{select4, Either4};
 use crate::utils::storage::Vec;
@@ -489,7 +489,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
     }
 
     /// Restore the attributes persisted under the handler's KV key, if any.
-    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn load_persisted(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         if let Some(persisted) = Persist::new(kv).load_tlv::<PersistedAttrs>(self.kv_key)? {
             self.attrs.lock(|attrs| *attrs = persisted);
         }
@@ -498,16 +498,16 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
     }
 
     /// Save the persisted attributes now.
-    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), Error> {
+    fn save(&self, kv: impl KvBlobStoreAccess) -> Result<(), PersistError> {
         self.persist.clear();
 
-        Ok(Persist::new(kv).store_tlv(self.kv_key, self.attrs())?)
+        Persist::new(kv).store_tlv(self.kv_key, self.attrs())
     }
 
     /// Reset the attributes to their initial values, drop any pending save and
     /// remove the persisted ones. The equipment keeps running as it is until
     /// the next `apply`.
-    fn factory_reset(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    fn factory_reset(&self, ctx: impl HandlerContext) -> Result<(), DmError> {
         self.persist.clear();
         self.attrs.lock(|attrs| *attrs = PersistedAttrs::new::<H>());
 
@@ -1200,7 +1200,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         &self,
         notifier: &impl AttrChangeNotifier,
         value: i16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let previous = self.attrs().occupied_heating_setpoint;
 
         if value != previous {
@@ -1236,7 +1236,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         &self,
         notifier: &impl AttrChangeNotifier,
         value: i16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let previous = self.attrs().occupied_cooling_setpoint;
 
         if value != previous {
@@ -1268,9 +1268,9 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         &self,
         notifier: impl AttrChangeNotifier,
         value: i16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if value < self.min_heat_setpoint() || value > self.max_heat_setpoint() {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         self.store_heating_setpoint(&notifier, value)?;
@@ -1285,9 +1285,9 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         &self,
         notifier: impl AttrChangeNotifier,
         value: i16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if value < self.min_cool_setpoint() || value > self.max_cool_setpoint() {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         self.store_cooling_setpoint(&notifier, value)?;
@@ -1306,13 +1306,13 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         &self,
         notifier: impl AttrChangeNotifier,
         value: i16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if value < H::ABS_MIN_HEAT_SETPOINT || value > self.attrs().max_heat_setpoint_limit {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         if Self::auto() && value > self.min_cool_setpoint() - Self::dead_band() {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         self.update_attrs(|attrs| attrs.min_heat_setpoint_limit = value);
@@ -1335,13 +1335,13 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         &self,
         notifier: impl AttrChangeNotifier,
         value: i16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if value > H::ABS_MAX_HEAT_SETPOINT || value < self.attrs().min_heat_setpoint_limit {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         if Self::auto() && value > self.max_cool_setpoint() - Self::dead_band() {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         self.update_attrs(|attrs| attrs.max_heat_setpoint_limit = value);
@@ -1362,13 +1362,13 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         &self,
         notifier: impl AttrChangeNotifier,
         value: i16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if value < H::ABS_MIN_COOL_SETPOINT || value > self.attrs().max_cool_setpoint_limit {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         if Self::auto() && value < self.min_heat_setpoint() + Self::dead_band() {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         self.update_attrs(|attrs| attrs.min_cool_setpoint_limit = value);
@@ -1388,13 +1388,13 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         &self,
         notifier: impl AttrChangeNotifier,
         value: i16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if value > H::ABS_MAX_COOL_SETPOINT || value < self.attrs().min_cool_setpoint_limit {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         if Self::auto() && value < self.max_heat_setpoint() + Self::dead_band() {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         self.update_attrs(|attrs| attrs.max_cool_setpoint_limit = value);
@@ -1415,9 +1415,9 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         &self,
         notifier: impl AttrChangeNotifier,
         value: SystemModeEnum,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if !Self::is_supported_system_mode(value) {
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         self.update_attrs(|attrs| attrs.system_mode = value);
@@ -1439,7 +1439,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         notifier: impl AttrChangeNotifier,
         mode: SetpointRaiseLowerModeEnum,
         amount: i8,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let (heat, cool) = match mode {
             SetpointRaiseLowerModeEnum::Heat => (true, false),
             SetpointRaiseLowerModeEnum::Cool => (false, true),
@@ -1447,7 +1447,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
         };
 
         if (heat && !Self::heats()) || (cool && !Self::cools()) {
-            Err(ErrorCode::InvalidCommand)?;
+            Err(ImStatusErrorCode::InvalidCommand)?;
         }
 
         let delta = amount as i32 * DEAD_BAND_SCALE as i32;
@@ -1729,7 +1729,7 @@ impl<H: ThermostatHooks> ThermostatHandler<H> {
     /// limits and deadband are compiled in, so a firmware update that narrows
     /// them can leave stored values out of bounds - better fixed at startup
     /// than reported as values the cluster would reject on a write.
-    fn repair(&self) -> Result<(), Error> {
+    fn repair(&self) -> Result<(), DmError> {
         let dead_band = Self::dead_band();
 
         if Self::has_heat_limits() {
@@ -1855,7 +1855,7 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
             LifecycleOp::Startup => {
                 self.validate();
@@ -1866,14 +1866,14 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
 
                 Ok(())
             }
-            LifecycleOp::FactoryReset => self.factory_reset(&ctx),
+            LifecycleOp::FactoryReset => Ok(self.factory_reset(&ctx)?),
             LifecycleOp::FabricRemoval { .. }
             | LifecycleOp::FailSafeCommit
             | LifecycleOp::FailSafeExpiry => Ok(()),
         }
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         let mut persist = pin!(self
             .persist
             .run(H::PERSIST_DELAY_MS, || self.save(ctx.kv())));
@@ -1926,64 +1926,64 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
     /// The Calculated Local Temperature, or null when unavailable. Under
     /// `LTNE` it is always null: the equipment still controls off the
     /// calculated value, there is simply no feedback for it over Matter.
-    fn local_temperature(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+    fn local_temperature(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, DmError> {
         Ok(Nullable::new(self.reported_local_temperature()))
     }
 
-    fn abs_min_heat_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    fn abs_min_heat_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         Ok(H::ABS_MIN_HEAT_SETPOINT)
     }
 
-    fn abs_max_heat_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    fn abs_max_heat_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         Ok(H::ABS_MAX_HEAT_SETPOINT)
     }
 
-    fn abs_min_cool_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    fn abs_min_cool_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         Ok(H::ABS_MIN_COOL_SETPOINT)
     }
 
-    fn abs_max_cool_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    fn abs_max_cool_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         Ok(H::ABS_MAX_COOL_SETPOINT)
     }
 
-    fn occupied_heating_setpoint(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    fn occupied_heating_setpoint(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         Ok(self.attrs().occupied_heating_setpoint)
     }
 
-    fn occupied_cooling_setpoint(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    fn occupied_cooling_setpoint(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         Ok(self.attrs().occupied_cooling_setpoint)
     }
 
-    fn min_heat_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    fn min_heat_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         Ok(self.attrs().min_heat_setpoint_limit)
     }
 
-    fn max_heat_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    fn max_heat_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         Ok(self.attrs().max_heat_setpoint_limit)
     }
 
-    fn min_cool_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    fn min_cool_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         Ok(self.attrs().min_cool_setpoint_limit)
     }
 
-    fn max_cool_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, Error> {
+    fn max_cool_setpoint_limit(&self, _ctx: impl ReadContext) -> Result<i16, DmError> {
         Ok(self.attrs().max_cool_setpoint_limit)
     }
 
     /// The minimum difference between the heating and cooling setpoints, in
     /// 0.1°C.
-    fn min_setpoint_dead_band(&self, _ctx: impl ReadContext) -> Result<i8, Error> {
+    fn min_setpoint_dead_band(&self, _ctx: impl ReadContext) -> Result<i8, DmError> {
         Ok(H::MIN_SETPOINT_DEAD_BAND)
     }
 
     fn control_sequence_of_operation(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<ControlSequenceOfOperationEnum, Error> {
+    ) -> Result<ControlSequenceOfOperationEnum, DmError> {
         Ok(H::CONTROL_SEQUENCE_OF_OPERATION)
     }
 
-    fn system_mode(&self, _ctx: impl ReadContext) -> Result<SystemModeEnum, Error> {
+    fn system_mode(&self, _ctx: impl ReadContext) -> Result<SystemModeEnum, DmError> {
         Ok(self.attrs().system_mode)
     }
 
@@ -1991,12 +1991,15 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
     fn thermostat_running_mode(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<ThermostatRunningModeEnum, Error> {
+    ) -> Result<ThermostatRunningModeEnum, DmError> {
         Ok(self.running_mode())
     }
 
     /// The current relay state; unimplemented outputs report Off.
-    fn thermostat_running_state(&self, _ctx: impl ReadContext) -> Result<RelayStateBitmap, Error> {
+    fn thermostat_running_state(
+        &self,
+        _ctx: impl ReadContext,
+    ) -> Result<RelayStateBitmap, DmError> {
         Ok(self.running_state())
     }
 
@@ -2007,13 +2010,13 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
     fn setpoint_change_source(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<SetpointChangeSourceEnum, Error> {
+    ) -> Result<SetpointChangeSourceEnum, DmError> {
         Ok(self.setpoint_change.get().source)
     }
 
     /// The delta between the current active setpoint and the previous one;
     /// null when the previous one was unknown.
-    fn setpoint_change_amount(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+    fn setpoint_change_amount(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, DmError> {
         Ok(Nullable::new(self.setpoint_change.get().amount))
     }
 
@@ -2022,7 +2025,7 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
     /// Zero until a setpoint moves while the node - or
     /// [`ThermostatHooks::utc_now_secs`] - has a reliable clock to offer:
     /// `epoch-s` is not nullable, so there is no way to say "unknown".
-    fn setpoint_change_source_timestamp(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn setpoint_change_source_timestamp(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.setpoint_change.get().timestamp)
     }
 
@@ -2033,7 +2036,7 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
         &self,
         ctx: impl WriteContext,
         value: i16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.arm_clock(&ctx);
 
         self.write_occupied_heating_setpoint(&ctx, value)
@@ -2044,35 +2047,51 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
         &self,
         ctx: impl WriteContext,
         value: i16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.arm_clock(&ctx);
 
         self.write_occupied_cooling_setpoint(&ctx, value)
     }
 
     /// See [`Self::write_min_heat_setpoint_limit`].
-    fn set_min_heat_setpoint_limit(&self, ctx: impl WriteContext, value: i16) -> Result<(), Error> {
+    fn set_min_heat_setpoint_limit(
+        &self,
+        ctx: impl WriteContext,
+        value: i16,
+    ) -> Result<(), DmError> {
         self.arm_clock(&ctx);
 
         self.write_min_heat_setpoint_limit(&ctx, value)
     }
 
     /// See [`Self::write_max_heat_setpoint_limit`].
-    fn set_max_heat_setpoint_limit(&self, ctx: impl WriteContext, value: i16) -> Result<(), Error> {
+    fn set_max_heat_setpoint_limit(
+        &self,
+        ctx: impl WriteContext,
+        value: i16,
+    ) -> Result<(), DmError> {
         self.arm_clock(&ctx);
 
         self.write_max_heat_setpoint_limit(&ctx, value)
     }
 
     /// See [`Self::write_min_cool_setpoint_limit`].
-    fn set_min_cool_setpoint_limit(&self, ctx: impl WriteContext, value: i16) -> Result<(), Error> {
+    fn set_min_cool_setpoint_limit(
+        &self,
+        ctx: impl WriteContext,
+        value: i16,
+    ) -> Result<(), DmError> {
         self.arm_clock(&ctx);
 
         self.write_min_cool_setpoint_limit(&ctx, value)
     }
 
     /// See [`Self::write_max_cool_setpoint_limit`].
-    fn set_max_cool_setpoint_limit(&self, ctx: impl WriteContext, value: i16) -> Result<(), Error> {
+    fn set_max_cool_setpoint_limit(
+        &self,
+        ctx: impl WriteContext,
+        value: i16,
+    ) -> Result<(), DmError> {
         self.arm_clock(&ctx);
 
         self.write_max_cool_setpoint_limit(&ctx, value)
@@ -2081,7 +2100,11 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
     /// Writes are silently ignored, which is why the value is a hooks const
     /// with no setter - same shape as
     /// [`Self::set_control_sequence_of_operation`].
-    fn set_min_setpoint_dead_band(&self, _ctx: impl WriteContext, _value: i8) -> Result<(), Error> {
+    fn set_min_setpoint_dead_band(
+        &self,
+        _ctx: impl WriteContext,
+        _value: i8,
+    ) -> Result<(), DmError> {
         Ok(())
     }
 
@@ -2092,12 +2115,16 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
         &self,
         _ctx: impl WriteContext,
         _value: ControlSequenceOfOperationEnum,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 
     /// See [`Self::write_system_mode`].
-    fn set_system_mode(&self, ctx: impl WriteContext, value: SystemModeEnum) -> Result<(), Error> {
+    fn set_system_mode(
+        &self,
+        ctx: impl WriteContext,
+        value: SystemModeEnum,
+    ) -> Result<(), DmError> {
         self.write_system_mode(&ctx, value)
     }
 
@@ -2108,7 +2135,7 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
         &self,
         ctx: impl InvokeContext,
         request: SetpointRaiseLowerRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.arm_clock(&ctx);
 
         self.raise_lower_setpoint(&ctx, request.mode()?, request.amount()?)
@@ -2123,8 +2150,8 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
         &self,
         _ctx: impl InvokeContext,
         _request: SetWeeklyScheduleRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     fn handle_get_weekly_schedule<P: TLVBuilderParent>(
@@ -2132,28 +2159,28 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
         _ctx: impl InvokeContext,
         _request: GetWeeklyScheduleRequest<'_>,
         _response: GetWeeklyScheduleResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
-    fn handle_clear_weekly_schedule(&self, _ctx: impl InvokeContext) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    fn handle_clear_weekly_schedule(&self, _ctx: impl InvokeContext) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     fn handle_set_active_schedule_request(
         &self,
         _ctx: impl InvokeContext,
         _request: SetActiveScheduleRequestRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     fn handle_set_active_preset_request(
         &self,
         _ctx: impl InvokeContext,
         _request: SetActivePresetRequestRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     fn handle_add_thermostat_suggestion<P: TLVBuilderParent>(
@@ -2161,16 +2188,16 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
         _ctx: impl InvokeContext,
         _request: AddThermostatSuggestionRequest<'_>,
         _response: AddThermostatSuggestionResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     fn handle_remove_thermostat_suggestion(
         &self,
         _ctx: impl InvokeContext,
         _request: RemoveThermostatSuggestionRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     fn handle_atomic_request<P: TLVBuilderParent>(
@@ -2178,8 +2205,8 @@ impl<H: ThermostatHooks> ClusterHandler for ThermostatHandler<H> {
         _ctx: impl InvokeContext,
         _request: AtomicRequestRequest<'_>,
         _response: AtomicResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 }
 
@@ -2563,10 +2590,10 @@ mod tests {
     use crate::dm::clusters::app::test_util::RecordingNotifier;
     use crate::dm::clusters::decl::thermostat as thermostat_cluster;
     use crate::dm::{
-        Access, AttrId, Attribute, Cluster, CmdId, Dataver, Event, EventId as RawEventId,
-        Privilege, Quality,
+        Access, AttrId, Attribute, Cluster, CmdId, Dataver, DmError, DmErrorCode, Event,
+        EventId as RawEventId, Privilege, Quality,
     };
-    use crate::error::{Error, ErrorCode};
+    use crate::im::ImStatusErrorCode;
     use crate::utils::futures::block_on;
     use crate::utils::storage::Vec;
     use crate::utils::sync::blocking::Mutex;
@@ -2829,7 +2856,7 @@ mod tests {
         }
     }
 
-    fn code<T>(result: Result<T, Error>) -> Result<T, ErrorCode> {
+    fn code<T>(result: Result<T, DmError>) -> Result<T, DmErrorCode> {
         result.map_err(|e| e.code())
     }
 
@@ -2884,7 +2911,7 @@ mod tests {
         ] {
             assert_eq!(
                 code(handler.write_system_mode(NULL_CTX, mode)),
-                Err(ErrorCode::ConstraintError),
+                Err(ImStatusErrorCode::ConstraintError.into()),
                 "SystemMode {mode:?} should not be accepted"
             );
         }
@@ -2904,11 +2931,11 @@ mod tests {
 
         assert_eq!(
             code(cooling.write_system_mode(NULL_CTX, SystemModeEnum::Heat)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
         assert_eq!(
             code(cooling.write_system_mode(NULL_CTX, SystemModeEnum::Auto)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
         cooling
             .write_system_mode(NULL_CTX, SystemModeEnum::Cool)
@@ -2923,7 +2950,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             code(both.write_system_mode(NULL_CTX, SystemModeEnum::Auto)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
 
         let auto = mock_handler::<AUTO>();
@@ -2946,7 +2973,7 @@ mod tests {
         ] {
             assert_eq!(
                 code(auto.write_system_mode(NULL_CTX, mode)),
-                Err(ErrorCode::ConstraintError),
+                Err(ImStatusErrorCode::ConstraintError.into()),
                 "SystemMode {mode:?} needs equipment this handler knows nothing about"
             );
         }
@@ -2967,11 +2994,11 @@ mod tests {
 
         assert_eq!(
             code(handler.write_occupied_heating_setpoint(NULL_CTX, 2501)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
         assert_eq!(
             code(handler.write_occupied_heating_setpoint(NULL_CTX, 1499)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
 
         // The bounds themselves are in range.
@@ -2998,11 +3025,11 @@ mod tests {
 
         assert_eq!(
             code(handler.write_occupied_cooling_setpoint(NULL_CTX, 2801)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
         assert_eq!(
             code(handler.write_occupied_cooling_setpoint(NULL_CTX, 1999)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
 
         handler
@@ -3061,11 +3088,11 @@ mod tests {
 
         assert_eq!(
             code(handler.write_min_heat_setpoint_limit(NULL_CTX, 699)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
         assert_eq!(
             code(handler.write_max_heat_setpoint_limit(NULL_CTX, 3001)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
 
         handler
@@ -3073,22 +3100,22 @@ mod tests {
             .unwrap();
         assert_eq!(
             code(handler.write_min_heat_setpoint_limit(NULL_CTX, 2001)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
         assert_eq!(
             code(handler.write_max_heat_setpoint_limit(NULL_CTX, 699)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
 
         let cooling = mock_handler::<COOL>();
 
         assert_eq!(
             code(cooling.write_min_cool_setpoint_limit(NULL_CTX, 1599)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
         assert_eq!(
             code(cooling.write_max_cool_setpoint_limit(NULL_CTX, 3201)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
     }
 
@@ -3106,7 +3133,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             code(handler.write_min_heat_setpoint_limit(NULL_CTX, 1401)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
 
         // MaxHeatSetpointLimit <= MaxCoolSetpointLimit - MinSetpointDeadBand,
@@ -3119,7 +3146,7 @@ mod tests {
         // heating floor plus the deadband.
         assert_eq!(
             code(handler.write_min_cool_setpoint_limit(NULL_CTX, 1599)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
         handler
             .write_min_cool_setpoint_limit(NULL_CTX, 1600)
@@ -3127,7 +3154,7 @@ mod tests {
 
         assert_eq!(
             code(handler.write_max_cool_setpoint_limit(NULL_CTX, 3199)),
-            Err(ErrorCode::ConstraintError)
+            Err(ImStatusErrorCode::ConstraintError.into())
         );
 
         // Without AUTO none of that applies: the two chains are independent.
@@ -3198,7 +3225,7 @@ mod tests {
 
         assert_eq!(
             code(heating.raise_lower_setpoint(NULL_CTX, SetpointRaiseLowerModeEnum::Cool, 10)),
-            Err(ErrorCode::InvalidCommand)
+            Err(ImStatusErrorCode::InvalidCommand.into())
         );
         assert_eq!(heating.attrs().occupied_heating_setpoint, 2000);
 
@@ -3206,7 +3233,7 @@ mod tests {
 
         assert_eq!(
             code(cooling.raise_lower_setpoint(NULL_CTX, SetpointRaiseLowerModeEnum::Heat, 10)),
-            Err(ErrorCode::InvalidCommand)
+            Err(ImStatusErrorCode::InvalidCommand.into())
         );
         assert_eq!(cooling.attrs().occupied_cooling_setpoint, 2600);
     }

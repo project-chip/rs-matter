@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,6 +26,7 @@ use crate::dm::clusters::net_comm::{
 };
 use crate::dm::clusters::wifi_diag::WirelessDiag;
 use crate::dm::networks::NetChangeNotif;
+use crate::dm::DmError;
 use crate::error::{Error, ErrorCode};
 use crate::utils::sync::MaybeSend;
 
@@ -190,7 +191,7 @@ impl NetCtlStatus for EthNetCtl<'_> {
 }
 
 impl WirelessDiag for EthNetCtl<'_> {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         // The wired interface is up whenever this can be asked at all
         Ok(true)
     }

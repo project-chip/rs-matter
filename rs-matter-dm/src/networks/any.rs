@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -34,7 +34,9 @@ use crate::dm::clusters::thread_diag::{
     RouteTable, RoutingRoleEnum, SecurityPolicy, ThreadDiag,
 };
 use crate::dm::clusters::wifi_diag::{SecurityTypeEnum, WiFiVersionEnum, WifiDiag, WirelessDiag};
-use crate::error::{Error, ErrorCode};
+use crate::dm::DmError;
+use crate::error::Error;
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{Nullable, TLVTag, TLVWrite, ToTLV};
 use crate::utils::init::{init_from_closure, Init};
 use crate::utils::storage::WriteBuf;
@@ -57,12 +59,12 @@ macro_rules! dispatch {
     };
 }
 
-/// Diagnostics getters that answer `ClusterNotFound`.
+/// Diagnostics getters that answer `UNSUPPORTED_CLUSTER`.
 macro_rules! not_found {
     ($($name:ident -> $ret:ty;)*) => {
         $(
-            fn $name(&self) -> Result<$ret, Error> {
-                Err(ErrorCode::ClusterNotFound.into())
+            fn $name(&self) -> Result<$ret, DmError> {
+                Err(ImStatusErrorCode::UnsupportedCluster.into())
             }
         )*
     };
@@ -73,22 +75,22 @@ macro_rules! not_found_with {
     ($($name:ident($arg:ty);)*) => {
         $(
             #[allow(clippy::type_complexity)]
-            fn $name(&self, _f: &mut dyn FnMut($arg) -> Result<(), Error>) -> Result<(), Error> {
-                Err(ErrorCode::ClusterNotFound.into())
+            fn $name(&self, _f: &mut dyn FnMut($arg) -> Result<(), DmError>) -> Result<(), DmError> {
+                Err(ImStatusErrorCode::UnsupportedCluster.into())
             }
         )*
     };
 }
 
 /// Diagnostics getters forwarded to the `$active` variant's controller; the other
-/// variants answer `ClusterNotFound`.
+/// variants answer `UNSUPPORTED_CLUSTER`.
 macro_rules! forward {
     ($active:ident: $($name:ident -> $ret:ty;)*) => {
         $(
-            fn $name(&self) -> Result<$ret, Error> {
+            fn $name(&self) -> Result<$ret, DmError> {
                 match self {
                     Self::$active(ctl) => ctl.$name(),
-                    _ => Err(ErrorCode::ClusterNotFound.into()),
+                    _ => Err(ImStatusErrorCode::UnsupportedCluster.into()),
                 }
             }
         )*
@@ -100,10 +102,10 @@ macro_rules! forward_with {
     ($active:ident: $($name:ident($arg:ty);)*) => {
         $(
             #[allow(clippy::type_complexity)]
-            fn $name(&self, f: &mut dyn FnMut($arg) -> Result<(), Error>) -> Result<(), Error> {
+            fn $name(&self, f: &mut dyn FnMut($arg) -> Result<(), DmError>) -> Result<(), DmError> {
                 match self {
                     Self::$active(ctl) => ctl.$name(f),
-                    _ => Err(ErrorCode::ClusterNotFound.into()),
+                    _ => Err(ImStatusErrorCode::UnsupportedCluster.into()),
                 }
             }
         )*
@@ -310,7 +312,7 @@ impl<const N: usize> Networks for AnyNetworks<N> {
 /// node runs.
 ///
 /// It serves the Wifi and the Thread diagnostics; those of a network that is not
-/// running answer `ClusterNotFound`.
+/// running answer `UNSUPPORTED_CLUSTER`.
 pub enum AnyNetCtl<'a, W, T> {
     Eth(EthNetCtl<'a>),
     Wifi(W),
@@ -384,7 +386,7 @@ where
     W: WirelessDiag,
     T: WirelessDiag,
 {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         dispatch!(self, ctl => ctl.connected())
     }
 }
@@ -458,7 +460,7 @@ where
 }
 
 /// The diagnostics of a network the node does not run: every attribute answers
-/// `ClusterNotFound`.
+/// `UNSUPPORTED_CLUSTER`.
 pub struct InactiveDiag;
 
 impl WirelessDiag for InactiveDiag {

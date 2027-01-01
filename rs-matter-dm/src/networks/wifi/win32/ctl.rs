@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -56,6 +56,7 @@ use crate::dm::clusters::net_comm::{
 use crate::dm::clusters::wifi_diag::{SecurityTypeEnum, WiFiVersionEnum, WifiDiag, WirelessDiag};
 use crate::dm::networks::wifi::band::band_and_channel;
 use crate::dm::networks::{poll_netifs_changed, NetChangeNotif};
+use crate::dm::DmError;
 use crate::error::{Error, ErrorCode};
 use crate::tlv::Nullable;
 use crate::utils::futures::{select, Either};
@@ -450,7 +451,7 @@ impl NetCtl for Win32WifiCtl {
 }
 
 impl WirelessDiag for Win32WifiCtl {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         let connected = self.query_connected();
 
         self.connected.lock(|s| *s = connected);
@@ -460,62 +461,65 @@ impl WirelessDiag for Win32WifiCtl {
 }
 
 impl WifiDiag for Win32WifiCtl {
-    fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
+    fn bssid(
+        &self,
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self.connection() {
             Some(connection) => f(Some(&connection.wlanAssociationAttributes.dot11Bssid)),
             None => f(None),
         }
     }
 
-    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, Error> {
+    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, DmError> {
         Ok(Nullable::new(self.connection().map(|connection| {
             security_type(&connection.wlanSecurityAttributes)
         })))
     }
 
-    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, Error> {
+    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, DmError> {
         Ok(Nullable::new(self.connection().and_then(|connection| {
             wifi_version(connection.wlanAssociationAttributes.dot11PhyType)
         })))
     }
 
-    fn channel_number(&self) -> Result<Nullable<u16>, Error> {
+    fn channel_number(&self) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::new(
             self.query::<u32>(wlan_intf_opcode_channel_number)
                 .and_then(|channel| u16::try_from(channel).ok()),
         ))
     }
 
-    fn rssi(&self) -> Result<Nullable<i8>, Error> {
+    fn rssi(&self) -> Result<Nullable<i8>, DmError> {
         Ok(Nullable::new(
             self.query::<i32>(wlan_intf_opcode_rssi).map(rssi),
         ))
     }
 
-    fn packet_multicast_rx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_multicast_rx_count(&self) -> Result<Nullable<u32>, DmError> {
         Ok(self.count(|counts| counts.multicast_rx))
     }
 
-    fn packet_multicast_tx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_multicast_tx_count(&self) -> Result<Nullable<u32>, DmError> {
         Ok(self.count(|counts| counts.multicast_tx))
     }
 
-    fn packet_unicast_rx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_unicast_rx_count(&self) -> Result<Nullable<u32>, DmError> {
         Ok(self.count(|counts| counts.unicast_rx))
     }
 
-    fn packet_unicast_tx_count(&self) -> Result<Nullable<u32>, Error> {
+    fn packet_unicast_tx_count(&self) -> Result<Nullable<u32>, DmError> {
         Ok(self.count(|counts| counts.unicast_tx))
     }
 
-    fn current_max_rate(&self) -> Result<Nullable<u64>, Error> {
+    fn current_max_rate(&self) -> Result<Nullable<u64>, DmError> {
         // In kbit/s
         Ok(Nullable::new(self.connection().map(|connection| {
             connection.wlanAssociationAttributes.ulTxRate as u64 * 1000
         })))
     }
 
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         if let Some(counts) = self.counts() {
             self.counts_base.lock(|base| *base = counts);
         }

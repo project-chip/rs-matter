@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -22,8 +22,7 @@ use core::num::NonZeroU8;
 use crate::acl::Accessor;
 use crate::dm::clusters::acl::notify_auxiliary_access_updated;
 use crate::dm::clusters::identify::IdentifyStatus;
-use crate::dm::{Cluster, Dataver, InvokeContext, ReadContext};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{Cluster, Dataver, DmError, InvokeContext, ReadContext};
 use crate::fabric::{FabricErrorCode, FabricPersist};
 use crate::im::encoding::{ImStatusCode, ImStatusErrorCode};
 use crate::tlv::{Nullable, TLVBuilderParent};
@@ -91,7 +90,7 @@ impl<'a> GroupsHandler<'a> {
         state: &mut MatterState,
         fab_idx: NonZeroU8,
         group_id: u16,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, DmError> {
         let fabric = state.fabrics.fabric(fab_idx)?;
 
         let result = fabric
@@ -131,13 +130,7 @@ impl GroupsHandler<'_> {
     /// event's `AdminNodeID` field).
     fn peer_node_id(&self, ctx: &impl InvokeContext) -> Option<u64> {
         ctx.transaction_id()
-            .with_state(self.matter, |state| {
-                Ok::<_, Error>(
-                    ctx.transaction_id()
-                        .session(state.sessions)
-                        .get_peer_node_id(),
-                )
-            })
+            .peer_node_id(self.matter)
             .unwrap_or(None)
     }
 
@@ -165,13 +158,13 @@ impl GroupsHandler<'_> {
         fab_idx: NonZeroU8,
         group_id: u16,
         group_name: &str,
-    ) -> Result<ImStatusCode, Error> {
+    ) -> Result<ImStatusCode, DmError> {
         let mut persist = FabricPersist::new(ctx.kv());
 
         let status = ctx.transaction_id().with_state(self.matter, |state| {
             // Check if group security material is available
             if !Self::has_group_material(state, fab_idx, group_id)? {
-                return Ok((ImStatusErrorCode::UnsupportedAccess.into(), false));
+                return Ok::<_, DmError>((ImStatusErrorCode::UnsupportedAccess.into(), false));
             }
 
             // Add or update group membership
@@ -229,7 +222,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         self.dataver.changed();
     }
 
-    fn name_support(&self, _ctx: impl ReadContext) -> Result<NameSupportBitmap, Error> {
+    fn name_support(&self, _ctx: impl ReadContext) -> Result<NameSupportBitmap, DmError> {
         // Bit 7 (GroupNames) = 1 when GN feature is supported
         Ok(NameSupportBitmap::GROUP_NAMES)
     }
@@ -239,7 +232,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         ctx: impl InvokeContext,
         request: AddGroupRequest<'_>,
         response: AddGroupResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
         let group_id = request.group_id()?;
         let group_name: &str = request.group_name()?;
@@ -262,7 +255,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         ctx: impl InvokeContext,
         request: ViewGroupRequest<'_>,
         response: ViewGroupResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
         let group_id = request.group_id()?;
 
@@ -303,7 +296,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         ctx: impl InvokeContext,
         request: GetGroupMembershipRequest<'_>,
         response: GetGroupMembershipResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
         let request_group_list = request.group_list()?;
 
@@ -343,7 +336,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         ctx: impl InvokeContext,
         request: RemoveGroupRequest<'_>,
         response: RemoveGroupResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
         let group_id = request.group_id()?;
         let endpoint_id = ctx.cmd().endpoint_id;
@@ -353,7 +346,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         let status = ctx.transaction_id().with_state(self.matter, |state| {
             // Step 1: Validate constraints
             if group_id == 0 {
-                return Ok((ImStatusErrorCode::ConstraintError.into(), false));
+                return Ok::<_, DmError>((ImStatusErrorCode::ConstraintError.into(), false));
             }
 
             // Removing an endpoint from a group with auxiliary ACL
@@ -391,7 +384,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         Ok(response.status(status.to_u8())?.group_id(group_id)?.end()?)
     }
 
-    fn handle_remove_all_groups(&self, ctx: impl InvokeContext) -> Result<(), Error> {
+    fn handle_remove_all_groups(&self, ctx: impl InvokeContext) -> Result<(), DmError> {
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
         let endpoint_id = ctx.cmd().endpoint_id;
 
@@ -413,7 +406,7 @@ impl ClusterHandler for GroupsHandler<'_> {
 
             self.matter.transport().notify_groups_changed();
 
-            Ok(aux_touched)
+            Ok::<_, DmError>(aux_touched)
         })?;
 
         persist.run()?;
@@ -429,7 +422,7 @@ impl ClusterHandler for GroupsHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: AddGroupIfIdentifyingRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Per App Cluster spec, the command is accepted (SUCCESS) but has
         // no effect unless the endpoint is currently identifying
         if !self
@@ -445,16 +438,14 @@ impl ClusterHandler for GroupsHandler<'_> {
 
         // Validate constraints
         if (group_id == 0) || (group_name.len() > 16) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // Unlike `AddGroup`, this command responds with a plain status
         // rather than an `AddGroupResponse` - so a non-success outcome
         // is reported by erroring out
-        let status = self.add_group(&ctx, fab_idx, group_id, group_name)?;
-        if let Some(code) = status.to_error_code() {
-            return Err(code.into());
-        }
+        self.add_group(&ctx, fab_idx, group_id, group_name)?
+            .result()?;
 
         Ok(())
     }

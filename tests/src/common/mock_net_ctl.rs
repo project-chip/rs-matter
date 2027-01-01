@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -40,6 +40,7 @@ use rs_matter::dm::clusters::wifi_diag::{
     SecurityTypeEnum, WiFiVersionEnum, WifiDiag, WirelessDiag,
 };
 use rs_matter::dm::networks::NetChangeNotif;
+use rs_matter::dm::DmError;
 use rs_matter::error::Error;
 use rs_matter::tlv::Nullable;
 use rs_matter::utils::sync::MaybeSend;
@@ -250,7 +251,7 @@ impl NetChangeNotif for MockNetCtl {
 }
 
 impl WirelessDiag for MockNetCtl {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         Ok(true)
     }
 }
@@ -260,52 +261,55 @@ impl WirelessDiag for MockNetCtl {
 // learn nothing from - answering them from the same canned table the scans use
 // is what gives `TC_DGWIFI_*` / `TC_DGTHREAD_*` something to check.
 impl WifiDiag for MockNetCtl {
-    fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
+    fn bssid(
+        &self,
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(Some(MOCK_WIFI_NETWORKS[0].bssid))
     }
 
-    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, Error> {
+    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, DmError> {
         Ok(Nullable::some(SecurityTypeEnum::WPA2))
     }
 
-    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, Error> {
+    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, DmError> {
         Ok(Nullable::some(WiFiVersionEnum::N))
     }
 
-    fn channel_number(&self) -> Result<Nullable<u16>, Error> {
+    fn channel_number(&self) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::some(MOCK_WIFI_NETWORKS[0].channel))
     }
 
-    fn rssi(&self) -> Result<Nullable<i8>, Error> {
+    fn rssi(&self) -> Result<Nullable<i8>, DmError> {
         Ok(Nullable::some(MOCK_WIFI_NETWORKS[0].rssi))
     }
 }
 
 impl ThreadDiag for MockNetCtl {
-    fn channel(&self) -> Result<Option<u16>, Error> {
+    fn channel(&self) -> Result<Option<u16>, DmError> {
         Ok(Some(MOCK_THREAD_NETWORKS[0].channel))
     }
 
-    fn routing_role(&self) -> Result<Option<RoutingRoleEnum>, Error> {
+    fn routing_role(&self) -> Result<Option<RoutingRoleEnum>, DmError> {
         Ok(Some(RoutingRoleEnum::EndDevice))
     }
 
     fn network_name(
         &self,
-        f: &mut dyn FnMut(Option<&str>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&str>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(Some(MOCK_THREAD_NETWORKS[0].network_name))
     }
 
-    fn pan_id(&self) -> Result<Option<u16>, Error> {
+    fn pan_id(&self) -> Result<Option<u16>, DmError> {
         Ok(Some(MOCK_THREAD_NETWORKS[0].pan_id))
     }
 
-    fn extended_pan_id(&self) -> Result<Option<u64>, Error> {
+    fn extended_pan_id(&self) -> Result<Option<u64>, DmError> {
         Ok(Some(MOCK_THREAD_NETWORKS[0].ext_pan_id))
     }
 
-    fn ext_address(&self) -> Result<Option<u64>, Error> {
+    fn ext_address(&self) -> Result<Option<u64>, DmError> {
         Ok(Some(u64::from_be_bytes(*MOCK_THREAD_NETWORKS[0].ext_addr)))
     }
 }

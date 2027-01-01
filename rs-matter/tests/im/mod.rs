@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -19,6 +19,8 @@ mod client_invokes;
 mod client_reads;
 mod client_subscribes;
 mod client_writes;
+mod handler_status;
+mod session_gone;
 #[cfg(feature = "persistent-subscriptions")]
 mod subscription_reboot;
 #[cfg(all(

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,6 +26,7 @@ use nix::ifaddrs::InterfaceAddress;
 use nix::net::if_::InterfaceFlags;
 
 use crate::dm::clusters::gen_diag::{InterfaceTypeEnum, NetifDiag, NetifInfo};
+use crate::dm::DmError;
 use crate::error::{Error, ErrorCode};
 
 use super::NetChangeNotif;
@@ -73,7 +74,7 @@ impl UnixNetifs {
 }
 
 impl NetifDiag for UnixNetifs {
-    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), Error>) -> Result<(), Error> {
+    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
         for netif in self.get()? {
             f(&netif.to_netif_info())?;
         }
