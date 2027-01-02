@@ -47,9 +47,6 @@ use crate::utils::sync::{MaybeSend, MaybeSendSync, Notification};
 use crate::{with, Matter};
 use rs_matter_node::Transaction as _;
 
-// Only for the bridge to the legacy `Error` below
-use crate::error::ErrorCode;
-
 pub use crate::dm::clusters::decl::network_commissioning::*;
 pub use rs_matter_node_core::networks::{
     load_networks, remove_networks, store_networks, DummyNetworks, NetworkType, Networks,
@@ -228,16 +225,6 @@ pub enum NetCtlErrorCode {
     Other,
 }
 
-// TODO: Remove this bridge once `rs-matter-stack` no longer uses the legacy `Error`
-impl From<NetCtlErrorCode> for ErrorCode {
-    fn from(code: NetCtlErrorCode) -> Self {
-        match code {
-            NetCtlErrorCode::Busy => Self::Busy,
-            _ => Self::NoNetworkInterface,
-        }
-    }
-}
-
 // The networks that a controller is given come from the store, so credentials that it cannot
 // use are not a failure of the network. With `alloc` and `backtrace`, the error is kept as
 // the source.
@@ -253,7 +240,7 @@ macro_rules! zbus_error_from {
             impl From<$err> for NetCtlError {
                 rs_matter_utils::__error_track_caller! {
                     fn from(err: $err) -> Self {
-                        crate::utils::error::Error2::new_with_source(NetCtlErrorCode::Other, err)
+                        crate::utils::error::Error::new_with_source(NetCtlErrorCode::Other, err)
                             .into()
                     }
                 }

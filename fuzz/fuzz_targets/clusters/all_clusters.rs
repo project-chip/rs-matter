@@ -58,7 +58,8 @@ use rs_matter::dm::clusters::app::on_off::{
     self, test::TestOnOffDeviceLogic, NoLevelControl, OnOffHandler, OnOffHooks as _,
 };
 use rs_matter::dm::clusters::app::push_av_stream::{
-    self, AllocatePushTransportRequest, ContainerFormatEnum, IngestMethodsEnum, PushAvStreamConfig, PushAvStreamHandler, PushAvStreamHooks, SupportedFormat,
+    self, AllocatePushTransportRequest, ContainerFormatEnum, IngestMethodsEnum, PushAvStreamConfig,
+    PushAvStreamHandler, PushAvStreamHooks, SupportedFormat,
 };
 use rs_matter::dm::clusters::app::thermostat::{
     self, test::TestThermostatDeviceLogic, ThermostatHandler, ThermostatHooks as _,

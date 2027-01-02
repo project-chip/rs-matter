@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -31,11 +31,10 @@ use rs_matter_dm::networks::wireless::{
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm::root_endpoint;
 use rs_matter_dm_core::persist::KvBlobStoreAccess;
-use rs_matter_dm_core::{DataModel, Endpoint};
+use rs_matter_dm_core::{DataModel, Endpoint, RunError};
 use rs_matter_im::ReportDataHandler;
 use rs_matter_transport::network::btp::Btp;
 use rs_matter_transport::network::NoNetwork;
-use rs_matter_utils::error::Error;
 use rs_matter_utils::futures::{select, select3, select4, Coalesce};
 use rs_matter_utils::sync::MaybeSend;
 
@@ -46,7 +45,7 @@ use crate::wireless::{
     GattPeripheral, MatterStackNoNetCommTask, MatterStackWirelessTask, UntilBleCommWindow,
     WirelessNetCtl,
 };
-use crate::{alloc_init, pin_alloc, MatterStack, RunOptions, StackCommPolicy, UserTask};
+use crate::{alloc_init, pin_alloc, weak_rand, MatterStack, RunOptions, StackCommPolicy, UserTask};
 
 use super::{GattDriver, GattTask, PreexistingWireless};
 
@@ -70,7 +69,7 @@ where
         handler: H,
         kv: K,
         options: O,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         W: WifiCoexDriver,
         C: Crypto,
@@ -91,7 +90,7 @@ where
             self.bump.reset();
         });
 
-        self.matter().reset_transport()?;
+        self.reset_transport()?;
 
         let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
@@ -131,7 +130,7 @@ where
         handler: H,
         kv: K,
         options: O,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         W: WifiDriver + GattDriver,
         C: Crypto,
@@ -152,7 +151,7 @@ where
             self.bump.reset();
         });
 
-        self.matter().reset_transport()?;
+        self.reset_transport()?;
 
         let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
@@ -198,7 +197,7 @@ where
         handler: H,
         kv: K,
         options: O,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         W: WifiDriver,
         C: Crypto,
@@ -223,7 +222,7 @@ where
             self.bump.reset();
         });
 
-        self.matter().reset_transport()?;
+        self.reset_transport()?;
 
         let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
@@ -257,7 +256,7 @@ where
         comm_policy: &'t dyn CommPolicy,
         mut user: U,
         reports: R,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend + 't
     where
         W: WifiDriver,
         C: Crypto + 't,
@@ -330,7 +329,7 @@ where
         handler: H,
         kv: K,
         options: O,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         W: WifiNoNetCommDriver,
         C: Crypto,
@@ -348,7 +347,7 @@ where
             self.bump.reset();
         });
 
-        self.matter().reset_transport()?;
+        self.reset_transport()?;
 
         let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
@@ -380,7 +379,7 @@ where
         comm_policy: &'t dyn CommPolicy,
         user: U,
         reports: R,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend + 't
     where
         W: WifiNoNetCommDriver + 't,
         C: Crypto + 't,
@@ -417,7 +416,7 @@ where
         comm_policy: &'t dyn CommPolicy,
         mut user: U,
         reports: R,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend + 't
     where
         W: WifiCoexDriver,
         C: Crypto + 't,
@@ -466,7 +465,7 @@ where
         comm_policy: &'t dyn CommPolicy,
         mut user: U,
         reports: R,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend + 't
     where
         W: WifiDriver + GattDriver + 't,
         C: Crypto + 't,
@@ -588,7 +587,7 @@ pub trait WifiTask: MaybeSend {
         netif: N,
         net_ctl: C,
         mdns: M,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -606,7 +605,7 @@ where
         netif: N,
         net_ctl: C,
         mdns: M,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -630,7 +629,10 @@ pub trait WifiDriver: MaybeSend {
 
     /// Setup the radio to operate in wireless (Wifi or Thread) mode
     /// and run the given task.
-    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ///
+    /// Log why the driver fails before returning the error, as a [`RunError`] does not
+    /// hold it. An error of the task is logged already.
+    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         T: WifiTask;
 }
@@ -644,7 +646,7 @@ where
     where
         Self: 'a;
 
-    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         A: WifiTask,
     {
@@ -665,7 +667,7 @@ pub trait WifiCoexTask: MaybeSend {
         net_ctl: C,
         mdns: M,
         gatt: G,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -685,7 +687,7 @@ where
         net_ctl: C,
         mdns: M,
         gatt: G,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -705,7 +707,10 @@ where
 pub trait WifiCoexDriver: MaybeSend {
     /// Setup the radio to operate in wireless coexist mode (Wifi or Thread + BLE)
     /// and run the given task.
-    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ///
+    /// Log why the driver fails before returning the error, as a [`RunError`] does not
+    /// hold it. An error of the task is logged already.
+    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         T: WifiCoexTask;
 }
@@ -714,7 +719,7 @@ impl<T> WifiCoexDriver for &mut T
 where
     T: WifiCoexDriver,
 {
-    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         A: WifiCoexTask,
     {
@@ -733,7 +738,7 @@ pub trait WifiNoNetCommTask: MaybeSend {
         netif: N,
         wifi_diag: D,
         mdns: M,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -751,7 +756,7 @@ where
         netif: N,
         wifi_diag: D,
         mdns: M,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -769,7 +774,10 @@ where
 /// user, connects the Wifi interface and keeps it connected.
 pub trait WifiNoNetCommDriver: MaybeSend {
     /// Setup the Wifi interface and run the given task.
-    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ///
+    /// Log why the driver fails before returning the error, as a [`RunError`] does not
+    /// hold it. An error of the task is logged already.
+    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         T: WifiNoNetCommTask;
 }
@@ -778,7 +786,7 @@ impl<T> WifiNoNetCommDriver for &mut T
 where
     T: WifiNoNetCommDriver,
 {
-    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         A: WifiNoNetCommTask,
     {
@@ -801,7 +809,7 @@ where
     where
         Self: 'a;
 
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: WifiTask,
     {
@@ -818,7 +826,7 @@ where
     C: WifiDiag,
     M: Mdns,
 {
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: WifiNoNetCommTask,
     {
@@ -835,7 +843,7 @@ where
     M: Mdns,
     P: GattPeripheral,
 {
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: WifiCoexTask,
     {
@@ -862,7 +870,7 @@ where
     R: ReportDataHandler,
     Q: NetCtl + WifiDiag + NetChangeNotif,
 {
-    async fn run<P>(&mut self, peripheral: P) -> Result<(), Error>
+    async fn run<P>(&mut self, peripheral: P) -> Result<(), RunError>
     where
         P: GattPeripheral,
     {
@@ -886,7 +894,7 @@ where
             &mut *self.networks,
             &net_ctl,
             &self.handler,
-            self.crypto.weak_rand()?,
+            weak_rand(&self.crypto)?,
         );
         let im = self.stack.im(
             &self.crypto,
@@ -923,7 +931,7 @@ where
         netif: N,
         net_ctl: Q,
         mut mdns: D,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -975,7 +983,7 @@ where
             &mut *self.networks,
             &net_ctl_s,
             &self.handler,
-            self.crypto.weak_rand()?,
+            weak_rand(&self.crypto)?,
         );
         let im = self.stack.im(
             &self.crypto,
@@ -1024,7 +1032,7 @@ where
         netif: N,
         wifi_diag: D,
         mut mdns: M,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -1042,7 +1050,7 @@ where
             &netif,
             &wifi_diag,
             &self.handler,
-            self.crypto.weak_rand()?,
+            weak_rand(&self.crypto)?,
         );
         let im = self.stack.im(
             &self.crypto,
@@ -1086,7 +1094,7 @@ where
         netif: N,
         net_ctl: Q,
         mdns: D,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -1130,7 +1138,7 @@ where
         net_ctl: Q,
         mut mdns: D,
         mut gatt: G,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -1157,7 +1165,7 @@ where
             &mut *self.networks,
             &net_ctl_s,
             &self.handler,
-            self.crypto.weak_rand()?,
+            weak_rand(&self.crypto)?,
         );
         let im = self.stack.im(
             &self.crypto,

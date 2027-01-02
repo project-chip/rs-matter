@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -20,10 +20,12 @@
 //! (`SubscribePrimingChunk::complete` →
 //! [`SubscribeOutcome::Established`]).
 
+use anyhow::Error;
 use rs_matter::crypto::Crypto;
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::{AttrPath, GenericPath};
-use rs_matter::im::{ImClient, SubscribeOutcome, TxOutcome};
+use rs_matter::im::{
+    ImClient, ImClientError, ImClientErrorCode, ImStatusErrorCode, SubscribeOutcome, TxOutcome,
+};
 use rs_matter::utils::futures::{block_on, select, Coalesce};
 
 use crate::common::e2e::im::echo_cluster;
@@ -214,7 +216,12 @@ fn test_client_subscribe_refused_when_full() {
             let err = subscribe(&im)
                 .await
                 .expect_err("a fourth subscription should be refused");
-            assert_eq!(err.code(), ErrorCode::ResourceExhausted);
+            assert_eq!(
+                err.downcast_ref().map(ImClientError::code),
+                Some(ImClientErrorCode::Status(
+                    ImStatusErrorCode::ResourceExhausted
+                ))
+            );
 
             Ok(())
         })

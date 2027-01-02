@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -15,9 +15,9 @@
  *    limitations under the License.
  */
 
+use anyhow::Error;
 use rs_matter::crypto::Crypto;
 use rs_matter::dm::DataModel;
-use rs_matter::error::Error;
 use rs_matter::im::{CmdPath, CmdStatus};
 use rs_matter::tlv::{TLVTag, TLVWrite};
 use rs_matter::utils::storage::WriteBuf;

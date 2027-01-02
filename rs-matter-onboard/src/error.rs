@@ -26,9 +26,6 @@ use crate::transport::{TransportError, TransportErrorCode};
 use rs_matter_dm_clusters::general_commissioning::CommissioningErrorEnum;
 use rs_matter_dm_clusters::operational_credentials::NodeOperationalCertStatusEnum;
 
-// Only for the bridge to the legacy `Error` below
-use rs_matter_utils::error::ErrorCode;
-
 rs_matter_utils::error_type!(
     /// The error of a commissioning.
     ///
@@ -134,25 +131,6 @@ impl From<CertErrorCode> for CommissionErrorCode {
 }
 
 rs_matter_utils::error_from!(CertError => CommissionError);
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `CommissionError`.
-impl From<CommissionErrorCode> for ErrorCode {
-    fn from(code: CommissionErrorCode) -> Self {
-        match code {
-            CommissionErrorCode::Cancelled => ErrorCode::Cancelled,
-            CommissionErrorCode::Session(code) => code.into(),
-            CommissionErrorCode::Request(code) => code.into(),
-            CommissionErrorCode::Refused(_)
-            | CommissionErrorCode::NocRefused(_)
-            | CommissionErrorCode::Attestation => ErrorCode::Failure,
-            CommissionErrorCode::Cert(code) => code.into(),
-            CommissionErrorCode::NoFabric => ErrorCode::NotFound,
-            CommissionErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
-            CommissionErrorCode::Crypto => ErrorCode::InvalidData,
-        }
-    }
-}
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]

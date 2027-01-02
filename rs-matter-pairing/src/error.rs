@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -17,9 +17,6 @@
 
 //! The error type of `rs-matter-pairing`.
 
-// Only for the bridge to the legacy `Error` below
-use rs_matter_utils::error::ErrorCode;
-
 rs_matter_utils::error_type!(
     /// The error of `rs-matter-pairing`.
     pub PairingError, PairingErrorCode
@@ -28,42 +25,11 @@ rs_matter_utils::error_type!(
 /// The errors raised when building or parsing onboarding payloads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[repr(u8)]
 pub enum PairingErrorCode {
-    // TODO: Drop the explicit values together with the bridge below. Until then
-    // each code has the value of the legacy `ErrorCode` it maps to, so that the
-    // bridge compiles to nothing.
     /// Not a valid onboarding payload, manual pairing code or verifier: a wrong
     /// prefix, character, length or check digit, or a field out of range. Also a
     /// payload too long for an NDEF short record.
-    InvalidInput = ErrorCode::InvalidData as u8,
+    InvalidInput,
     /// A buffer supplied by the caller is too small for the result.
-    BufferTooSmall = ErrorCode::BufferTooSmall as u8,
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `PairingError`.
-impl From<PairingErrorCode> for ErrorCode {
-    fn from(value: PairingErrorCode) -> Self {
-        match value {
-            PairingErrorCode::InvalidInput => ErrorCode::InvalidData,
-            PairingErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
-        }
-    }
-}
-
-#[cfg(test)]
-#[cfg_attr(coverage_nightly, coverage(off))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn bridge_keeps_the_value() {
-        for code in [
-            PairingErrorCode::InvalidInput,
-            PairingErrorCode::BufferTooSmall,
-        ] {
-            assert_eq!(ErrorCode::from(code) as u8, code as u8);
-        }
-    }
+    BufferTooSmall,
 }

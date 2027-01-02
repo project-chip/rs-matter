@@ -86,7 +86,6 @@ use rs_matter_node_core::fabric;
 use rs_matter_sc as sc;
 use rs_matter_tlv as tlv;
 use rs_matter_utils as utils;
-use rs_matter_utils::error;
 
 #[cfg(feature = "alloc")]
 extern crate alloc;

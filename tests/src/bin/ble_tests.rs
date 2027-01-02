@@ -65,6 +65,7 @@ use async_signal::{Signal, Signals};
 use log::info;
 use rand::Rng;
 
+use anyhow::{Context, Error};
 use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::level_control::LevelControlHooks;
 use rs_matter::dm::clusters::app::on_off::{self, test::TestOnOffDeviceLogic, OnOffHooks};
@@ -86,7 +87,6 @@ use rs_matter::dm::networks::wireless::{
 };
 use rs_matter::dm::networks::{NetChangeNotif, SysNetifs};
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, Endpoint, Node};
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;
@@ -146,8 +146,7 @@ fn run() -> Result<(), Error> {
     // One connection serves the whole driver: the BlueZ GATT peripheral, and -
     // in the Thread flavour - the `otbr-agent` client too (the suite publishes
     // both `org.bluez` and `io.openthread.BorderRouter` on the same bus).
-    let connection = futures_lite::future::block_on(Connection::system())
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface)?;
+    let connection = futures_lite::future::block_on(Connection::system())?;
 
     // As for `wireless_tests`: the Wi-Fi and Thread network stores are distinct
     // types, so the node is built out in one of two monomorphisations.
@@ -399,7 +398,7 @@ fn run_thread(connection: Connection, adapter: Option<String>) -> Result<(), Err
         // outcome is recorded as the last networking status.
         let dataset = deferred_ctl
             .set_live()
-            .ok_or_else(|| Error::from(ErrorCode::InvalidState))?;
+            .context("No Thread network was deferred")?;
 
         futures_lite::future::block_on(connect_with_retries(
             &net_ctl,

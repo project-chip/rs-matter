@@ -31,6 +31,7 @@ use futures_lite::StreamExt;
 
 use rand::Rng;
 
+use anyhow::Error;
 use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::audio_av_stream::{
     AudioAvStreamConfig, AudioAvStreamHandler, AudioAvStreamHooks, AudioCapabilitiesConfig,
@@ -49,7 +50,6 @@ use rs_matter::dm::devices::{DEV_TYPE_AUDIO_DOORBELL, DEV_TYPE_POWER_SOURCE, DEV
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, Endpoint, Node};
-use rs_matter::error::Error;
 use rs_matter::im::InteractionModel;
 use rs_matter::im::InteractionModelState;
 use rs_matter::pairing::qr::QrTextType;

@@ -36,11 +36,11 @@ use rs_matter_dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter_dm::networks::eth::EthNetwork;
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm_core::persist::MemKvBlobStore;
-use rs_matter_dm_core::DmError;
 use rs_matter_dm_core::{
     Async, AttrChangeNotifier, Cluster, Dataver, EmptyHandler, Endpoint, Node, Privilege,
     ReadContext,
 };
+use rs_matter_dm_core::{DmError, RunError};
 use rs_matter_im::encoding::ReportDataResp;
 use rs_matter_im::{
     AttrPath, AttrResp, GenericPath, ImClient, InteractionModel, InteractionModelState,
@@ -60,7 +60,6 @@ use rs_matter_transport::exchange::Exchange;
 use rs_matter_transport::network::{Address, NetworkError, NetworkReceive, NetworkSend, NoNetwork};
 use rs_matter_transport::session::{NocCatIds, ReservedSession, SessionMode};
 use rs_matter_transport::MatterBuffers;
-use rs_matter_utils::error::Error;
 use rs_matter_utils::futures::{select, select3, Coalesce, Either};
 use rs_matter_utils::init::InitMaybeUninit;
 use rs_matter_utils::sync::{MaybeSend, Notification};
@@ -192,33 +191,40 @@ fn subscribe(with_handler: bool) -> Outcome {
         let flow = async {
             // The stack resets its transport when it starts: the session comes after.
             Timer::after(Duration::from_millis(200)).await;
-            add_session(&server, &crypto, SERVER_NODE_ID, CLIENT_NODE_ID)?;
-            add_session(stack.matter(), &crypto, CLIENT_NODE_ID, SERVER_NODE_ID)?;
+            add_session(&server, &crypto, SERVER_NODE_ID, CLIENT_NODE_ID);
+            add_session(stack.matter(), &crypto, CLIENT_NODE_ID, SERVER_NODE_ID);
 
             let fab_idx = NonZeroU8::new(1).unwrap();
-            let exchange =
-                Exchange::initiate(stack.matter(), &crypto, fab_idx, SERVER_NODE_ID).await?;
+            let exchange = Exchange::initiate(stack.matter(), &crypto, fab_idx, SERVER_NODE_ID)
+                .await
+                .unwrap();
             let paths = [AttrPath::from_gp(&GenericPath::new(
                 Some(SENSOR_ENDPOINT),
                 Some(TEMPERATURE.id),
                 Some(AttributeId::MeasuredValue as u32),
             ))];
-            let mut sender = exchange.subscribe_sender().await?;
+            let mut sender = exchange.subscribe_sender().await.unwrap();
             let mut chunk = loop {
-                match sender.tx().await? {
+                match sender.tx().await.unwrap() {
                     TxOutcome::BuildRequest(builder) => {
                         sender = builder
-                            .keep_subs(true)?
-                            .min_int_floor(0)?
-                            .max_int_ceil(60)?
-                            .attr_requests_from(&paths)?
-                            .fabric_filtered(false)?
-                            .end()?;
+                            .keep_subs(true)
+                            .unwrap()
+                            .min_int_floor(0)
+                            .unwrap()
+                            .max_int_ceil(60)
+                            .unwrap()
+                            .attr_requests_from(&paths)
+                            .unwrap()
+                            .fabric_filtered(false)
+                            .unwrap()
+                            .end()
+                            .unwrap();
                     }
                     TxOutcome::GotResponse(chunk) => break chunk,
                 }
             };
-            while let SubscribeOutcome::NextChunk(next) = chunk.complete().await? {
+            while let SubscribeOutcome::NextChunk(next) = chunk.complete().await.unwrap() {
                 chunk = next;
             }
 
@@ -258,14 +264,15 @@ fn subscribe(with_handler: bool) -> Outcome {
                     Timer::after(Duration::from_millis(50)).await;
                 }
             }
-            Ok::<_, Error>(subscriptions())
+            subscriptions()
         };
 
         let server_fut = select3(
             async {
-                Ok(server
+                server
                     .run(&crypto, PipeEnd(&to_client), PipeEnd(&to_server), NoNetwork)
-                    .await?)
+                    .await
+                    .map_err(RunError::from)
             },
             server_responder.run::<4, 4>(),
             server_im.run(),
@@ -273,10 +280,8 @@ fn subscribe(with_handler: bool) -> Outcome {
         .coalesce();
 
         let subscriptions = futures_lite::future::block_on(async {
-            let server = async { Ok(server_fut.await?) };
-
-            match select(flow, select(server, client).coalesce()).await {
-                Either::First(result) => result.unwrap(),
+            match select(flow, select(server_fut, client).coalesce()).await {
+                Either::First(subscriptions) => subscriptions,
                 Either::Second(result) => panic!("a node stopped: {result:?}"),
             }
         });
@@ -407,7 +412,7 @@ impl NetStack for PipeStack<'_> {
         _addr: SocketAddr,
         _ipv4_interface: Ipv4Addr,
         _ipv6_interface: u32,
-    ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Socket<'_>, NetworkError>> + MaybeSend {
         ready(Ok(PipeSocket(self.0, self.1)))
     }
 }
@@ -469,7 +474,7 @@ impl Mdns for NoMdns {
         _ipv4: Ipv4Addr,
         _ipv6: &[Ipv6Addr],
         _interface: u32,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend
     where
         C: rs_matter_crypto::Crypto,
         S: NetStack,
@@ -494,25 +499,26 @@ fn add_session(
     crypto: &impl rs_matter_crypto::Crypto,
     local: u64,
     remote: u64,
-) -> Result<(), Error> {
-    let mut session = ReservedSession::reserve_now(matter.transport(), crypto)?;
-    session.update(
-        local,
-        remote,
-        1,
-        1,
-        PEER_ADDR,
-        SessionMode::Case {
-            fab_idx: NonZeroU8::new(1).unwrap(),
-            cat_ids: NocCatIds::default(),
-        },
-        None,
-        None,
-        None,
-        None,
-    )?;
+) {
+    let mut session = ReservedSession::reserve_now(matter.transport(), crypto).unwrap();
+    session
+        .update(
+            local,
+            remote,
+            1,
+            1,
+            PEER_ADDR,
+            SessionMode::Case {
+                fab_idx: NonZeroU8::new(1).unwrap(),
+                cat_ids: NocCatIds::default(),
+            },
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
     session.complete();
-    Ok(())
 }
 
 /// Run `f` on a thread with a big stack: the stack's futures do not fit a test thread's.

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -40,8 +40,7 @@ use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::eth::EthNetwork;
 use rs_matter::dm::networks::SysNetifs;
-use rs_matter::dm::{Async, DataModel, Dataver, EmptyHandler, Endpoint, Node};
-use rs_matter::error::Error;
+use rs_matter::dm::{Async, DataModel, Dataver, EmptyHandler, Endpoint, Node, RunError};
 use rs_matter::pairing::{Spake2pVerifierPassword, Spake2pVerifierPasswordRef};
 use rs_matter::persist::DirKvBlobStore;
 use rs_matter::stack::eth::PreexistingEthernet;
@@ -77,7 +76,7 @@ const DEV_COMM_2: DevCommData<'static> = DevCommData::Passcode(BasicCommData {
 static STACK_1: StaticCell<MatterStack<BUMP_SIZE, EthNetwork>> = StaticCell::new();
 static STACK_2: StaticCell<MatterStack<BUMP_SIZE, EthNetwork>> = StaticCell::new();
 
-fn main() -> Result<(), Error> {
+fn main() -> anyhow::Result<()> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
@@ -165,11 +164,13 @@ fn main() -> Result<(), Error> {
 
     let probe = pin!(probe([stack_1.matter(), stack_2.matter()]));
 
-    futures_lite::future::block_on(select3(node_1, node_2, probe).coalesce())
+    Ok(futures_lite::future::block_on(
+        select3(node_1, node_2, probe).coalesce(),
+    )?)
 }
 
 /// Once both nodes are commissioned, each resolves the other every 10 s
-async fn probe(nodes: [&Matter<'_>; 2]) -> Result<(), Error> {
+async fn probe(nodes: [&Matter<'_>; 2]) -> Result<(), RunError> {
     loop {
         Timer::after(Duration::from_secs(10)).await;
 

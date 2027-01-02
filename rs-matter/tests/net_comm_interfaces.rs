@@ -25,6 +25,7 @@ use std::sync::Mutex;
 
 use rand_core::Rng;
 
+use anyhow::Error;
 use rs_matter::crypto::{test_only_crypto, Crypto};
 use rs_matter::dm::clusters::net_comm::{
     self, NetCommHandler, NetCtl, NetCtlError, NetCtlStatus, NetworkCommissioningStatusEnum,
@@ -39,7 +40,6 @@ use rs_matter::dm::{
     AsyncHandler, ChainedHandler, DataModel, Dataver, DmError, EmptyHandler, Endpoint,
     HandlerContext, LifecycleOp, Node,
 };
-use rs_matter::error::Error;
 use rs_matter::im::InteractionModel;
 use rs_matter::im::InteractionModelState;
 use rs_matter::persist::{NETWORKS_KEY, VENDOR_KEYS_START};
@@ -104,8 +104,7 @@ fn network_interfaces_own_their_stores() -> Result<(), Error> {
         &WirelessCreds::Thread {
             dataset_tlv: THREAD_DATASET,
         },
-    )
-    .map_err(|_| rs_matter::error::ErrorCode::InvalidData)?;
+    )?;
     thread.set_managed(true);
     net_comm::store_networks(&mut thread, SECONDARY_NETWORKS_KEY, &kv)?;
 
@@ -327,8 +326,7 @@ fn add_wifi(networks: &mut WifiNetworks<2>, ssid: &[u8]) -> Result<(), Error> {
             ssid,
             pass: b"pass",
         },
-    )
-    .map_err(|_| rs_matter::error::ErrorCode::InvalidData)?;
+    )?;
 
     Ok(())
 }

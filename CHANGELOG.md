@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: the legacy `Error` and `ErrorCode` are gone, and `Error2` is now `Error` (#766)
+  * Breaking: there is no error any more that all the others convert into. An application with `std` can return e.g. `anyhow::Error`, as the examples now do
+  * Breaking: `to_error_code` of `ImStatusErrorCode` and `ImStatusCode` is gone
+* Breaking: `rs-matter-stack` no longer returns the legacy `Error`. The run methods and `MatterStack::startup` return `RunError`, and log what failed (#766)
+  * Breaking: the implementations of `NetStack`, `NetTcpStack`, `NetTcp`, `Mdns` and `GattPeripheral` return `NetworkError`, and those of `UserTask` and of the driver and task traits, e.g. `WifiDriver`, return `RunError`. Log the cause before returning a `RunError`, as it does not hold it
+  * Breaking: `MatterStack::open_basic_comm_window` returns `CommWindowError`, `reset` returns `DmError` and `select_net_type` returns `NetworksError`
+  * Breaking: a `SharedMdns` in the stack of another node than its own panics
+  * Fix: `MatterStack::open_basic_comm_window` no longer fails when the window is open but the QR code cannot be printed
+  * Fix: a node no longer ends when its network interfaces cannot be listed. It tries again after 5 seconds
 * Breaking: `rs-matter-dm` no longer returns the legacy `Error`. The network controllers return `NetCtlError`, the OTA images the new `OtaError`, and the clients the error of their protocol, e.g. `ImClientError` for the OTA requestor (#765)
   * Breaking: `NetCtlError` has a one-byte `NetCtlErrorCode`, and is also the error of `NetCtlStatus` and `WirelessDiag`. `Busy` and `Unsupported` are new, and `Other` no longer holds an error
   * Breaking: the callbacks of `NetCtl::scan` and `supported_wifi_bands` return `ControlFlow<()>`, and that of `NetCtlStatus::last_network_id` returns any value
@@ -38,7 +47,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * Fix: an item of a list that fails gives the attribute its status, rather than end the list there
   * Fix: the Groups commands that change the groups of an endpoint now report the `GroupTable` attribute of Group Key Management to its subscribers
   * Fix: `CurrentSubscriptionsForFabric` of `DeviceLoadStatus` also counts the subscription that is being reported on
-* Breaking: `rs-matter-node` and `rs-matter-onboard` no longer return the legacy `Error`. `Commissioner` returns the new `CommissionError`, the certificate generators next to it return `CertError`, and the methods of `Matter` return the error of what they do, e.g. `NetworkError` for `run` and `PersistError` for `startup`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles (#763)
+* Breaking: `rs-matter-node` and `rs-matter-onboard` no longer return the legacy `Error`. `Commissioner` returns the new `CommissionError`, the certificate generators next to it return `CertError`, and the methods of `Matter` return the error of what they do, e.g. `NetworkError` for `run` and `PersistError` for `startup` (#763)
   * New: a commissioner can tell why a commissioning failed, e.g. a wrong passcode (`CommissionErrorCode::Session(ScErrorCode::NotAuthenticated)`) from a device that has no room for another fabric (`NocRefused`)
   * Breaking: to join `Matter::run` with tasks that return another error, convert its error first, e.g. `async { Ok(matter.run(..).await?) }`
   * Breaking: `Matter::close_comm_window`, `InteractionModel::close_comm_window` and `Rtc::set_trusted_time_source` no longer return a `Result`
@@ -46,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * Breaking: `GroupMembership::is_member` returns `DmError`
   * Breaking: the legacy `Error::is_peer_unresponsive` is gone. `TransportError`, `ScError`, `ImClientError`, `BdxError` and `CommissionError` have it
   * Fix: the Trusted Time Source is cleared in storage too when its event cannot be emitted
-* Breaking: `rs-matter-sc` and `rs-matter-bdx` return errors of their own rather than the legacy `Error`. CASE, PASE and the other Secure Channel messages return `ScError`, opening a commissioning window returns `CommWindowError`, and a BDX transfer returns `BdxError`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles (#762)
+* Breaking: `rs-matter-sc` and `rs-matter-bdx` return errors of their own rather than the legacy `Error`. CASE, PASE and the other Secure Channel messages return `ScError`, opening a commissioning window returns `CommWindowError`, and a BDX transfer returns `BdxError` (#762)
   * New: a PASE initiator can tell a wrong passcode (`ScErrorCode::NotAuthenticated`) from a peer that is busy (`StatusBusy`), and a BDX transfer that the peer ended has its status (`BdxErrorCode::Status`)
   * Breaking: `ScStatusCode` replaces `SCStatusCodes`. It is `Success`, `CloseSession`, or `Error` with one of the new `ScStatusErrorCode`. `BdxStatus` is now `BdxStatusErrorCode`
   * Breaking: the implementations of `AsyncScHandler` return `ScError`, and those of `BdxHandler` return `BdxError`
@@ -60,9 +69,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * New: `BdxReader::abort` and `BdxWriter::abort` end a transfer with a status. OTA images and Diagnostic Logs use it when the application fails
 * New: `transport::network::paftp::Paftp`, the platform-neutral part of commissioning over Wi-Fi Public Action Frames (PAF), for both the commissioner and the commissionee (#756). `paftp::wpa_supp` is its driver for Linux, over the D-Bus API of a wpa-supplicant built with `CONFIG_NAN_USD`
   * Breaking: `Address` has a new variant, `Address::Paf`
-* Breaking: `rs-matter-transport` returns errors of its own rather than the legacy `Error`. The networks (UDP, TCP, BTP) and mDNS return `NetworkError`, the exchanges and the sessions return `TransportError`, the message headers return `PacketError`, and the IM client returns `ImClientError`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles (#760)
+* Breaking: `rs-matter-transport` returns errors of its own rather than the legacy `Error`. The networks (UDP, TCP, BTP) and mDNS return `NetworkError`, the exchanges and the sessions return `TransportError`, the message headers return `PacketError`, and the IM client returns `ImClientError` (#760)
   * Breaking: the implementations of `NetworkSend`, `NetworkReceive`, `NetworkMulticast`, `TcpNetworkSockets` and their sockets return `NetworkError`. An error of the operating system or the driver is `NetworkErrorCode::Platform`
-  * Breaking: `Exchange::send_with` takes a closure with any error type that `TransportError` converts to. When its result is used with `?`, the closure has to name its error, e.g. `Ok::<_, Error>(..)`
+  * Breaking: `Exchange::send_with` takes a closure with any error type that `TransportError` converts to. When its result is used with `?`, the closure has to name its error, e.g. `Ok::<_, ImClientError>(..)`
   * Breaking: `TransportErrorCode::ResourceExhausted` replaces `NoSpaceSessions` and `NoSpaceExchanges`
   * Breaking: a BLE scan that does not find the device fails with `NotFound`, rather than `NoNetworkInterface`
   * Breaking: the `bluer` feature of `rs-matter-utils` is gone. That of `rs-matter` stays
@@ -71,7 +80,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * Fix: a packet that cannot be encoded is dropped, rather than ending the transport
 * Breaking: the cluster handlers return `DmError` rather than the legacy `Error`: the handler traits that `codegen` generates, and the traits that a handler calls to answer a request, such as `ModeSelectHooks`, `GenDiag` and `WifiDiag`. A handler fails with a status: `Err(ImStatusErrorCode::ConstraintError.into())` (#754)
   * Breaking: `Handler::lifecycle` and `HandlerContext::broadcast_lifecycle` return `DmError`
-  * Breaking: `Handler::run` returns the new `RunError`, which has a single code, `Failed`. `DmError`, `PersistError` and `Error` convert to it, so `?` still works
+  * Breaking: `Handler::run` returns the new `RunError`, which has a single code, `Failed`. `DmError`, `PersistError` and `NetworkError` convert to it, so `?` still works
   * Breaking: `Transaction::accessor`, `Transaction::peer_node_id` and `Accessor::for_operation` return `DmError`. `Transaction::with_state` takes a closure with any error type that `DmError` converts to, and replaces `with_state_ex`
   * Fix: when the session of a request goes away while a handler uses it, the Interaction Model ends the request, rather than go on with its other paths. `Transaction::with_state` reports it as `DmErrorCode::NoTransaction`
   * Fix: the peer gets the status that a handler fails with, also when it has no legacy `ErrorCode`, e.g. `TIMEOUT`. It was `FAILURE` (#754)
@@ -119,7 +128,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * Breaking: the blocking `Mutex::lock` hands out `&mut T`, so the `Cell`s and `RefCell`s inside rs-matter's mutexes are gone: `AttrDetails::cluster_status` and `CmdDetails::cluster_status` are `CellMutex<Option<NonZeroU8>>`, `NetCtlStateMutex` is `Mutex<NetCtlState>`, and `SharedKvBlobStore::new` and `UnitTestingHandler::new` take a mutex of the data itself
   * Breaking: without `send-sync`, `MatterRawMutex` is rs-matter's own `sync::blocking::raw::NoopRawMutex` rather than embassy-sync's. It works the same, with less code at each lock site
   * New `sync::blocking::CellMutex` for `Copy` data, with the API of `Mutex`: a plain `Cell` without `send-sync`, so its locks need no check, and a `Mutex` with `send-sync`
-* Breaking: `rs-matter-node-core` reports an error for each of its modules, rather than the legacy `Error`. `fabric.rs` and `acl.rs` report `FabricError`, `failsafe.rs` reports `FailSafeError`, and `CommissioningHandover::validate` reports `HandoverError`. Each converts to `Error`, so `?` into a `Result<_, Error>` still compiles (#716)
+* Breaking: `rs-matter-node-core` reports an error for each of its modules, rather than the legacy `Error`. `fabric.rs` and `acl.rs` report `FabricError`, `failsafe.rs` reports `FailSafeError`, and `CommissioningHandover::validate` reports `HandoverError` (#716)
   * Breaking: the functions that only load or store report `PersistError`
   * Breaking: `Fabric::acl_add_init`, `Fabric::acl_update_init`, `FailSafe::disarm_with` and `CommissioningHandover::with_pending` return the error of the closure they are given.
   * Breaking: `Fabric::is_dest_id` returns `Result<bool, FabricError>`, rather than `NotFound` when the destination ID does not match
@@ -142,18 +151,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Breaking: `KvBlobStore` and `Persist` report the new `PersistError` rather than the legacy `Error` (#713)
   * Breaking: an implementation of `KvBlobStore` returns `PersistError`
   * Breaking: `Persist::store`, `Persist::load` and `load_logged` return the error of the closure they are given, which a `PersistError` must convert into. `Persist::store_tlv`, `load_tlv` and `remove` return `PersistError`
-  * Fix: when a cluster handler stores a value with a strict `Persist`, a full storage now converts to the legacy `ResourceExhausted`, which the IM reports as `RESOURCE_EXHAUSTED`. A value too large for the buffer of `Persist` converts to the legacy `BufferTooSmall`, reported as `FAILURE`. Both used to convert to the legacy `NoSpace`, which drops the exchange without a reply
+  * Fix: when a cluster handler stores a value with a strict `Persist`, the IM now reports a full storage as `RESOURCE_EXHAUSTED`, and a value too large for the buffer of `Persist` as `FAILURE`. Both used to drop the exchange without a reply
   * Fix: `MemKvBlobStore::load` returns `BufferTooSmall` for a value larger than the buffer, rather than panicking
-  * New: `Error2::new_with_source`, which creates an error for an error of another kind, and keeps it as the source with `alloc` and `backtrace`
+  * New: `Error::new_with_source`, which creates an error for an error of another kind, and keeps it as the source with `alloc` and `backtrace`
 * New: `GenDiag::active_hardware_faults` reports the device's active hardware faults; `GenDiagHandler` now serves `ActiveHardwareFaults` (empty by default) (#710)
-* Breaking: the builders that `codegen` generates for the cluster structs (their field methods, `push` and `end`) return `TlvError` rather than the legacy `Error`. A function that returns `Result<_, Error>` and ends on a builder call converts its result, e.g. `Ok(builder.end()?)` (#709)
+* Breaking: the builders that `codegen` generates for the cluster structs (their field methods, `push` and `end`) return `TlvError` rather than the legacy `Error`. A function that returns `Result<_, DmError>` and ends on a builder call converts its result, e.g. `Ok(builder.end()?)` (#709)
   * Breaking: the closures that build a request return `TlvError`: those of `ImClient::read_with`, `write_with`, `invoke_with` and `subscribe_with`, of `read_attr`, `read_attr_with`, `write_attr` and `invoke_cmd`, of `Exchange::group_invoke_with`, and the `request` closure of the command methods of the generated cluster clients. A closure written as `Ok(x?)` returns `x` instead
-  * Breaking: the closures that write the data of an event return `TlvError`: those of `EventEmitter::emit_event`, `OwnEventEmitter::emit_own_event`, `Events::push` and the generated `emit_for` and `emit`. The methods still return the legacy `Error`
+  * Breaking: the closures that write the data of an event return `TlvError`: those of `EventEmitter::emit_event`, `OwnEventEmitter::emit_own_event`, `Events::push` and the generated `emit_for` and `emit`
 * Breaking: `IMStatusCode` is renamed `ImStatusCode` and split in two, so that a type which holds a failure cannot hold `Success`. The new `ImStatusErrorCode` has every status except `Success`. `ImStatusCode` is an enum of `Success` and `Error(ImStatusErrorCode)` (#708)
   * Breaking: `ImErrorCode::Status` and `DmErrorCode::Status` hold an `ImStatusErrorCode`. A handler returns e.g. `DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)`
   * Breaking: `ImStatusCode` has no `#[repr(u8)]`, so `status as u8` no longer gives the value on the wire. Use `ImStatusCode::to_u8`. `ImStatusErrorCode` keeps `#[repr(u8)]`, and `as u8` on it gives the wire value
   * Breaking: an `ErrorCode` or `Error` no longer converts to `ImStatusCode`.
-  * Breaking: `ImStatusErrorCode::to_error_code` returns an `ErrorCode`. `ImStatusCode::to_error_code` still returns an `Option`, which is `None` for `Success`
   * New: `ImStatusCode::error` returns the failure, or `None` for `Success`. `ImStatusCode::result` returns `Ok(())` for `Success` and `Err` with the failure otherwise, for use with `?`. `ImStatusCode` converts from an `ImStatusErrorCode` and from a `Result<(), ImStatusErrorCode>`
   * New: an `ImStatusErrorCode` converts to `ImError` with `?`. `rs-matter-dm-core` re-exports `ImStatusErrorCode` next to `ImStatusCode`
   * No status sent to a peer changes
@@ -163,35 +171,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * The wireless manager waits after a round in which it could connect to none of the networks, starting with 1 s and doubling up to 5 min, rather than starting the next round at once
   * The NetworkManager, wpa_supplicant, OTBR and Windows controllers give up an attempt after 20 s rather than 30 s, so that it ends before that time with their own error
   * `NetCtlWithStatusImpl` records an attempt as `OtherConnectionFailure` until it ends, so that one cancelled before stays recorded as failed
-* Breaking: `rs-matter-dm-core` reports the crate-local `DmError` from `Handler::read`, `write` and `invoke` (and the same of `AsyncHandler`) rather than the global `Error`. `DmErrorCode` holds the TLV codes (`TlvMalformed`, ..., `TlvNoSpace`) and `Status(IMStatusCode)`, the status to report to the peer. `DmError` converts to `Error` and back, so `?` still compiles (#703)
+* Breaking: `rs-matter-dm-core` reports the crate-local `DmError` from `Handler::read`, `write` and `invoke` (and the same of `AsyncHandler`) rather than the global `Error`. `DmErrorCode` holds the TLV codes (`TlvMalformed`, ..., `TlvNoSpace`) and `Status(IMStatusCode)`, the status to report to the peer (#703)
   * Breaking: a hand-written handler returns e.g. `DmErrorCode::Status(IMStatusCode::UnsupportedAttribute)` where it returned `ErrorCode::AttributeNotFound`. No status sent to a peer changes
-  * Breaking: `AttrDetails::check_dataver`, `AttrDetails::cluster`, `Cluster::read`, `ArrayAttributeWrite::new` and the `TryFrom` impls of `attribute_enum!`, `command_enum!`, `event_enum!` and of the generated `AttributeId`, `CommandId` and `EventId` return `DmError`. `Reply`, `ReadReply`, `InvokeReply` and `ArrayAttributeRead::new` return `TlvError`. Code that returns their result where a `Result<_, Error>` is expected converts it, e.g. `Ok(writer.complete()?)`
+  * Breaking: `AttrDetails::check_dataver`, `AttrDetails::cluster`, `Cluster::read`, `ArrayAttributeWrite::new` and the `TryFrom` impls of `attribute_enum!`, `command_enum!`, `event_enum!` and of the generated `AttributeId`, `CommandId` and `EventId` return `DmError`. `Reply`, `ReadReply`, `InvokeReply` and `ArrayAttributeRead::new` return `TlvError`. Code that returns their result where a `Result<_, DmError>` is expected converts it, e.g. `Ok(writer.complete()?)`
   * New: `rs-matter-dm-core` re-exports `IMStatusCode`
-  * New: `Error::convert`, which converts a legacy `Error` into an `Error2` with another code, like `Error2::convert`
-  * The values of `TlvErrorCode` move to `0x02`-`0x08`, out of the way of `IMStatusCode::Success` and `Failure`, and the legacy `ErrorCode` starts at 2. `TlvErrorCode` declares `UnexpectedNull` before `NoSpace`
+  * The values of `TlvErrorCode` move to `0x02`-`0x08`, out of the way of `IMStatusCode::Success` and `Failure`. `TlvErrorCode` declares `UnexpectedNull` before `NoSpace`
 * The wireless manager waits after a round in which it could connect to none of the networks, starting with 1 s and doubling up to 5 min, rather than starting the next round at once
 * Fix: `WebRtcProvHandler` frees a session the camera ends with `OutboundWork::End`, rather than waiting for an `EndSession` (#699)
 * New: feature `error-location`. Each error records where it was created and where it was converted after that, up to 4 places (`max-error-locations-3`, `-2` and `-1` lower it), and `Debug` and `defmt` print them (#702)
-  * New: `error_from!`, for the conversions between the errors of the crates. `error_type!` also generates the bridge from the code to the legacy `Error`
+  * New: `error_from!`, for the conversions between the errors of the crates
 * The IM logs a failed attribute or command path, and an invalid request, with `debug!` rather than `error!`, unless the node itself failed (`FAILURE` or `NoMemory`). The transport logs a dropped message, and the crypto backends and `rs-matter-cert` input they cannot use, with `debug!`. The CASE and PASE responders log a failed handshake with `warn!` rather than `error!`, and the commissioner logs a failed commissioning, with its step, with `warn!` (#702)
-* Breaking: `rs-matter-im-core` reports the crate-local `ImError` rather than the global `Error` where a client reads a peer's response. `ImErrorCode` has two codes: `Status(IMStatusCode)`, the peer's status as it is (never `Success`), and `InvalidResponse`. It converts to `Error`, so `?` into a `Result<_, Error>` still compiles (#701)
+* Breaking: `rs-matter-im-core` reports the crate-local `ImError` rather than the global `Error` where a client reads a peer's response. `ImErrorCode` has two codes: `Status(IMStatusCode)`, the peer's status as it is (never `Success`), and `InvalidResponse` (#701)
   * Breaking: the request accessors (`ReadReq`, `SubscribeReq`, `InvReq`, `WriteReq`, `ReportDataReq`), the request builders, `StatusResp::write` and `SubscribeResp::write` return `TlvError`. The response helpers (`ReportDataResp::attrs`, `WriteResp::statuses`, `InvokeResp::responses` and `statuses`) return `ImError`
-  * Breaking: `ImClient` and its chunk traits (`ImReadChunk`, `ImInvokeChunk`, `ImWriteHandle`) have an associated `Error: From<ImError>`, which `read_attr`, `read_attr_with`, `write_attr`, `invoke_cmd`, `complete_invoke` and the generated `<Cluster>ClientView` return. `rs-matter-transport` sets it to `Error`
+  * Breaking: `ImClient` and its chunk traits (`ImReadChunk`, `ImInvokeChunk`, `ImWriteHandle`) have an associated `Error: From<ImError>`, which `read_attr`, `read_attr_with`, `write_attr`, `invoke_cmd`, `complete_invoke` and the generated `<Cluster>ClientView` return. `rs-matter-transport` sets it to `ImClientError`
   * Breaking: the closures of `CmdDataBuilder::data` and `AttrDataBuilder::data` are generic over their error, like `TLVBuilder::with`. A closure written as `Ok(x?)` or `x.map_err(Into::into)` returns the TLV call instead
   * Breaking: `GenericPath::not_wildcard` returns an `Option`
-  * A peer's `Success` in place of the data asked for is reported as `InvalidResponse` rather than `Failure`, and an attribute value that `read_attr` cannot decode as `InvalidResponse` rather than its TLV code. Through `Error`, both are `InvalidData`
+  * A peer's `Success` in place of the data asked for is reported as `InvalidResponse` rather than `Failure`, and an attribute value that `read_attr` cannot decode as `InvalidResponse` rather than its TLV code.
   * New: `im::cmd_response`, which decodes the single response of an Invoke, for the response handles that `codegen` generates
 * Fix: `rs-matter-stack` compiles the operational stack once rather than twice in a firmware that runs both `run_*_oper` and `run_*_no_coex` (#700)
 * New: `NetStack::run_native` - restores the access to the native operational network stack for e.g. access to TCP sockets, DNS and so on (#700)
-* Breaking: `rs-matter-crypto` reports the crate-local `CryptoError` rather than the global `Error`, including in the `Crypto` traits. It converts to `Error`, so `?` into a `Result<_, Error>` still compiles (#682)
+* Breaking: `rs-matter-crypto` reports the crate-local `CryptoError` rather than the global `Error`, including in the `Crypto` traits (#682)
   * The mbedtls backend reports an allocation failure as `CryptoErrorCode::NoMemory` rather than panicking, and the IM answers it with `RESOURCE_EXHAUSTED`
   * The mbedtls and openssl backends report a buffer too small for an encrypted message as `CryptoErrorCode::BufferTooSmall` rather than panicking
   * Fix: an invalid key, point or scalar is reported as `CryptoErrorCode::InvalidInput` rather than panicking. The mbedtls and openssl backends check scalars and secret keys on import, as RustCrypto does, and no backend panics when asked to write the point at infinity
-* Breaking: `rs-matter-pairing` and `rs-matter-cert` report the crate-local `PairingError` and `CertError` rather than the global `Error`. They convert to `Error`, so `?` into a `Result<_, Error>` still compiles (#682)
+* Breaking: `rs-matter-pairing` and `rs-matter-cert` report the crate-local `PairingError` and `CertError` rather than the global `Error` (#682)
   * Fix: `QrPayload::as_str` reports a buffer that is too small rather than panicking
   * Breaking: `QrLuma::scan` returns an `Option`, and `FileAttestationTrustStore::from_directory` a `std::io::Error`
-* Breaking: the crate-local errors (`TlvError`, `CryptoError`, `PairingError`, `CertError`) are newtypes over `Error2`, defined with the new `error_type!` macro, so that a crate can convert the errors of the crates below it with `?`. They dereference to the `Error2` (#682)
-  * New: `Error2::convert`, which converts an error into one with another code and, with `alloc` and `backtrace`, keeps it as the source
+* Breaking: the crate-local errors (`TlvError`, `CryptoError`, `PairingError`, `CertError`) are newtypes over the generic `Error`, defined with the new `error_type!` macro, so that a crate can convert the errors of the crates below it with `?`. They dereference to it (#682)
+  * New: `Error::convert`, which converts an error into one with another code and, with `alloc` and `backtrace`, keeps it as the source
 * Fix: a CASE responder answers a Sigma3 whose signature has a wrong length with `INVALID_PARAMETER`, rather than dropping the exchange (#682)
 
 ## [0.5.1] - 2026-11-29

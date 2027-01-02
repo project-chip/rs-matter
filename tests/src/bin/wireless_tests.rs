@@ -38,6 +38,7 @@ use futures_lite::StreamExt;
 
 use rand::Rng;
 
+use anyhow::Error;
 use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::level_control::LevelControlHooks;
 use rs_matter::dm::clusters::app::on_off::{self, test::TestOnOffDeviceLogic, OnOffHooks};
@@ -57,7 +58,6 @@ use rs_matter::dm::networks::wireless::{
 };
 use rs_matter::dm::networks::{NetChangeNotif, SysNetifs};
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, Endpoint, Node};
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;
@@ -134,8 +134,7 @@ fn run_wifi() -> Result<(), Error> {
             ssid: mock_net_ctl::MOCK_WIFI_SSID,
             pass: mock_net_ctl::MOCK_WIFI_PASS,
         },
-    )
-    .map_err(|_| ErrorCode::InvalidData)?;
+    )?;
 
     let seed = networks;
     let state = WIFI_STATE.init(InteractionModelState::new());
@@ -181,8 +180,7 @@ fn run_wifi() -> Result<(), Error> {
         &net_ctl_state,
         Some(mock_net_ctl::MOCK_WIFI_SSID),
         Ok::<_, rs_matter::dm::clusters::net_comm::NetCtlError>(()),
-    )
-    .map_err(|_| ErrorCode::InvalidState)?;
+    )?;
 
     let im = InteractionModel::new(
         matter,
@@ -239,8 +237,7 @@ fn run_thread() -> Result<(), Error> {
         &WirelessCreds::Thread {
             dataset_tlv: &mock_net_ctl::MOCK_THREAD_DATASET,
         },
-    )
-    .map_err(|_| ErrorCode::InvalidData)?;
+    )?;
 
     let seed = networks;
     let state = THREAD_STATE.init(InteractionModelState::new());
@@ -282,8 +279,7 @@ fn run_thread() -> Result<(), Error> {
         &net_ctl_state,
         Some(&mock_net_ctl::MOCK_THREAD_EXT_PAN_ID),
         Ok::<_, rs_matter::dm::clusters::net_comm::NetCtlError>(()),
-    )
-    .map_err(|_| ErrorCode::InvalidState)?;
+    )?;
 
     let im = InteractionModel::new(
         matter,

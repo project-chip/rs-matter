@@ -18,7 +18,7 @@
 use core::future::Future;
 
 use rs_matter_transport::network::btp::{AdvData, Btp};
-use rs_matter_utils::error::Error;
+use rs_matter_transport::network::NetworkError;
 use rs_matter_utils::sync::MaybeSend;
 
 #[cfg(all(target_os = "linux", feature = "bluer"))]
@@ -45,7 +45,7 @@ pub trait GattPeripheral: MaybeSend {
         btp: &Btp,
         service_name: &str,
         service_adv: &AdvData,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend;
 }
 
 impl<T> GattPeripheral for &mut T
@@ -57,7 +57,7 @@ where
         btp: &Btp,
         service_name: &str,
         service_adv: &AdvData,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend {
         (*self).run(btp, service_name, service_adv)
     }
 }
@@ -66,7 +66,7 @@ where
 #[allow(clippy::large_futures)]
 mod bluer {
     use rs_matter_transport::network::btp::{AdvData, Btp};
-    use rs_matter_utils::error::Error;
+    use rs_matter_transport::network::NetworkError;
 
     pub struct BluerGattPeripheral<'a>(Option<&'a str>);
 
@@ -84,14 +84,14 @@ mod bluer {
             btp: &Btp,
             service_name: &str,
             service_adv: &AdvData,
-        ) -> Result<(), Error> {
-            Ok(rs_matter_transport::network::btp::bluer::run_peripheral(
+        ) -> Result<(), NetworkError> {
+            rs_matter_transport::network::btp::bluer::run_peripheral(
                 self.0,
                 service_name,
                 service_adv,
                 btp,
             )
-            .await?)
+            .await
         }
     }
 }
@@ -100,7 +100,7 @@ mod bluer {
 #[allow(clippy::large_futures)]
 mod bluez {
     use rs_matter_transport::network::btp::{AdvData, Btp};
-    use rs_matter_utils::error::Error;
+    use rs_matter_transport::network::NetworkError;
     use rs_matter_utils::zbus::Connection;
 
     pub struct BluezGattPeripheral<'a> {
@@ -125,15 +125,15 @@ mod bluez {
             btp: &Btp,
             service_name: &str,
             service_adv: &AdvData,
-        ) -> Result<(), Error> {
-            Ok(rs_matter_transport::network::btp::bluez::run_peripheral(
+        ) -> Result<(), NetworkError> {
+            rs_matter_transport::network::btp::bluez::run_peripheral(
                 self.connection,
                 self.adapter_name,
                 service_name,
                 service_adv,
                 btp,
             )
-            .await?)
+            .await
         }
     }
 }
@@ -142,7 +142,7 @@ mod bluez {
 #[allow(clippy::large_futures)]
 mod win32 {
     use rs_matter_transport::network::btp::{AdvData, Btp};
-    use rs_matter_utils::error::Error;
+    use rs_matter_transport::network::NetworkError;
 
     /// A GATT peripheral over the Bluetooth LE API of Windows, on the default adapter.
     ///
@@ -163,8 +163,8 @@ mod win32 {
             btp: &Btp,
             _service_name: &str,
             service_adv: &AdvData,
-        ) -> Result<(), Error> {
-            Ok(rs_matter_transport::network::btp::win32::run_peripheral(service_adv, btp).await?)
+        ) -> Result<(), NetworkError> {
+            rs_matter_transport::network::btp::win32::run_peripheral(service_adv, btp).await
         }
     }
 }

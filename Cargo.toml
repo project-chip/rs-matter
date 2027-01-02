@@ -170,6 +170,7 @@ tracing = "0.1"
 
 # Used by the tests and the examples
 assert-tokenstreams-eq = "0.1"
+anyhow = "1"
 async-executor = "1"
 async-signal = "0.2"
 blocking = "1"

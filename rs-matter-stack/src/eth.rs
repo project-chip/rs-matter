@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -25,17 +25,16 @@ use rs_matter_dm::endpoints::eth_net_handler;
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm::root_endpoint;
 use rs_matter_dm_core::persist::KvBlobStoreAccess;
-use rs_matter_dm_core::{DataModel, Endpoint};
+use rs_matter_dm_core::{DataModel, Endpoint, RunError};
 use rs_matter_im::ReportDataHandler;
 use rs_matter_transport::network::NoNetwork;
-use rs_matter_utils::error::Error;
 use rs_matter_utils::futures::{select4, Coalesce};
 use rs_matter_utils::sync::MaybeSend;
 
 use crate::mdns::Mdns;
 use crate::net::NetStack;
 use crate::network::{Embedding, EthStackNetwork, StackNetwork};
-use crate::{pin_alloc, MatterStack, RunOptions, StackCommPolicy, UserTask};
+use crate::{pin_alloc, weak_rand, MatterStack, RunOptions, StackCommPolicy, UserTask};
 
 /// A trait representing a task that needs access to the operational Ethernet interface
 /// (Network stack, Netif and Ethernet diagnostics) to perform its work.
@@ -47,7 +46,7 @@ pub trait EthernetTask: MaybeSend {
         netif: N,
         eth_diag: D,
         mdns: M,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -65,7 +64,7 @@ where
         netif: N,
         eth_diag: D,
         mdns: M,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -79,7 +78,10 @@ where
 /// A trait for running a task within a context where the ethernet interface is initialized and operable
 pub trait EthernetDriver: MaybeSend {
     /// Setup Ethernet and run the given task
-    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ///
+    /// Log why the driver fails before returning the error, as a [`RunError`] does not
+    /// hold it. An error of the task is logged already.
+    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         T: EthernetTask;
 }
@@ -88,7 +90,7 @@ impl<T> EthernetDriver for &mut T
 where
     T: EthernetDriver,
 {
-    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         A: EthernetTask,
     {
@@ -125,7 +127,7 @@ where
     D: EthDiag,
     M: Mdns,
 {
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: EthernetTask,
     {
@@ -139,7 +141,7 @@ where
 pub enum NoEthernet {}
 
 impl EthernetDriver for NoEthernet {
-    async fn run<T>(&mut self, _task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, _task: T) -> Result<(), RunError>
     where
         T: EthernetTask,
     {
@@ -176,7 +178,7 @@ where
         handler: H,
         kv: K,
         options: O,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         N: EthernetDriver,
         C: Crypto,
@@ -194,7 +196,7 @@ where
             self.bump.reset();
         });
 
-        self.matter().reset_transport()?;
+        self.reset_transport()?;
 
         let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
@@ -226,7 +228,7 @@ where
         comm_policy: &'t dyn CommPolicy,
         user: X,
         reports: R,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend + 't
     where
         N: EthernetDriver + 't,
         C: Crypto + 't,
@@ -288,7 +290,7 @@ where
         netif: I,
         eth_diag: D,
         mut mdns: M,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         N: NetStack,
         I: NetifDiag + NetChangeNotif,
@@ -310,7 +312,7 @@ where
             &netif,
             &eth_diag,
             &self.handler,
-            self.crypto.weak_rand()?,
+            weak_rand(&self.crypto)?,
         );
         let im = self.stack.im(
             &self.crypto,

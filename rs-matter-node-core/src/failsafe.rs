@@ -24,7 +24,6 @@ use crate::crypto::{
 };
 use crate::dm::ROOT_ENDPOINT_ID;
 use crate::dm::{ClusterId, DmError, DmErrorCode, EndptId, HandlerContext, LifecycleOp};
-use crate::error::ErrorCode;
 use crate::fabric::{Fabric, FabricError, FabricErrorCode, Fabrics};
 use crate::im::ImStatusErrorCode;
 use crate::persist::KvBlobStoreAccess;
@@ -77,32 +76,6 @@ pub enum FailSafeErrorCode {
     Crypto,
     /// An error of the fabric table.
     Fabric(FabricErrorCode),
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `FailSafeError`.
-//
-// Each code maps to the legacy code that was raised for the same failure, so
-// that the status a peer gets, and the codes that `rs-matter-dm` matches on,
-// stay as they were.
-impl From<FailSafeErrorCode> for ErrorCode {
-    fn from(value: FailSafeErrorCode) -> Self {
-        match value {
-            FailSafeErrorCode::FailSafeRequired => ErrorCode::FailSafeRequired,
-            FailSafeErrorCode::Busy => ErrorCode::Busy,
-            FailSafeErrorCode::InvalidAuthentication => ErrorCode::GennCommInvalidAuthentication,
-            FailSafeErrorCode::ArmedForOtherFabric => ErrorCode::NocInvalidFabricIndex,
-            FailSafeErrorCode::OutOfSequence => ErrorCode::ConstraintError,
-            FailSafeErrorCode::MissingCsr => ErrorCode::NocMissingCsr,
-            FailSafeErrorCode::InvalidRootCert => ErrorCode::InvalidCommand,
-            FailSafeErrorCode::InvalidNoc => ErrorCode::NocInvalidNoc,
-            FailSafeErrorCode::InvalidPublicKey => ErrorCode::NocInvalidPublicKey,
-            FailSafeErrorCode::FabricConflict => ErrorCode::NocFabricConflict,
-            FailSafeErrorCode::InvalidAdminSubject => ErrorCode::NocInvalidAdminSubject,
-            FailSafeErrorCode::InvalidCert | FailSafeErrorCode::Crypto => ErrorCode::InvalidData,
-            FailSafeErrorCode::Fabric(code) => code.into(),
-        }
-    }
 }
 
 impl From<FabricErrorCode> for FailSafeErrorCode {

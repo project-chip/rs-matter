@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -48,13 +48,13 @@ pub fn init() {
         .target(env_logger::Target::Stdout)
         .init();
 
-    // `rs_matter::error::Error` captures a `std::backtrace::Backtrace`, which
-    // is only populated when `RUST_BACKTRACE` is set - otherwise it renders as
-    // "disabled backtrace".
+    // The errors of `rs-matter` and `anyhow::Error` capture a
+    // `std::backtrace::Backtrace`, which is only populated when
+    // `RUST_BACKTRACE` is set - otherwise it renders as "disabled backtrace".
     //
     // Tie that to debug logging rather than turning it on unconditionally, so
     // that quietening a run with `RUST_LOG` also quietens the backtraces. Set
-    // before the first `Error` is constructed, since `Backtrace` caches whether
+    // before the first error is constructed, since `Backtrace` caches whether
     // capture is enabled on first use.
     if log::max_level() >= log::LevelFilter::Debug && std::env::var_os("RUST_BACKTRACE").is_none() {
         std::env::set_var("RUST_BACKTRACE", "1");

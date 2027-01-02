@@ -66,7 +66,6 @@ use rs_matter::dm::{
     MatchContext, Node, NonBlockingHandler, ReadContext, ReadReply, RunError,
 };
 use rs_matter::dm::{DmError, DmErrorCode, ImStatusErrorCode};
-use rs_matter::error::Error;
 use rs_matter::persist::{DirKvBlobStore, KvBlobStoreAccess};
 use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::transport::exchange::Exchange;
@@ -112,7 +111,7 @@ const BUMP_SIZE: usize = 36 * 1024;
 /// The stack is allocated statically to avoid program stack blowups.
 static MATTER_STACK: StaticCell<MatterStack<BUMP_SIZE, EthNetwork>> = StaticCell::new();
 
-fn main() -> Result<(), Error> {
+fn main() -> anyhow::Result<()> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
@@ -161,7 +160,7 @@ fn main() -> Result<(), Error> {
     ));
 
     // Run with a simple `block_on`. Any local executor would do.
-    futures_lite::future::block_on(matter)
+    Ok(futures_lite::future::block_on(matter)?)
 }
 
 /// The switch loop, as a handler that only has a `run` method: on every line read from stdin (i.e. each time you press
@@ -313,7 +312,7 @@ async fn toggle(
     fab_idx: NonZeroU8,
     node: u64,
     endpoint: u16,
-) -> Result<(), Error> {
+) -> anyhow::Result<()> {
     let exchange = Exchange::initiate(matter, crypto, fab_idx, node).await?;
 
     Ok(exchange.on_off().toggle(endpoint).await?)
@@ -326,7 +325,7 @@ async fn group_toggle(
     kv: impl KvBlobStoreAccess,
     fab_idx: NonZeroU8,
     group_id: u16,
-) -> Result<(), Error> {
+) -> anyhow::Result<()> {
     use rs_matter::im::{CmdDataTag, CmdPath};
     use rs_matter::tlv::{TLVTag, TLVWrite};
 

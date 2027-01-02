@@ -30,6 +30,7 @@ use log::info;
 
 use rand_core::Rng;
 
+use anyhow::{Context, Error};
 use rs_matter::basic_info::RegulatoryLocationType;
 use rs_matter::cert::gen::VALID_FOREVER;
 use rs_matter::cert::{MAX_CERT_TLV_AND_ASN1_LEN, MAX_CERT_TLV_LEN};
@@ -44,7 +45,6 @@ use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node};
-use rs_matter::error::Error;
 use rs_matter::failsafe::FailSafeErrorCode;
 use rs_matter::handover::{
     CommissioningHandover, HandoverError, HandoverErrorCode, HandoverRegulatory,
@@ -633,21 +633,13 @@ async fn invoke_toggle_with_timeout(
 fn bind_udp(port: u16) -> Result<async_io::Async<UdpSocket>, Error> {
     use socket2::{Domain, Protocol, Socket, Type};
 
-    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface)?;
-    socket
-        .set_reuse_address(true)
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface)?;
-    socket
-        .set_only_v6(false)
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface)?;
+    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    socket.set_only_v6(false)?;
     let bind_addr = std::net::SocketAddrV6::new(std::net::Ipv6Addr::UNSPECIFIED, port, 0, 0);
-    socket
-        .bind(&bind_addr.into())
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface)?;
+    socket.bind(&bind_addr.into())?;
     let socket: UdpSocket = socket.into();
-    async_io::Async::new_nonblocking(socket)
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface.into())
+    Ok(async_io::Async::new_nonblocking(socket)?)
 }
 
 /// The host's non-loopback IPv4 address.
@@ -670,7 +662,7 @@ fn find_ipv4() -> Result<std::net::Ipv4Addr, Error> {
                 .and_then(|addr| addr.as_sockaddr_in().map(|addr| addr.ip()))
                 .map(|ip: std::net::Ipv4Addr| (ia.interface_name.clone(), ip))
         })
-        .ok_or(rs_matter::error::ErrorCode::NoNetworkInterface)?;
+        .context("No network interface with an IPv4 address")?;
 
     info!("Using network interface {iname} with {ip}");
 

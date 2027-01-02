@@ -41,6 +41,7 @@ use core::pin::pin;
 
 use log::info;
 
+use anyhow::Error;
 use rs_matter::acl::{AclEntry, AuthMode};
 use rs_matter::cert::gen::VALID_FOREVER;
 use rs_matter::cert::MAX_CERT_TLV_AND_ASN1_LEN;
@@ -56,7 +57,6 @@ use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node, Privilege};
-use rs_matter::error::Error;
 use rs_matter::fabric::FabricPersist;
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
 use rs_matter::im::{
@@ -323,7 +323,6 @@ async fn run_fabric_survives_reboot() {
 
                 #[cfg(feature = "groups")]
                 {
-                    use rs_matter::error::ErrorCode;
                     use rs_matter::fabric::GroupKeyMapping;
                     use rs_matter::group_keys::{GroupEpochKeyEntry, GroupKeySet};
                     use rs_matter::utils::storage::Vec;
@@ -337,7 +336,7 @@ async fn run_fabric_survives_reboot() {
                             epoch_key,
                             epoch_start_time: 1,
                         })
-                        .map_err(|_| ErrorCode::ResourceExhausted)?;
+                        .map_err(|_| anyhow::anyhow!("No room for the epoch key"))?;
 
                     let groups = fabric.groups_mut();
                     groups.key_set_add(GroupKeySet {

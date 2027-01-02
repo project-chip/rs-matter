@@ -34,6 +34,7 @@ use core::pin::pin;
 
 use log::info;
 
+use anyhow::Error;
 use rs_matter::cert::gen::VALID_FOREVER;
 use rs_matter::cert::MAX_CERT_TLV_AND_ASN1_LEN;
 use rs_matter::crypto::{
@@ -41,7 +42,6 @@ use rs_matter::crypto::{
     AEAD_CANON_KEY_LEN, AEAD_KEY_ZEROED,
 };
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
-use rs_matter::error::Error;
 use rs_matter::fabric::GroupKeyMapping;
 use rs_matter::group_keys::{GroupEpochKeyEntry, GroupKeySet, KeySet};
 use rs_matter::onboard::cac::RcacGenerator;

@@ -21,6 +21,7 @@ use core::cell::Cell;
 use core::future::Future;
 use core::num::NonZeroU8;
 
+use anyhow::Error;
 use rs_matter::crypto::{test_only_crypto, Crypto};
 use rs_matter::dm::clusters::acl::{self, ClusterHandler as _};
 use rs_matter::dm::{
@@ -28,7 +29,6 @@ use rs_matter::dm::{
     InvokeContext, InvokeReply, MatchContext, Node, Quality, ReadContext, ReadReply, Reply,
     WriteContext,
 };
-use rs_matter::error::Error;
 use rs_matter::im::{
     ImStatusCode, ImStatusErrorCode, InteractionModelState, OpCode, StatusResp,
     PROTO_ID_INTERACTION_MODEL,

@@ -15,15 +15,12 @@
  *    limitations under the License.
  */
 
-//! The errors of `rs-matter-im-core`, and the bridge to the legacy `Error`.
+//! The errors of `rs-matter-im-core`.
 
 use core::num::NonZeroU8;
 
 use crate::tlv::{TlvError, TlvErrorCode};
 use crate::{ImStatusCode, ImStatusErrorCode, Status};
-
-// Only for the bridge to the legacy `Error` below
-use rs_matter_utils::error::ErrorCode;
 
 rs_matter_utils::error_type!(
     /// The error of `rs-matter-im-core`.
@@ -189,131 +186,10 @@ rs_matter_utils::error_from!(
     }
 );
 
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `ImError`.
-impl From<ImErrorCode> for ErrorCode {
-    fn from(value: ImErrorCode) -> Self {
-        match value {
-            ImErrorCode::Status(status) => status.to_error_code(),
-            ImErrorCode::InvalidResponse => ErrorCode::InvalidData,
-            ImErrorCode::ClusterSpecific02
-            | ImErrorCode::ClusterSpecific03
-            | ImErrorCode::ClusterSpecific04
-            | ImErrorCode::ClusterSpecific05
-            | ImErrorCode::ClusterSpecific06
-            | ImErrorCode::ClusterSpecific07
-            | ImErrorCode::ClusterSpecific08
-            | ImErrorCode::ClusterSpecific09
-            | ImErrorCode::ClusterSpecific0A
-            | ImErrorCode::ClusterSpecific0B
-            | ImErrorCode::ClusterSpecific0C
-            | ImErrorCode::ClusterSpecific0D
-            | ImErrorCode::ClusterSpecific0E
-            | ImErrorCode::ClusterSpecific0F
-            | ImErrorCode::ClusterSpecific10 => ErrorCode::Failure,
-        }
-    }
-}
-
-/// The statuses that have a legacy `ErrorCode` of their own.
-///
-/// A table rather than a `match`, to save flash: the values of the statuses have
-/// gaps, so a `match` on them compiles to many comparisons.
-const LEGACY_CODES: [(ImStatusErrorCode, ErrorCode); 21] = [
-    (ImStatusErrorCode::UnsupportedNode, ErrorCode::NodeNotFound),
-    (
-        ImStatusErrorCode::UnsupportedEndpoint,
-        ErrorCode::EndpointNotFound,
-    ),
-    (
-        ImStatusErrorCode::UnsupportedCluster,
-        ErrorCode::ClusterNotFound,
-    ),
-    (
-        ImStatusErrorCode::UnsupportedAttribute,
-        ErrorCode::AttributeNotFound,
-    ),
-    (
-        ImStatusErrorCode::UnsupportedCommand,
-        ErrorCode::CommandNotFound,
-    ),
-    (
-        ImStatusErrorCode::UnsupportedEvent,
-        ErrorCode::EventNotFound,
-    ),
-    (ImStatusErrorCode::InvalidAction, ErrorCode::InvalidAction),
-    (ImStatusErrorCode::InvalidCommand, ErrorCode::InvalidCommand),
-    (
-        ImStatusErrorCode::InvalidDataType,
-        ErrorCode::InvalidDataType,
-    ),
-    (
-        ImStatusErrorCode::UnsupportedAccess,
-        ErrorCode::UnsupportedAccess,
-    ),
-    (ImStatusErrorCode::Busy, ErrorCode::Busy),
-    (
-        ImStatusErrorCode::DataVersionMismatch,
-        ErrorCode::DataVersionMismatch,
-    ),
-    (
-        ImStatusErrorCode::ResourceExhausted,
-        ErrorCode::ResourceExhausted,
-    ),
-    (
-        ImStatusErrorCode::FailSafeRequired,
-        ErrorCode::FailSafeRequired,
-    ),
-    (
-        ImStatusErrorCode::NeedsTimedInteraction,
-        ErrorCode::NeedsTimedInteraction,
-    ),
-    (
-        ImStatusErrorCode::ConstraintError,
-        ErrorCode::ConstraintError,
-    ),
-    (
-        ImStatusErrorCode::DynamicConstraintError,
-        ErrorCode::DynamicConstraintError,
-    ),
-    (ImStatusErrorCode::NotFound, ErrorCode::NotFound),
-    (ImStatusErrorCode::AlreadyExists, ErrorCode::AlreadyExists),
-    (
-        ImStatusErrorCode::InvalidTransportType,
-        ErrorCode::InvalidTransportType,
-    ),
-    (ImStatusErrorCode::InvalidInState, ErrorCode::InvalidInState),
-];
-
-impl ImStatusErrorCode {
-    /// Convert a failure status to the legacy `ErrorCode`.
-    ///
-    /// A status without a legacy code of its own becomes `Failure`.
-    // One copy, to save flash
-    #[inline(never)]
-    pub fn to_error_code(self) -> ErrorCode {
-        LEGACY_CODES
-            .iter()
-            .find(|(status, _)| *status == self)
-            .map_or(ErrorCode::Failure, |(_, code)| *code)
-    }
-}
-
-impl ImStatusCode {
-    /// Convert a status to the legacy `ErrorCode`.
-    ///
-    /// Returns `None` for `Success`, since success is not an error.
-    pub fn to_error_code(self) -> Option<ErrorCode> {
-        self.error().map(ImStatusErrorCode::to_error_code)
-    }
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
-
-    use rs_matter_utils::error::Error;
 
     /// A failure with this status of the cluster.
     fn failure(cluster_status: u8) -> Status {
@@ -376,7 +252,6 @@ mod tests {
             let code = failure(status).result().unwrap_err().code();
 
             assert_eq!(code.cluster_status(), NonZeroU8::new(status));
-            assert_eq!(ErrorCode::from(code), ErrorCode::Failure);
         }
 
         // No cluster can have these, so what is left is the other status
@@ -400,38 +275,5 @@ mod tests {
         // A cluster may define a status that comes with `Success`
         let success = Status::new(ImStatusCode::Success, NonZeroU8::new(0x02));
         assert!(success.result().is_ok());
-    }
-
-    #[test]
-    fn legacy_status_mapping() {
-        for (status, code) in LEGACY_CODES {
-            assert_eq!(status.to_error_code(), code);
-        }
-        // Without a legacy code of its own
-        assert_eq!(
-            ImStatusErrorCode::Timeout.to_error_code(),
-            ErrorCode::Failure
-        );
-        assert_eq!(ImStatusCode::Success.to_error_code(), None);
-    }
-
-    #[test]
-    fn bridge_to_legacy_error() {
-        let legacy = |code: ImErrorCode| Error::from(ImError::new(code)).code();
-
-        assert_eq!(
-            legacy(ImErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)),
-            ErrorCode::AttributeNotFound
-        );
-        assert_eq!(
-            legacy(ImErrorCode::Status(ImStatusErrorCode::Busy)),
-            ErrorCode::Busy
-        );
-        // A status without a legacy code of its own
-        assert_eq!(
-            legacy(ImErrorCode::Status(ImStatusErrorCode::Timeout)),
-            ErrorCode::Failure
-        );
-        assert_eq!(legacy(ImErrorCode::InvalidResponse), ErrorCode::InvalidData);
     }
 }

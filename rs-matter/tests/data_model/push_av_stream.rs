@@ -19,6 +19,7 @@
 
 use core::num::NonZeroU8;
 
+use anyhow::Error;
 use rs_matter::crypto::Crypto;
 use rs_matter::dm::clusters::app::push_av_stream::{
     AllocatePushTransportRequest, CommandId, ContainerFormatEnum, IngestMethodsEnum,
@@ -31,7 +32,6 @@ use rs_matter::dm::devices::{DEV_TYPE_CAMERA, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::{
     Async, ChainedHandler, DataModel, Dataver, DmError, EmptyHandler, Endpoint, FabricIndex, Node,
 };
-use rs_matter::error::Error;
 use rs_matter::im::{CmdDataTag, CmdResp, ImClient, ImStatusCode, ImStatusErrorCode, Status};
 use rs_matter::rtc::{TimeGranularity, TimeSource};
 use rs_matter::tlv::{TLVTag, TLVWrite, TlvError};

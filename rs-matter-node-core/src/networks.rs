@@ -24,7 +24,6 @@ use core::ops::ControlFlow;
 use rs_matter_tlv::{TlvError, TlvErrorCode};
 
 use crate::dm::{DmError, DmErrorCode};
-use crate::error::ErrorCode;
 use crate::im::ImStatusErrorCode;
 use crate::persist::{KvBlobStoreAccess, Persist, PersistError, PersistErrorCode};
 use crate::utils::sync::MaybeSendSync;
@@ -137,25 +136,6 @@ pub enum NetworksErrorCode {
     /// Loading, storing or removing the networks failed, or they do not fit in
     /// the buffer they are saved into (`PersistErrorCode::BufferTooSmall`).
     Persist(PersistErrorCode),
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `NetworksError`.
-//
-// Each code maps to the legacy code that was raised for the same failure, so
-// that the status a peer gets stays as it was.
-impl From<NetworksErrorCode> for ErrorCode {
-    fn from(value: NetworksErrorCode) -> Self {
-        match value {
-            NetworksErrorCode::NetworkIdNotFound => ErrorCode::NotFound,
-            NetworksErrorCode::DuplicateNetworkId
-            | NetworksErrorCode::OutOfRange
-            | NetworksErrorCode::BoundsExceeded
-            | NetworksErrorCode::InvalidValue => ErrorCode::InvalidData,
-            NetworksErrorCode::Unsupported => ErrorCode::InvalidAction,
-            NetworksErrorCode::Persist(code) => code.into(),
-        }
-    }
 }
 
 impl From<PersistErrorCode> for NetworksErrorCode {

@@ -41,6 +41,7 @@ use log::info;
 
 use futures_lite::StreamExt;
 
+use anyhow::Error;
 use rand::Rng;
 use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::fan_control::{
@@ -59,7 +60,6 @@ use rs_matter::dm::devices::DEV_TYPE_FAN;
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, Endpoint, Node};
-use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;

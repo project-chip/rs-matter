@@ -109,7 +109,6 @@ use rs_matter::dm::devices::DEV_TYPE_CAMERA;
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::unix::UnixNetifs;
 use rs_matter::dm::{Cluster, DataModel, Dataver, DmError, Endpoint, Node};
-use rs_matter::error::Error;
 use rs_matter::im::{ImStatusErrorCode, InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;
@@ -428,7 +427,7 @@ impl Str0mShared {
 
     /// Main async driver future. Joined into the top-level `select` and
     /// runs a `LocalExecutor` that owns one task per active session.
-    async fn drive(&self) -> Result<(), Error> {
+    async fn drive(&self) -> anyhow::Result<()> {
         let ex = LocalExecutor::new();
         let accept = async {
             while let Ok(new) = self.new_session_rx.recv().await {
@@ -1126,7 +1125,7 @@ static SHARED: StaticCell<Str0mShared> = StaticCell::new();
 // Main
 // ---------------------------------------------------------------------------
 
-fn main() -> Result<(), Error> {
+fn main() -> anyhow::Result<()> {
     // Use `tracing-subscriber` so we see both the rs-matter `log::*` events
     // (bridged via the `tracing-log` feature of `tracing-subscriber`) AND
     // `str0m`'s `tracing::*` events in the same output. Default filter:

@@ -25,7 +25,6 @@ use core::ops::ControlFlow;
 use crate::acl::AclEntry;
 use crate::basic_info::RegulatoryLocationType;
 use crate::crypto::{CanonAeadKey, CanonPkcSecretKey};
-use crate::error::ErrorCode;
 use crate::fabric::{Fabric, FabricError, FabricErrorCode};
 use crate::failsafe::{FailSafeError, FailSafeErrorCode};
 use crate::networks::{Networks, NetworksError, WirelessCreds};
@@ -63,18 +62,6 @@ pub enum HandoverErrorCode {
     FailSafe(FailSafeErrorCode),
     /// The networks could not be staged, or restored from storage.
     Networks,
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `HandoverError`.
-impl From<HandoverErrorCode> for ErrorCode {
-    fn from(value: HandoverErrorCode) -> Self {
-        match value {
-            HandoverErrorCode::Invalid | HandoverErrorCode::Malformed => ErrorCode::InvalidData,
-            HandoverErrorCode::FailSafe(code) => code.into(),
-            HandoverErrorCode::Networks => ErrorCode::Failure,
-        }
-    }
 }
 
 // No caller acts on the code of a TLV error in a handover, so it becomes one

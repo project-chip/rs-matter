@@ -15,7 +15,7 @@
  *    limitations under the License.
  */
 
-//! The errors of `rs-matter-dm-core`, and their bridges to the legacy `Error`.
+//! The errors of `rs-matter-dm-core`.
 
 use core::num::NonZeroU8;
 
@@ -23,9 +23,6 @@ use crate::crypto::{CryptoError, CryptoErrorCode};
 use crate::im::ImStatusErrorCode;
 use crate::persist::PersistError;
 use crate::tlv::{TlvError, TlvErrorCode};
-
-// Only for the bridges to the legacy `Error` below
-use crate::utils::error::ErrorCode;
 
 rs_matter_utils::error_type!(
     /// The error of the cluster handlers and of their hooks.
@@ -66,7 +63,7 @@ pub enum DmErrorCode {
     // as its `TlvErrorCode`, and converting a `TlvError` into a `DmError` costs
     // nothing. The test `tlv_codes_keep_their_values` below checks this.
     //
-    // See "Code values" in `docs/error-refactor-issue-192.md`.
+    // See "The values of `DmErrorCode`" in `docs/errors.md`.
     /// The TLV bytes are not well-formed.
     TlvMalformed,
     /// A TLV element is well-formed but not of the requested type.
@@ -204,11 +201,11 @@ impl From<CryptoErrorCode> for DmErrorCode {
 rs_matter_utils::error_from!(CryptoError => DmError);
 
 rs_matter_utils::error_type!(
-    /// The error of the background job of a handler, [`Handler::run`](crate::Handler::run).
+    /// The error of a job that runs as long as the node, such as the background job of
+    /// a handler, [`Handler::run`](crate::Handler::run), or the node itself.
     ///
-    /// It ends the Interaction Model, and with it the node. The caller can only
-    /// log it and, for example, restart. So it does not say what failed: the
-    /// handler should log that before it returns the error.
+    /// It ends the node. The caller can only log it and, for example, restart. So it
+    /// does not say what failed: the job should log that before it returns the error.
     pub RunError, RunErrorCode
 );
 
@@ -246,67 +243,9 @@ pub enum EventErrorCode {
     Data,
 }
 
-// TODO: Remove this bridge together with the legacy `Error`
-impl From<EventErrorCode> for ErrorCode {
-    fn from(code: EventErrorCode) -> Self {
-        match code {
-            EventErrorCode::TooLarge => Self::ResourceExhausted,
-            EventErrorCode::Data => Self::InvalidData,
-        }
-    }
-}
-
-// TODO: Remove this bridge together with the legacy `Error`
-impl From<RunErrorCode> for ErrorCode {
-    fn from(code: RunErrorCode) -> Self {
-        match code {
-            RunErrorCode::Failed => Self::Failure,
-        }
-    }
-}
-
-// TODO: Remove this bridge together with the legacy `Error`
-/// For applications that call the cluster handlers, and still return the legacy `Error`.
-///
-/// A TLV code becomes the legacy code that the same `TlvErrorCode` becomes. A
-/// status becomes its legacy code, or `Failure` if it has none. A status of the
-/// cluster becomes `Failure` too.
-impl From<DmErrorCode> for ErrorCode {
-    fn from(code: DmErrorCode) -> Self {
-        match code {
-            DmErrorCode::TlvMalformed => TlvErrorCode::Malformed.into(),
-            DmErrorCode::TlvTypeMismatch => TlvErrorCode::TypeMismatch.into(),
-            DmErrorCode::TlvNotFound => TlvErrorCode::NotFound.into(),
-            DmErrorCode::TlvInvalidValue => TlvErrorCode::InvalidValue.into(),
-            DmErrorCode::TlvCapacityExceeded => TlvErrorCode::CapacityExceeded.into(),
-            DmErrorCode::TlvUnexpectedNull => TlvErrorCode::UnexpectedNull.into(),
-            DmErrorCode::TlvNoSpace => TlvErrorCode::NoSpace.into(),
-            DmErrorCode::Status(status) => status.to_error_code(),
-            DmErrorCode::NoTransaction => ErrorCode::NoSession,
-            DmErrorCode::ClusterSpecific02
-            | DmErrorCode::ClusterSpecific03
-            | DmErrorCode::ClusterSpecific04
-            | DmErrorCode::ClusterSpecific05
-            | DmErrorCode::ClusterSpecific06
-            | DmErrorCode::ClusterSpecific07
-            | DmErrorCode::ClusterSpecific08
-            | DmErrorCode::ClusterSpecific09
-            | DmErrorCode::ClusterSpecific0A
-            | DmErrorCode::ClusterSpecific0B
-            | DmErrorCode::ClusterSpecific0C
-            | DmErrorCode::ClusterSpecific0D
-            | DmErrorCode::ClusterSpecific0E
-            | DmErrorCode::ClusterSpecific0F
-            | DmErrorCode::ClusterSpecific10 => ErrorCode::Failure,
-        }
-    }
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use crate::utils::error::Error;
-
     use super::*;
 
     const TLV_CODES: [(TlvErrorCode, DmErrorCode); 7] = [
@@ -377,7 +316,6 @@ mod tests {
 
         for (code, status) in codes.into_iter().zip(0x02..=0x10) {
             assert_eq!(code.cluster_status(), NonZeroU8::new(status));
-            assert_eq!(Error::from(DmError::new(code)).code(), ErrorCode::Failure);
         }
 
         for code in [
@@ -434,28 +372,6 @@ mod tests {
             RunError::from(PersistError::new(PersistErrorCode::Io)),
         ] {
             assert_eq!(err.code(), RunErrorCode::Failed);
-            assert_eq!(Error::from(err).code(), ErrorCode::Failure);
         }
-    }
-
-    #[test]
-    fn bridge_to_legacy_error() {
-        let legacy = |code: DmErrorCode| Error::from(DmError::new(code)).code();
-
-        // A TLV code becomes what the same `TlvErrorCode` becomes
-        for (tlv_code, code) in TLV_CODES {
-            assert_eq!(legacy(code), ErrorCode::from(tlv_code));
-        }
-
-        assert_eq!(
-            legacy(DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)),
-            ErrorCode::AttributeNotFound
-        );
-        // A status without a legacy code of its own
-        assert_eq!(
-            legacy(DmErrorCode::Status(ImStatusErrorCode::Timeout)),
-            ErrorCode::Failure
-        );
-        assert_eq!(legacy(DmErrorCode::NoTransaction), ErrorCode::NoSession);
     }
 }

@@ -85,6 +85,7 @@ const POWER_SOURCE_EP1: PowerSourceConfig = PowerSourceConfig {
     endpoint_list: &[1],
     ..PowerSourceConfig::MAINS
 };
+use anyhow::{bail, Error};
 use core::cell::Cell;
 use rs_matter::dm::clusters::scenes::{ScenesHandler, ScenesState};
 use rs_matter::dm::clusters::sw_diag::SoftwareFault;
@@ -106,7 +107,6 @@ use rs_matter::dm::{
     Async, AttrChangeNotifier, Cluster, DataModel, Dataver, DeviceType, DmError, Endpoint,
     EventEmitter, Node, SemanticTag,
 };
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::PROTO_ID_INTERACTION_MODEL;
 use rs_matter::im::{ImStatusErrorCode, InteractionModel, InteractionModelState};
 use rs_matter::ota::{OtaError, OtaErrorCode, OtaImageHeader, OTA_IMAGE_DIGEST_SHA256};
@@ -1700,7 +1700,7 @@ async fn download_image(
     if let Some(version) = version {
         update.set_target_version(version);
     }
-    let uri = core::str::from_utf8(&uri_buf[..uri_len]).map_err(|_| ErrorCode::InvalidData)?;
+    let uri = core::str::from_utf8(&uri_buf[..uri_len])?;
     let (node_id, fd) = parse_bdx_url(uri)?;
 
     update.downloading(Some(0));
@@ -1714,11 +1714,11 @@ async fn download_image(
     let mut header_buf = [0u8; 512];
     let header = OtaImageHeader::load(&mut reader, &mut header_buf).await?;
     if header.image_digest_type != OTA_IMAGE_DIGEST_SHA256 {
-        return Err(ErrorCode::InvalidData.into());
+        bail!("The digest of the OTA image is not SHA-256");
     }
 
     // Write the payload as it arrives, hashing it on the way.
-    let mut file = std::fs::File::create(download_path).map_err(|_| ErrorCode::Invalid)?;
+    let mut file = std::fs::File::create(download_path)?;
     let mut hasher = crypto.hash()?;
     let mut remaining = header.payload_size;
     let mut buf = [0u8; 1024];
@@ -1727,24 +1727,23 @@ async fn download_image(
         let len = remaining.min(buf.len() as u64) as usize;
         let n = reader.read(&mut buf[..len]).await?;
         if n == 0 {
-            // The transfer ended before the payload did.
-            return Err(ErrorCode::InvalidData.into());
+            bail!("The transfer ended before the payload did");
         }
 
         hasher.update(&buf[..n])?;
-        file.write_all(&buf[..n]).map_err(|_| ErrorCode::Invalid)?;
+        file.write_all(&buf[..n])?;
         remaining -= n as u64;
     }
 
     // Nothing may follow the payload; reading to the end completes the transfer.
     if reader.read(&mut buf).await? != 0 {
-        return Err(ErrorCode::InvalidData.into());
+        bail!("The OTA image has data after the payload");
     }
 
     let mut digest = CryptoSensitive::new();
     hasher.finish(&mut digest)?;
     if digest.access().as_slice() != header.image_digest.0 {
-        return Err(ErrorCode::InvalidData.into());
+        bail!("The digest of the OTA image does not match");
     }
 
     update.applying();

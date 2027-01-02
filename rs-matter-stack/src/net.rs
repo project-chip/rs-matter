@@ -27,10 +27,9 @@ use core::net::{Ipv4Addr, SocketAddr};
 
 use rs_matter_transport::network::tcp::{NoTcp, TcpNetwork, TcpNetworkSockets};
 use rs_matter_transport::network::{
-    Address, ChainedNetwork, EitherNetwork, NetworkError, NetworkMulticast, NetworkReceive,
-    NetworkSend, NoNetwork,
+    Address, ChainedNetwork, EitherNetwork, NetworkError, NetworkErrorCode, NetworkMulticast,
+    NetworkReceive, NetworkSend, NoNetwork,
 };
-use rs_matter_utils::error::{Error, ErrorCode};
 use rs_matter_utils::sync::{MaybeSend, MaybeSendSync};
 
 #[cfg(all(feature = "std", feature = "async-io"))]
@@ -55,7 +54,7 @@ pub trait NetStack: MaybeSendSync {
         addr: SocketAddr,
         ipv4_interface: Ipv4Addr,
         ipv6_interface: u32,
-    ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<Self::Socket<'_>, NetworkError>> + MaybeSend;
 
     /// Returns the operational TCP stack, or `None` if TCP is disabled or not supported.
     fn tcp(&self) -> Option<impl NetTcpStack + '_> {
@@ -93,7 +92,7 @@ where
         addr: SocketAddr,
         ipv4_interface: Ipv4Addr,
         ipv6_interface: u32,
-    ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Socket<'_>, NetworkError>> + MaybeSend {
         (*self).bind(addr, ipv4_interface, ipv6_interface)
     }
 
@@ -177,7 +176,7 @@ pub trait NetTcpStack: MaybeSendSync {
     fn bind(
         &self,
         addr: SocketAddr,
-    ) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<Self::Tcp<'_>, NetworkError>> + MaybeSend;
 
     /// Whether this TCP stack supports initiating outbound TCP connections
     /// (Matter Core Spec `T` TXT bit 1: `T=6` when `true`, `T=4` when `false`).
@@ -195,7 +194,7 @@ impl<T: NetTcpStack> NetTcpStack for &T {
     fn bind(
         &self,
         addr: SocketAddr,
-    ) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Tcp<'_>, NetworkError>> + MaybeSend {
         (*self).bind(addr)
     }
 
@@ -223,7 +222,7 @@ pub trait NetTcp: MaybeSendSync {
     fn recv(&self) -> Self::Receive<'_>;
 
     /// Drive TCP accept/connect and peer I/O loops until error or cancellation.
-    fn run(&self) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    fn run(&self) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend;
 
     /// Maximum Matter-over-TCP message size supported by this bound TCP transport.
     fn max_message_size(&self) -> usize {
@@ -280,7 +279,7 @@ impl<T: NetTcp> NetTcp for &T {
         (*self).recv()
     }
 
-    fn run(&self) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    fn run(&self) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend {
         (*self).run()
     }
 
@@ -327,8 +326,8 @@ where
         self
     }
 
-    async fn run(&self) -> Result<(), Error> {
-        Ok(TcpNetwork::run(self).await?)
+    async fn run(&self) -> Result<(), NetworkError> {
+        TcpNetwork::run(self).await
     }
 
     fn max_message_size(&self) -> usize {
@@ -348,7 +347,7 @@ impl NetTcp for NoTcp {
         NoNetwork
     }
 
-    fn run(&self) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    fn run(&self) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend {
         pending()
     }
 }
@@ -359,8 +358,8 @@ impl NetTcpStack for NoTcp {
     fn bind(
         &self,
         _addr: SocketAddr,
-    ) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> + MaybeSend {
-        ready(Err(ErrorCode::NoNetworkInterface.into()))
+    ) -> impl Future<Output = Result<Self::Tcp<'_>, NetworkError>> + MaybeSend {
+        ready(Err(NetworkErrorCode::NoNetworkInterface.into()))
     }
 }
 
@@ -382,7 +381,7 @@ impl NetTcp for NoTcpNetwork {
         match *self {}
     }
 
-    async fn run(&self) -> Result<(), Error> {
+    async fn run(&self) -> Result<(), NetworkError> {
         match *self {}
     }
 
@@ -447,8 +446,7 @@ mod tests {
     use core::future::{ready, Future};
     use core::net::{Ipv4Addr, SocketAddr};
 
-    use rs_matter_transport::network::NoNetwork;
-    use rs_matter_utils::error::{Error, ErrorCode};
+    use rs_matter_transport::network::{NetworkError, NetworkErrorCode, NoNetwork};
     use rs_matter_utils::sync::MaybeSend;
 
     use super::{NativeStackId, NativeTask, NetSocket, NetStack};
@@ -481,8 +479,8 @@ mod tests {
             _addr: SocketAddr,
             _ipv4_interface: Ipv4Addr,
             _ipv6_interface: u32,
-        ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
-            ready(Err(ErrorCode::NoNetworkInterface.into()))
+        ) -> impl Future<Output = Result<Self::Socket<'_>, NetworkError>> + MaybeSend {
+            ready(Err(NetworkErrorCode::NoNetworkInterface.into()))
         }
 
         fn run_native<T, O>(&self, task: T) -> impl Future<Output = Option<O>> + MaybeSend
@@ -517,8 +515,8 @@ mod tests {
             _addr: SocketAddr,
             _ipv4_interface: Ipv4Addr,
             _ipv6_interface: u32,
-        ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
-            ready(Err(ErrorCode::NoNetworkInterface.into()))
+        ) -> impl Future<Output = Result<Self::Socket<'_>, NetworkError>> + MaybeSend {
+            ready(Err(NetworkErrorCode::NoNetworkInterface.into()))
         }
     }
 

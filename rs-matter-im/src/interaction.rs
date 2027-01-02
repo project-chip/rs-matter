@@ -18,7 +18,6 @@
 //! The error that ends an interaction, and what it is answered with.
 
 use crate::dm::{DmError, DmErrorCode};
-use crate::error::ErrorCode;
 use crate::tlv::TlvError;
 use crate::transport::{TransportError, TransportErrorCode};
 use crate::ImStatusErrorCode;
@@ -158,16 +157,6 @@ pub(crate) fn report_failed(err: DmError) -> InteractionError {
             ))
             .into(),
         _ => request_failed(err),
-    }
-}
-
-// TODO: Remove this bridge together with the legacy `Error`. Only `error_type!` needs it.
-impl From<InteractionErrorCode> for ErrorCode {
-    fn from(code: InteractionErrorCode) -> Self {
-        match code.status() {
-            Ok(status) => status.to_error_code(),
-            Err(code) => code.into(),
-        }
     }
 }
 

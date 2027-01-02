@@ -20,9 +20,6 @@
 use crate::transport::{TransportError, TransportErrorCode};
 use crate::utils::io;
 
-// Only for the bridge to the legacy `Error` below
-use crate::utils::error::ErrorCode;
-
 use super::BdxStatusErrorCode;
 
 rs_matter_utils::error_type!(
@@ -72,18 +69,6 @@ rs_matter_utils::error_from!(TransportError => BdxError);
 impl io::Error for BdxError {
     fn kind(&self) -> io::ErrorKind {
         io::ErrorKind::Other
-    }
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `BdxError`.
-impl From<BdxErrorCode> for ErrorCode {
-    fn from(code: BdxErrorCode) -> Self {
-        match code {
-            BdxErrorCode::Transport(code) => code.into(),
-            BdxErrorCode::Status(_) | BdxErrorCode::Aborted(_) => ErrorCode::Invalid,
-            BdxErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
-        }
     }
 }
 

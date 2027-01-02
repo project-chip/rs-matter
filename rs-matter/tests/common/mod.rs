@@ -25,9 +25,9 @@ use core::pin::pin;
 
 use std::collections::HashMap;
 
+use anyhow::Error;
 use rs_matter::dm::clusters::basic_info::BasicInfoConfig;
 use rs_matter::dm::devices::test::TEST_DEV_DET;
-use rs_matter::error::Error;
 use rs_matter::persist::{KvBlobStore, PersistError, PersistErrorCode};
 use rs_matter::transport::session::SessionMode;
 use rs_matter::utils::futures::{select, Either};

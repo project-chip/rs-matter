@@ -25,9 +25,8 @@ use rs_matter_transport::network::mdns::builtin::{BuiltinMdns, Host, SharedBuilt
 use rs_matter_transport::network::mdns::{
     MDNS_IPV4_BROADCAST_ADDR, MDNS_IPV6_BROADCAST_ADDR, MDNS_PORT,
 };
-use rs_matter_transport::network::NetworkMulticast;
+use rs_matter_transport::network::{NetworkError, NetworkMulticast};
 use rs_matter_transport::TransportHost;
-use rs_matter_utils::error::{Error, ErrorCode};
 use rs_matter_utils::storage::String;
 use rs_matter_utils::sync::MaybeSend;
 
@@ -67,7 +66,7 @@ pub trait Mdns: MaybeSend {
         ipv4: Ipv4Addr,
         ipv6: &[Ipv6Addr],
         interface: u32,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend
     where
         C: Crypto,
         S: NetStack;
@@ -86,7 +85,7 @@ where
         ipv4: Ipv4Addr,
         ipv6: &[Ipv6Addr],
         interface: u32,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend
     where
         C: Crypto,
         S: NetStack,
@@ -105,7 +104,7 @@ impl Mdns for BuiltinMdns {
         ipv4: Ipv4Addr,
         ipv6: &[Ipv6Addr],
         interface: u32,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         C: Crypto,
         S: NetStack,
@@ -125,7 +124,7 @@ impl Mdns for BuiltinMdns {
 
         let hostname = hostname(mac);
 
-        Ok(BuiltinMdns::run(
+        BuiltinMdns::run(
             self,
             send,
             recv,
@@ -139,7 +138,7 @@ impl Mdns for BuiltinMdns {
             matter,
             crypto,
         )
-        .await?)
+        .await
     }
 }
 
@@ -154,6 +153,8 @@ pub struct SharedMdns<'r, 'a, const N: usize> {
 
 impl<'r, 'a, const N: usize> SharedMdns<'r, 'a, N> {
     /// Create the [`Mdns`] of the stack of `node`, on the shared responder `mdns`.
+    ///
+    /// Running it in the stack of another node panics.
     pub const fn new(mdns: &'r SharedBuiltinMdns<'a, N>, node: &'a dyn TransportHost) -> Self {
         Self { mdns, node }
     }
@@ -169,15 +170,16 @@ impl<const N: usize> Mdns for SharedMdns<'_, '_, N> {
         ipv4: Ipv4Addr,
         ipv6: &[Ipv6Addr],
         interface: u32,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         C: Crypto,
         S: NetStack,
     {
         // Serving another node would leave the one of this stack unserved
-        if !core::ptr::addr_eq(self.node, matter) {
-            return Err(ErrorCode::InvalidArgument.into());
-        }
+        assert!(
+            core::ptr::addr_eq(self.node, matter),
+            "The `SharedMdns` was created with another node than the one of this stack"
+        );
 
         // Bind only once it is this node's turn: an idle socket on the same port
         // could take the packets of the one in use
@@ -198,20 +200,19 @@ impl<const N: usize> Mdns for SharedMdns<'_, '_, N> {
 
         let hostname = hostname(mac);
 
-        Ok(turn
-            .run(
-                send,
-                recv,
-                &Host {
-                    hostname: &hostname,
-                    ip: ipv4,
-                    ipv6,
-                },
-                Some(ipv4),
-                Some(interface),
-                crypto,
-            )
-            .await?)
+        turn.run(
+            send,
+            recv,
+            &Host {
+                hostname: &hostname,
+                ip: ipv4,
+                ipv6,
+            },
+            Some(ipv4),
+            Some(interface),
+            crypto,
+        )
+        .await
     }
 }
 
@@ -226,12 +227,12 @@ impl Mdns for rs_matter_transport::network::mdns::avahi::AvahiMdns {
         _ipv4: Ipv4Addr,
         _ipv6: &[Ipv6Addr],
         _interface: u32,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         C: Crypto,
         S: NetStack,
     {
-        Ok(Self::run(self, matter).await?)
+        Self::run(self, matter).await
     }
 }
 
@@ -246,12 +247,12 @@ impl Mdns for rs_matter_transport::network::mdns::resolve::ResolveMdns {
         _ipv4: Ipv4Addr,
         _ipv6: &[Ipv6Addr],
         _interface: u32,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         C: Crypto,
         S: NetStack,
     {
-        Ok(Self::run(self, matter).await?)
+        Self::run(self, matter).await
     }
 }
 
@@ -266,12 +267,12 @@ impl Mdns for rs_matter_transport::network::mdns::zeroconf::ZeroconfMdns {
         _ipv4: Ipv4Addr,
         _ipv6: &[Ipv6Addr],
         _interface: u32,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         C: Crypto,
         S: NetStack,
     {
-        Ok(Self::run(self, matter).await?)
+        Self::run(self, matter).await
     }
 }
 
@@ -287,12 +288,12 @@ impl Mdns for rs_matter_transport::network::mdns::astro::AstroMdns {
         _ipv4: Ipv4Addr,
         _ipv6: &[Ipv6Addr],
         _interface: u32,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         C: Crypto,
         S: NetStack,
     {
-        Ok(Self::run(self, matter).await?)
+        Self::run(self, matter).await
     }
 }
 

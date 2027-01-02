@@ -27,6 +27,7 @@ use core::num::NonZeroU8;
 
 use std::net::UdpSocket;
 
+use anyhow::Error;
 use rs_matter::bdx::BdxDownloadInitiator as _;
 use rs_matter::crypto::{test_only_crypto, Crypto};
 use rs_matter::dm::clusters::app::on_off::{self, test::TestOnOffDeviceLogic, NoLevelControl};
@@ -39,7 +40,6 @@ use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::endpoints::{self, EthSysHandler};
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{Async, Dataver, Endpoint, FnMatcher, Node};
-use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::persist::DummyKvBlobStore;
 use rs_matter::respond::DefaultResponder;

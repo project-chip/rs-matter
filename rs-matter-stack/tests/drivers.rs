@@ -41,15 +41,18 @@ use rs_matter_dm::networks::wireless::{
 };
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm_core::persist::{KvBlobStore, MemKvBlobStore, NETWORKS_KEY};
-use rs_matter_dm_core::DmError;
-use rs_matter_dm_core::{Async, EmptyHandler, Node};
+use rs_matter_dm_core::{
+    Async, DmError, EmptyHandler, ImStatusErrorCode, Node, RunError, RunErrorCode,
+};
 use rs_matter_node::Matter;
 use rs_matter_node::MATTER_PORT;
 use rs_matter_node_core::session::SessionMode;
 use rs_matter_node_core::test_device::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
+use rs_matter_sc::pase::CommWindowErrorCode;
 use rs_matter_stack::any::{AnyDriver, AnyNetDriver};
 use rs_matter_stack::ble::GattPeripheral;
 use rs_matter_stack::eth::{EthernetDriver, EthernetTask, PreexistingEthernet};
+use rs_matter_stack::mdns::{Mdns, SharedMdns};
 use rs_matter_stack::net::{NetSocket, NetStack, NetTcpStack};
 use rs_matter_stack::network::StackNetwork;
 use rs_matter_stack::tcp::{
@@ -62,16 +65,16 @@ use rs_matter_stack::wireless::{
 };
 use rs_matter_stack::{MatterStack, Options, RunOptions, UserTask};
 use rs_matter_transport::network::btp::{AdvData, Btp};
-use rs_matter_transport::network::mdns::builtin::BuiltinMdns;
+use rs_matter_transport::network::mdns::builtin::{BuiltinMdns, SharedBuiltinMdns};
 use rs_matter_transport::network::mdns::{
     MDNS_IPV4_BROADCAST_ADDR, MDNS_IPV6_BROADCAST_ADDR, MDNS_PORT,
 };
 use rs_matter_transport::network::{
-    Address, NetworkError, NetworkMulticast, NetworkSend, NoNetwork,
+    Address, NetworkError, NetworkErrorCode, NetworkMulticast, NetworkSend, NoNetwork,
 };
-use rs_matter_utils::error::Error;
 use rs_matter_utils::futures::{select, yield_now, Either};
 use rs_matter_utils::init::InitMaybeUninit;
+use rs_matter_utils::storage::pooled::Buffers;
 use rs_matter_utils::sync::MaybeSend;
 use rs_matter_utils::timers::{Duration, Timer};
 
@@ -123,7 +126,7 @@ impl<'a> NetStack for FakeNetStack<'a> {
         addr: SocketAddr,
         ipv4_interface: Ipv4Addr,
         ipv6_interface: u32,
-    ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Socket<'_>, NetworkError>> + MaybeSend {
         self.0
             .binds
             .lock()
@@ -152,7 +155,7 @@ impl<'a> NetStack for FakeTcpNetStack<'a> {
         addr: SocketAddr,
         ipv4_interface: Ipv4Addr,
         ipv6_interface: u32,
-    ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Socket<'_>, NetworkError>> + MaybeSend {
         self.log
             .binds
             .lock()
@@ -176,10 +179,10 @@ impl<'a> NetTcpStack for FakeTcpNetStack<'a> {
     fn bind(
         &self,
         addr: SocketAddr,
-    ) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Tcp<'_>, NetworkError>> + MaybeSend {
         assert_eq!(addr.port(), MATTER_PORT);
         self.log.event("tcp listener bound");
-        ready(TcpNetwork::new(NoTcp, self.buffers, &TcpConfig::new()).map_err(|e| e.into()))
+        ready(TcpNetwork::new(NoTcp, self.buffers, &TcpConfig::new()))
     }
 
     fn supports_client(&self) -> bool {
@@ -292,7 +295,7 @@ impl<'a> NetStack for StreamTcpNetStack<'a> {
         addr: SocketAddr,
         ipv4_interface: Ipv4Addr,
         ipv6_interface: u32,
-    ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Socket<'_>, NetworkError>> + MaybeSend {
         self.log
             .binds
             .lock()
@@ -316,19 +319,16 @@ impl<'a> NetTcpStack for StreamTcpNetStack<'a> {
     fn bind(
         &self,
         addr: SocketAddr,
-    ) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Tcp<'_>, NetworkError>> + MaybeSend {
         assert_eq!(addr.port(), MATTER_PORT);
         self.log.event("tcp listener bound");
-        ready(
-            TcpNetwork::new(
-                MockTcpListener {
-                    peers: self.peers.clone(),
-                },
-                self.buffers,
-                &TcpConfig::new(),
-            )
-            .map_err(|e| e.into()),
-        )
+        ready(TcpNetwork::new(
+            MockTcpListener {
+                peers: self.peers.clone(),
+            },
+            self.buffers,
+            &TcpConfig::new(),
+        ))
     }
 }
 
@@ -401,6 +401,31 @@ impl NetChangeNotif for FakeNetif {
     }
 }
 
+/// The interface of `FakeNetif`, listed only after this many failures.
+struct FailingNetif(Mutex<usize>);
+
+impl NetifDiag for FailingNetif {
+    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
+        FakeNetif.netifs(f)?;
+
+        let mut failures = self.0.lock().unwrap();
+
+        if *failures > 0 {
+            *failures -= 1;
+
+            return Err(ImStatusErrorCode::Failure.into());
+        }
+
+        Ok(())
+    }
+}
+
+impl NetChangeNotif for FailingNetif {
+    fn wait_changed(&self) -> impl Future<Output = ()> + MaybeSend {
+        pending()
+    }
+}
+
 struct FakeGatt<'a>(&'a Log);
 
 impl GattPeripheral for FakeGatt<'_> {
@@ -409,7 +434,7 @@ impl GattPeripheral for FakeGatt<'_> {
         _btp: &Btp,
         _service_name: &str,
         _service_adv: &AdvData,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         self.0.event("gatt running");
 
         // About as large as the future of a real peripheral
@@ -470,7 +495,7 @@ struct FakeRadio<'a> {
 }
 
 impl GattDriver for FakeRadio<'_> {
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: GattTask,
     {
@@ -490,7 +515,7 @@ impl ThreadDriver for FakeRadio<'_> {
     where
         Self: 'a;
 
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: ThreadTask,
     {
@@ -543,7 +568,7 @@ impl AnyDriver for FakeAny<'_> {
 }
 
 impl EthernetDriver for FakeAny<'_> {
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: EthernetTask,
     {
@@ -555,7 +580,7 @@ impl EthernetDriver for FakeAny<'_> {
 }
 
 impl ThreadCoexDriver for FakeAny<'_> {
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: ThreadCoexTask,
     {
@@ -573,7 +598,7 @@ impl ThreadCoexDriver for FakeAny<'_> {
 }
 
 impl WifiCoexDriver for FakeAny<'_> {
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: WifiCoexTask,
     {
@@ -596,7 +621,7 @@ impl ThreadDriver for FakeAny<'_> {
     where
         Self: 'a;
 
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: ThreadTask,
     {
@@ -618,7 +643,7 @@ impl WifiDriver for FakeAny<'_> {
     where
         Self: 'a;
 
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: WifiTask,
     {
@@ -635,7 +660,7 @@ impl WifiDriver for FakeAny<'_> {
 }
 
 impl GattDriver for FakeAny<'_> {
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: GattTask,
     {
@@ -712,7 +737,7 @@ impl UserTask for FakeUserTask<'_> {
         &mut self,
         _net_stack: S,
         _netif: N,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -767,7 +792,7 @@ fn run_ethernet<C, U, N, O>(
     net_stack: U,
     netif: N,
     options: O,
-) -> Option<Result<(), Error>>
+) -> Option<Result<(), RunError>>
 where
     C: rs_matter_crypto::Crypto,
     U: NetStack,
@@ -787,7 +812,7 @@ fn run_ethernet_for<C, U, N, O>(
     options: O,
     prepare: impl FnOnce(&EthMatterStack<'_, BUMP_SIZE>),
     millis: u64,
-) -> Option<Result<(), Error>>
+) -> Option<Result<(), RunError>>
 where
     C: rs_matter_crypto::Crypto,
     U: NetStack,
@@ -849,9 +874,9 @@ fn leak<T>() -> &'static mut MaybeUninit<T> {
     Box::leak(Box::new_uninit())
 }
 
-async fn run_for<F>(fut: F, millis: u64) -> Option<Result<(), Error>>
+async fn run_for<F>(fut: F, millis: u64) -> Option<Result<(), RunError>>
 where
-    F: Future<Output = Result<(), Error>>,
+    F: Future<Output = Result<(), RunError>>,
 {
     let mut fut = core::pin::pin!(fut);
     let mut timer = core::pin::pin!(Timer::after(Duration::from_millis(millis)));
@@ -1059,8 +1084,44 @@ fn any_refuses_a_driver_for_another_network() {
             300,
         ));
 
-        assert!(matches!(result, Some(Err(_))), "{result:?}");
+        assert!(
+            matches!(&result, Some(Err(err)) if err.code() == RunErrorCode::Failed),
+            "{result:?}"
+        );
         assert!(log.events().is_empty());
+    });
+}
+
+#[test]
+fn any_net_driver_refuses_to_run_another_network() {
+    on_big_stack(|| {
+        let log = Log::default();
+        let crypto = test_only_crypto();
+
+        let stack = leak::<EthMatterStack<BUMP_SIZE>>().init_with(EthMatterStack::init(
+            &TEST_DEV_DET,
+            TEST_DEV_COMM,
+            &TEST_DEV_ATT,
+        ));
+
+        let driver: AnyNetDriver<
+            PreexistingEthernet<FakeNetStack<'_>, &FakeNetif, &(), BuiltinMdns>,
+            (),
+            (),
+        > = AnyNetDriver::Wifi(());
+
+        let kv = stack.matter().kv(MemKvBlobStore::new());
+
+        let result = futures_lite::future::block_on(run_for(
+            stack.run_eth(driver, &crypto, (ANY_ETH_NODE, EmptyHandler), kv, ()),
+            300,
+        ));
+
+        assert!(
+            matches!(&result, Some(Err(err)) if err.code() == RunErrorCode::Failed),
+            "{result:?}"
+        );
+        assert!(log.bound_ports().is_empty());
     });
 }
 
@@ -1684,7 +1745,7 @@ async fn paired_device<S: StackNetwork>(
 async fn exercise_window<S: StackNetwork>(
     stack: &MatterStack<'_, BUMP_SIZE, S>,
     log: &Log,
-    run: impl Future<Output = Result<(), Error>>,
+    run: impl Future<Output = Result<(), RunError>>,
 ) {
     let mut run = core::pin::pin!(run);
     assert!(run_for(&mut run, 200).await.is_none());
@@ -1711,7 +1772,7 @@ async fn exercise_window<S: StackNetwork>(
 async fn fail_commissioning(
     stack: &ThreadMatterStack<'_, BUMP_SIZE>,
     log: &Log,
-) -> Result<(), Error> {
+) -> Result<(), RunError> {
     Timer::after(Duration::from_millis(200)).await;
 
     stack.matter().with_state(|state| {
@@ -1737,7 +1798,7 @@ async fn fail_commissioning(
 }
 
 /// Open a commissioning window for the device itself, once the commissioned stack runs.
-async fn open_window(stack: &ThreadMatterStack<'_, BUMP_SIZE>, log: &Log) -> Result<(), Error> {
+async fn open_window(stack: &ThreadMatterStack<'_, BUMP_SIZE>, log: &Log) -> Result<(), RunError> {
     Timer::after(Duration::from_millis(200)).await;
 
     assert_eq!(log.events(), vec!["thread up"]);
@@ -1761,7 +1822,7 @@ async fn open_window(stack: &ThreadMatterStack<'_, BUMP_SIZE>, log: &Log) -> Res
 fn run_commissioned_thread<F, A>(log: &Log, oper: bool, act: A)
 where
     A: FnOnce(&'static ThreadMatterStack<'static, BUMP_SIZE>) -> F,
-    F: Future<Output = Result<(), Error>>,
+    F: Future<Output = Result<(), RunError>>,
 {
     const NODE: Node = Node {
         endpoints: &[ThreadMatterStack::<0>::thread_root_endpoint()],
@@ -1833,7 +1894,11 @@ where
 fn operational_tcp_listener_binds_and_advertises() {
     struct CheckAdvertisement<'a>(&'a Matter<'a>, Option<&'static str>);
     impl UserTask for CheckAdvertisement<'_> {
-        fn run<S, N>(&mut self, _: S, _: N) -> impl Future<Output = Result<(), Error>> + MaybeSend
+        fn run<S, N>(
+            &mut self,
+            _: S,
+            _: N,
+        ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
         where
             S: NetStack,
             N: NetifDiag + NetChangeNotif,
@@ -1854,7 +1919,7 @@ fn operational_tcp_listener_binds_and_advertises() {
                         .map(|(_, value)| value),
                     expected
                 );
-                pending::<Result<(), Error>>().await
+                pending::<Result<(), RunError>>().await
             }
         }
     }
@@ -1961,7 +2026,7 @@ fn operational_tcp_runner_delivers_inbound_stream_packets_to_matter_stack() {
                 &mut self,
                 _: S,
                 _: N,
-            ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+            ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
             where
                 S: NetStack,
                 N: NetifDiag + NetChangeNotif,
@@ -2125,6 +2190,95 @@ fn ethernet_advertises_on_the_first_of_the_most_suitable_netifs() {
             .unwrap()
             .contains(&(MDNS_PORT, IPV4_INTERFACE, IPV6_INTERFACE)));
     });
+}
+
+#[test]
+fn ethernet_runs_while_the_netifs_cannot_be_listed() {
+    on_big_stack(|| {
+        // (failures, how long to run, whether mDNS runs by then)
+        for (failures, millis, mdns) in [(usize::MAX, 300, false), (2, 5_500, true)] {
+            let log = Log::default();
+            let crypto = test_only_crypto();
+
+            let stack = leak::<EthMatterStack<BUMP_SIZE>>().init_with(EthMatterStack::init(
+                &TEST_DEV_DET,
+                TEST_DEV_COMM,
+                &TEST_DEV_ATT,
+            ));
+
+            let netif = FailingNetif(Mutex::new(failures));
+
+            let result = run_ethernet_for(
+                stack,
+                &crypto,
+                FakeNetStack(&log),
+                &netif,
+                (),
+                |_| {},
+                millis,
+            );
+
+            assert!(result.is_none(), "The stack exited: {result:?}");
+
+            let ports = log.bound_ports();
+
+            assert!(ports.contains(&MATTER_PORT));
+            assert_eq!(ports.contains(&MDNS_PORT), mdns);
+        }
+    });
+}
+
+#[test]
+fn a_window_opens_even_if_the_qr_code_cannot_be_printed() {
+    let stack = leak::<EthMatterStack<BUMP_SIZE>>().init_with(EthMatterStack::init(
+        &TEST_DEV_DET,
+        TEST_DEV_COMM,
+        &TEST_DEV_ATT,
+    ));
+
+    // The QR code is built in this buffer
+    let buffers = stack.matter().transport().rx_buffer();
+    let _rx_buf = buffers.get_immediate().unwrap();
+
+    stack
+        .open_basic_comm_window(test_only_crypto(), &())
+        .unwrap();
+
+    assert!(stack.matter().comm_window_state().is_open());
+
+    // Only a window that cannot be opened is an error
+    let result = stack.open_basic_comm_window(test_only_crypto(), &());
+
+    assert!(
+        matches!(&result, Err(err) if err.code() == CommWindowErrorCode::Busy),
+        "{result:?}"
+    );
+}
+
+#[test]
+#[should_panic(expected = "another node")]
+fn shared_mdns_panics_in_the_stack_of_another_node() {
+    let log = Log::default();
+
+    let [node, other] = [(), ()].map(|_| {
+        &*leak::<EthMatterStack<BUMP_SIZE>>().init_with(EthMatterStack::init(
+            &TEST_DEV_DET,
+            TEST_DEV_COMM,
+            &TEST_DEV_ATT,
+        ))
+    });
+
+    let mdns = SharedBuiltinMdns::<2>::new();
+
+    let _ = futures_lite::future::block_on(SharedMdns::new(&mdns, node.matter()).run(
+        other.matter(),
+        &test_only_crypto(),
+        &FakeNetStack(&log),
+        &[1, 2, 3, 4, 5, 6],
+        IPV4_INTERFACE,
+        &[IPV6_ADDR],
+        IPV6_INTERFACE,
+    ));
 }
 
 /// With `send-sync` the futures of the stack are `Send`, if those of the drivers are.
@@ -2505,7 +2659,7 @@ impl<'a> NetStack for FailingTcpNetStack<'a> {
         addr: SocketAddr,
         ipv4_interface: Ipv4Addr,
         ipv6_interface: u32,
-    ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Socket<'_>, NetworkError>> + MaybeSend {
         self.0
             .binds
             .lock()
@@ -2529,11 +2683,9 @@ impl<'a> NetTcpStack for FailingTcpNetStack<'a> {
     fn bind(
         &self,
         _addr: SocketAddr,
-    ) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Tcp<'_>, NetworkError>> + MaybeSend {
         self.0.event("tcp bind failed");
-        ready(Err(Error::new(
-            rs_matter_utils::error::ErrorCode::ResourceExhausted,
-        )))
+        ready(Err(NetworkErrorCode::ResourceExhausted.into()))
     }
 }
 

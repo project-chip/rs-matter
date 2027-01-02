@@ -61,6 +61,7 @@ use log::info;
 
 use rand_core::Rng;
 
+use anyhow::{Context, Error};
 use rs_matter::cert::gen::VALID_FOREVER;
 use rs_matter::cert::{MAX_CERT_TLV_AND_ASN1_LEN, MAX_CERT_TLV_LEN};
 use rs_matter::crypto::{
@@ -81,7 +82,6 @@ use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::{DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ON_OFF_LIGHT_SWITCH};
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node};
-use rs_matter::error::Error;
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
 use rs_matter::im::ImClient;
 use rs_matter::im::{CmdDataTag, CmdPath, InteractionModel, InteractionModelState};
@@ -1000,5 +1000,5 @@ fn find_host_ipv4() -> Result<std::net::Ipv4Addr, Error> {
             ia.address
                 .and_then(|addr| addr.as_sockaddr_in().map(|addr| addr.ip()))
         })
-        .ok_or_else(|| rs_matter::error::ErrorCode::NoNetworkInterface.into())
+        .context("No network interface with an IPv4 address")
 }
