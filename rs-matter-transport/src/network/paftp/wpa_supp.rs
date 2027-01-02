@@ -59,9 +59,12 @@ const SERVICE_NAME: &str = "_matterc._udp";
 /// The service protocol type of Matter, as per the Wi-Fi Aware specification.
 const SERVICE_PROTO_MATTER: u32 = 3;
 
-/// How long a service stays published, or subscribed to for a session: as long as possible, as
-/// a session ends with it. It is cancelled once it is no longer needed.
-const SERVICE_TTL_SECS: u16 = u16::MAX;
+/// How long a service stays published, or subscribed to for a session: one hour, for the
+/// commissioning window and a session, as a session ends with its service.
+///
+/// It is cancelled once it is no longer needed. Not longer, as if the process dies before that,
+/// commissioners still find the device, and the service takes a slot of wpa-supplicant.
+const SERVICE_TTL_SECS: u16 = 60 * 60;
 
 /// How long to wait before publishing a device again.
 const REPUBLISH_DELAY_MS: u64 = 500;
@@ -1189,7 +1192,7 @@ mod test {
                     assert_eq!(<&str>::try_from(&args["srv_name"]), Ok("_matterc._udp"));
                     assert_eq!(u8::try_from(&args["srv_proto_type"]), Ok(3));
                     assert_eq!(u16::try_from(&args["freq"]), Ok(2437));
-                    assert_eq!(u16::try_from(&args["ttl"]), Ok(u16::MAX));
+                    assert_eq!(u16::try_from(&args["ttl"]), Ok(3600));
                     assert_eq!(args["freq_list"].value_signature().to_string(), "aq");
                 }
 
