@@ -447,26 +447,23 @@ impl ClusterHandler for GenCommHandler<'_> {
             let notify_mdns = || self.matter.transport().notify_comm_window_changed();
             let notify_change = |endpt_id, clust_id| ctx.notify_cluster_changed(endpt_id, clust_id);
 
-            CmdError::status(
-                ctx.transaction_id().with_state(self.matter, |state| {
-                    let sess = ctx.transaction_id().session(state.sessions);
-                    let pase_sess_id = matches!(sess.get_session_mode(), SessionMode::Pase { .. })
-                        .then(|| sess.id());
+            expiry = ctx.transaction_id().with_state(self.matter, |state| {
+                let sess = ctx.transaction_id().session(state.sessions);
+                let pase_sess_id =
+                    matches!(sess.get_session_mode(), SessionMode::Pase { .. }).then(|| sess.id());
 
-                    expiry = state.failsafe.expire(
-                        state.fabrics,
-                        || {
-                            state.sessions.remove_pase(pase_sess_id);
-                        },
-                        ctx.kv(),
-                        notify_mdns,
-                        notify_change,
-                    )?;
+                Ok::<_, DmError>(state.failsafe.expire(
+                    state.fabrics,
+                    || {
+                        state.sessions.remove_pase(pase_sess_id);
+                    },
+                    ctx.kv(),
+                    notify_mdns,
+                    notify_change,
+                ))
+            })?;
 
-                    Ok(())
-                }),
-                CommissioningErrorEnum::OK,
-            )?
+            CommissioningErrorEnum::OK
         } else {
             CmdError::status(
                 ctx.transaction_id().with_state(self.matter, |state| {

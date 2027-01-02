@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -89,7 +89,7 @@ impl<'a> TLVElement<'a> {
     /// separately, so the same TLV walk is emitted once per *field* instead of
     /// once per *type*.
     pub fn read<T: FromTLV<'a>>(&self, ctx: u8) -> Result<T, TlvError> {
-        T::from_tlv(&self.structure()?.ctx(ctx)?)
+        T::from_tlv(&self.field(ctx)?)
     }
 
     /// Read an optional context-tagged field out of this (structure) element.
@@ -97,13 +97,29 @@ impl<'a> TLVElement<'a> {
     /// Returns `None` when the field is absent. See [`Self::read`] for why the
     /// tag is a runtime argument.
     pub fn read_opt<T: FromTLV<'a>>(&self, ctx: u8) -> Result<Option<T>, TlvError> {
-        let element = self.structure()?.find_ctx(ctx)?;
+        let element = self.find_field(ctx)?;
 
         if element.is_empty() {
             Ok(None)
         } else {
             Ok(Some(T::from_tlv(&element)?))
         }
+    }
+
+    /// The field of this (structure) element with context tag `ctx`, or a `NotFound` error
+    /// if it is absent.
+    // Not inlined, so that it is there once, and not once per type that `read` is used with
+    #[inline(never)]
+    fn field(&self, ctx: u8) -> Result<TLVElement<'a>, TlvError> {
+        self.structure()?.ctx(ctx)
+    }
+
+    /// The field of this (structure) element with context tag `ctx`, or an empty element
+    /// if it is absent.
+    // Not inlined, for the same reason as `field`
+    #[inline(never)]
+    fn find_field(&self, ctx: u8) -> Result<TLVElement<'a>, TlvError> {
+        self.structure()?.find_ctx(ctx)
     }
 
     /// Create a new `TLVElement` from a byte slice, where the byte slice contains an encoded TLV stream (a TLV element).

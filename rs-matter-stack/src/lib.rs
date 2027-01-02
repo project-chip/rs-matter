@@ -48,7 +48,7 @@ use rs_matter_dm::endpoints::RootHandler;
 use rs_matter_dm::networks::wireless::NetCtlState;
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm_core::persist::{KvBlobStore, KvBlobStoreAccess, NETWORKS_KEY};
-use rs_matter_dm_core::{AttrChangeNotifier, AttrId, ClusterId, DataModel, EndptId};
+use rs_matter_dm_core::{AttrChangeNotifier, AttrId, ClusterId, DataModel, EndptId, RunError};
 use rs_matter_im::{InteractionModel, InteractionModelState, ReportDataHandler};
 use rs_matter_node::{DevCommData, Matter, MATTER_PORT};
 use rs_matter_pairing::qr::QrTextType;
@@ -493,7 +493,7 @@ where
 
         // Reset the events counter so we don't carry a stale watermark across a
         // factory reset (Matter Core spec R1.5.1, §7.14.1.1).
-        self.im(crypto, handler, &kv, ()).factory_reset().await
+        Ok(self.im(crypto, handler, &kv, ()).factory_reset().await?)
     }
 
     /// Run the startup sequence of the stack: re-hydrate the persisted state and
@@ -972,7 +972,7 @@ where
         let mut responder = pin!(self.run_responder(im));
         let mut im_job = pin!(im.run());
 
-        select(&mut responder, &mut im_job).coalesce().await
+        Ok(select(&mut responder, &mut im_job).coalesce().await?)
     }
 
     async fn run_im_with_bump<C, H, K, R>(
@@ -994,7 +994,7 @@ where
         let mut responder = pin_alloc!(self.bump, self.run_responder_with_bump(im));
         let mut im_job = pin!(im.run());
 
-        select(&mut responder, &mut im_job).coalesce().await
+        Ok(select(&mut responder, &mut im_job).coalesce().await?)
     }
 
     /// Re-hydrate the Interaction Model state (events watermark, persisted
@@ -1021,13 +1021,13 @@ where
             return Ok(());
         }
 
-        im.startup().await
+        Ok(im.startup().await?)
     }
 
     async fn run_responder<C, H, K, R>(
         &self,
         im: &MatterStackInteractionModel<'_, C, H, K, R>,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         C: Crypto,
         H: DataModel,
@@ -1038,15 +1038,14 @@ where
 
         // Run the responder with up to MAX_RESPONDERS handlers (i.e. MAX_RESPONDERS exchanges can be handled simultenously)
         // Clients trying to open more exchanges than the ones currently running will get "I'm busy, please try again later"
-        pin!(responder.run::<MAX_RESPONDERS, MAX_BUSY_RESPONDERS>()).await?;
-
-        Ok(())
+        let running = pin!(responder.run::<MAX_RESPONDERS, MAX_BUSY_RESPONDERS>());
+        running.await
     }
 
     async fn run_responder_with_bump<C, H, K, R>(
         &self,
         im: &MatterStackInteractionModel<'_, C, H, K, R>,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         C: Crypto,
         H: DataModel,
@@ -1071,7 +1070,7 @@ where
     async fn run_one_responder_with_bump<const Q: usize, T>(
         &self,
         responder: &Responder<'_, T>,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: ExchangeHandler,
     {

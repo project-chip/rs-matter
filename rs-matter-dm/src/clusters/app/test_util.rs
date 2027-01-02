@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -20,8 +20,9 @@
 use core::cell::RefCell;
 
 use crate::dm::EventTLVWrite;
-use crate::dm::{AttrChangeNotifier, AttrId, ClusterId, EndptId, EventEmitter, EventId};
-use crate::error::Error;
+use crate::dm::{
+    AttrChangeNotifier, AttrId, ClusterId, EndptId, EventEmitter, EventError, EventId,
+};
 use crate::im::{EventData, EventNumber, EventPriority};
 use crate::persist::{DummyKvBlobStore, SharedKvBlobStore};
 use crate::tlv::TlvError;
@@ -106,7 +107,7 @@ impl EventEmitter for RecordingEvents {
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {

@@ -160,7 +160,7 @@ needs no throwaway conversion. Steps 10 and 11 do this:
 - `onboard` is small, and depends on `node`. Converting `node` first, in the
   same step, lets `onboard` use its new errors at once.
 
-A crate with nothing to convert, like `respond`, is not a step.
+A crate with nothing to convert, like `rs-matter`, is not a step.
 
 The order was planned again after step 7c. The steps after it were renumbered, and
 step 7d was added for the storage of `dm-core`, which `node-core` uses. Step 8b
@@ -187,11 +187,10 @@ explains.
 | 9 | `transport` | 21 | 167 | 116 | 19 | four errors: `NetworkError` for the networks and mDNS, which never reaches an exchange, `PacketError` for the message headers, `TransportError` for the exchanges, and `ImClientError` for the IM client; see the record in Appendix B |
 | 10 | **`sc` + `bdx`** | 14 | 70 | 64 | 7 | both depend only on `transport`; three errors: `CommWindowError`, `ScError` and `BdxError`; see the record in Appendix B |
 | 11 | **`node` + `onboard`** | 9 | 25 | 26 | 4 | `onboard` depends on `node`; `CommissionError` for the commissioner, and the errors of the crates below for `node`; see the record in Appendix B |
-| 12 | `im` | 7 | 23 | 19 | 7 | small in mentions, but the IM starts acting on `DmError` here |
+| 12 | **`im` + `respond`** | 7 | 23 | 23 | 7 | the IM acts on `DmError` from here on, and answers what it returned as an error before; two errors: `InteractionError`, internal to `im`, and `EventError` in `dm-core`; see the record in Appendix B |
 | 13 | `dm` | 31 | 624 | 58 | 4 | what step 8c left: the network controllers and the client code |
-| 14 | `stack` | 1 | 2 | 12 | 0 | **`StackError` is built here** — the collator |
-| — | `respond` | 0 | 0 | 4 | 0 | not a step — no `ErrorCode` usage |
-| — | `rs-matter` | 0 | 0 | 0 | 0 | not a step — re-exports `StackError` |
+| 14 | `stack` | 1 | 2 | 12 | 0 | returns the errors of the crates below. A `StackError` only if something turns out to need it |
+| — | `rs-matter` | 0 | 0 | 0 | 0 | not a step — re-exports the crates below |
 
 `pub fn` and `pub(crate) fn` count functions returning `Result<_, Error>`; those are
 the signatures step 4 changes. Comments and `#[cfg(test)]` items are excluded
@@ -202,9 +201,9 @@ The counts were taken before step 1. Some have changed since: after step 7c,
 
 ## Special cases
 
-**Zero-work crates — only two.** `respond` (a thin dispatcher) and `rs-matter` (a
-121-line facade) have no `ErrorCode` usage. They are not steps of their own:
-they change only as far as their dependencies make them.
+**Crates without `ErrorCode` usage — only two.** `rs-matter` (a 121-line facade) is not
+a step of its own. `respond` (a thin dispatcher) is done with `im`, as its trait
+`ExchangeHandler` is what the IM returns its errors to.
 
 `dm-clusters` is *not* free, despite showing zero mentions: its source is generated,
 and the generated output carries `ErrorCode` paths via `codegen`'s 25 template
@@ -239,7 +238,7 @@ step of the crate whose types it emits:
 | Struct builders (`struct_out.rs`) | TLV, and the `ImClient` closures of `im-core` | 7c |
 | `HandlerAdaptor` and the id lookups (`handler.rs`, `cluster.rs`) | `dm-core`'s `Handler` trait and lookups | 7 |
 | Per-cluster handler traits (`handler.rs`) | the cluster handlers in `rs-matter-dm` | 8c |
-| Event helpers (`event.rs`) | the event emitter of `dm-core`, implemented in `rs-matter-im` | to decide, with `im` (12) |
+| Event helpers (`event.rs`) | the event emitter of `dm-core`, implemented in `rs-matter-im` | `im` (12) |
 
 So `codegen` still emits the legacy `Error` after step 7, in the templates of the
 later steps.
@@ -616,9 +615,7 @@ The aim is to need few conversions (see "Conversions" above):
 The Matter spec asks for this, and the CHIP SDK works this way: its
 `InteractionModelEngine::OnMessageReceived` turns the status of each request
 handler into a Status Response, and returns only the error of sending it. In
-rs-matter today, a TLV error while parsing a request (e.g. in `req.inv_requests()?`)
-is still returned from `handle` as an error, and the exchange is dropped without a
-reply.
+rs-matter, this is so since the `im` step (12).
 
 With errors handled this way, the one large boundary left is from `TlvError` to the
 error of the cluster handlers in `rs-matter-dm-core`. The generated cluster code and
@@ -781,9 +778,12 @@ What the code does at these places now:
   `InvalidFormat`.
 
 The other places log the errors with `warn!` or `error!` as before. Their levels
-are to be revisited when their crates are converted. `respond_once` logs every
-error that abandons an exchange with `error!`; once the IM answers its own errors
-with a status, mostly exchange errors reach it, and it can log them by cause.
+are to be revisited when their crates are converted.
+
+- The IM logs a path or a request that it answers with `FAILURE` with `warn!`, and
+  one that it answers with any other status with `debug!`.
+- `respond_once` gets only exchange errors. It logs one with `warn!` when the peer
+  stopped answering or the session is gone, and with `error!` otherwise.
 
 ## A note for the `dm-core` step: not every error is a status
 
@@ -1584,7 +1584,7 @@ that depends on the command (see the `cert` record), so the handler picks it.
 
 ### Which status, for the IM
 
-When the IM acts on `DmError` (the `im` step), it picks the status of a TLV
+Since the `im` step (12), the IM acts on `DmError`. It picks the status of a TLV
 error by where it happened, as "Where errors are handled" asks, and by its
 code. The rules come from the Matter specification (1.6.1, Interaction Model
 chapter):
@@ -1604,7 +1604,7 @@ Constraints"), and the status table describes `CONSTRAINT_ERROR` as "out of
 range error or set to a reserved value". The same holds for undefined bits of a
 bitmap.
 
-| Path | TLV code | Status today | Status |
+| Path | TLV code | Status before | Status |
 |---|---|---|---|
 | `invoke` | `TlvMalformed`, `TlvTypeMismatch` | `FAILURE` | `INVALID_COMMAND`: cannot be mapped to the data type |
 | `invoke` | `TlvNotFound` | `NOT_FOUND` | `INVALID_COMMAND`: a mandatory field is missing |
@@ -1673,19 +1673,13 @@ code that the bridges add is small, and goes with them:
 - Done in step 7c: the struct builders that `codegen` generates, and the
   build closures of `ImClient`, returned the legacy `Error`. They return
   `TlvError`.
-- The IM acts on `DmError` in the `im` step (12). It splits a reply into chunks
-  on `TlvNoSpace`, takes only `Status(ConstraintError)` as the end of a list,
-  and picks the status of a TLV error as in "Which status, for the IM". After
-  that, run the `TestCluster` YAML tests. The TODO in `invoker.rs` marks the
-  place. Partly done in step 8c: see "The status of a handler".
-- `EventEmitter::emit_event` (`handler.rs`) and the generated `emit_for` and
-  `emit` (`codegen/src/idl/event.rs`) still return the legacy `Error`. This
-  entry first said that their only failures are TLV failures. That is not so:
-  the implementation in `rs-matter-im` (`Events::push`) also fails with
-  `ResourceExhausted` when an event does not fit in the empty ring buffer, and
-  with the error of the storage when it persists the event number. So their
-  error type is decided with the `im` step (12). Done in step 7c: the closures
-  they take only write the event, and return `TlvError`.
+- Done in step 12: the IM acts on `DmError`. It splits a reply into chunks on
+  `TlvNoSpace`, takes only `Status(ConstraintError)` as the end of a list, and
+  picks the status of a TLV error as in "Which status, for the IM".
+- Done in step 12: `EventEmitter::emit_event` (`handler.rs`) and the generated
+  `emit_for` and `emit` (`codegen/src/idl/event.rs`) returned the legacy `Error`.
+  Not only TLV failures, as this entry first said: an event may not fit in the
+  ring buffer. So they return the new `EventError`.
 - Done in step 8c: `Handler::run`, `Handler::lifecycle` and
   `HandlerContext::broadcast_lifecycle` returned the legacy `Error`. See
   "`lifecycle` and `run`".
@@ -2144,7 +2138,7 @@ commissioning commands answer with a status code of their cluster become
   given to it would need a type annotation: about 12 of them, in 7 test files.
 - The legacy `Error`, for now:
   - `Rtc::set_trusted_time_source` and `set_trusted_time_source_persist`, until
-    step 11. They call `EventEmitter::emit_event`, whose error is decided in the
+    step 11. They call `EventEmitter::emit_event`, which has its error since the
     `im` step (12).
   - `FabricPersist::run`, as `Persist::run` (see "Left for later" in the step 7d
     record).
@@ -2412,7 +2406,7 @@ Two limits:
   It can be about a session with another peer, e.g. one that the handler opened to
   an OTA provider, and then the peer of the request still waits for its answer.
 
-The responder ends the request with the legacy `NoSession`, until the `im` step.
+The responder ends the request with `TransportErrorCode::NoSession`.
 The tests are in `rs-matter/tests/im/session_gone.rs`.
 
 ### The status of a handler
@@ -2423,8 +2417,7 @@ legacy `Error`, and that into a status. 12 statuses have no legacy code, e.g.
 fail with any status, the invoker takes the status from the `DmError`. The test is
 `rs-matter/tests/im/handler_status.rs`.
 
-The status of a TLV error is still that of its legacy code. The `im` step picks it
-as in "Which status, for the IM".
+The status of a TLV error is picked as in "Which status, for the IM", since step 12.
 
 ### Commands answered with a status code of their cluster
 
@@ -2493,9 +2486,9 @@ What is left is spread over many functions. Part of it goes with the legacy
 - Done in step 10: the same for the commissioning window (`Pase`).
   `map_open_window_err` in `adm_comm.rs` matched on the legacy `Busy`.
 - Done in step 11: the same for `Matter` and `GroupMembership::is_member`.
-- The `im` step (12): the responders and `EventEmitter` still return the legacy
-  `Error`. Then the IM also picks the status of a TLV error itself, and returns the
-  error of `transport` for `NoTransaction`.
+- Done in step 12: the responders and `EventEmitter` returned the legacy `Error`. The
+  IM picks the status of a TLV error itself, and returns the error of `transport` for
+  `NoTransaction`.
 - The `dm` step (13): the network controllers (`NetCtl`, `NetCtlStatus`,
   `NetCtlError` and their drivers), the code that only the handlers' `run` calls,
   and the client code (`OtaImages`, the OTA requestor, the DCL, NTP and
@@ -2593,9 +2586,8 @@ its response, as a status, or are to be handled where they happen, e.g. when a
 subscription cannot be stored. Without a conversion such a `?` does not compile, and
 the author has to decide.
 
-Today such a `?` converts into the legacy `Error`: e.g. a request whose
-`TimedRequest` flag cannot be decoded gets no answer, where the CHIP SDK answers
-`INVALID_ACTION`. The `im` step (12) has to pick a status in each of these places.
+The `im` step (12) picks a status in each of these places: e.g. a request whose
+`TimedRequest` flag cannot be decoded is answered with `INVALID_ACTION`.
 
 Within `transport`, some errors do end an exchange, and are converted where they
 happen, with `map_err(|e| e.convert(..))`:
@@ -2963,8 +2955,8 @@ of an On/Off switch and of an OTA requestor, is about 1.2 KB smaller with it.
 
 ### Left for later
 
-- `ExchangeHandler` (`rs-matter-respond`) chains handlers with different errors, and
-  its caller only logs them. Its error type is decided when `im` (12) is done.
+- Done in step 12: `ExchangeHandler` (`rs-matter-respond`) chains handlers with
+  different errors. It returns `TransportError`.
 - `DiagLogsReceiver` and `OtaImages` keep the legacy `Error` until the `dm` step (13).
 - Done in step 11: `Error::is_peer_unresponsive` is gone.
 - The report `BUSY` carries the time to wait. `ScError` does not hold it.
@@ -3022,11 +3014,12 @@ fails in more ways:
 |---|---|
 | `FailSafe(FailSafeErrorCode)` | the fail-safe or the fabric table does not accept it: nothing to suspend, another commissioning in progress, or certificates that do not verify |
 | `Networks` | the networks cannot be staged, or restored |
-| `Persist` | the regulatory configuration cannot be stored |
 
-`FailSafeError`, `FabricError`, `NetworksError` and `PersistError` convert into it: each
-of them ends the handover, and no peer waits for an answer. It does not convert into
-`DmError`.
+`FailSafeError`, `FabricError` and `NetworksError` convert into it: each of them ends the
+handover, and no peer waits for an answer. It does not convert into `DmError`.
+
+A regulatory configuration that cannot be stored is only logged, as when a commissioner
+sets it.
 
 ### `Rtc::set_trusted_time_source`
 
@@ -3084,3 +3077,173 @@ bigger, of 13.8 KB.
 
 - `rs-matter-stack` converts these errors into the legacy `Error`: the `stack` step (14).
 - The attestation is not verified yet. Then `Attestation` may need to say why it failed.
+
+## `rs-matter-im` and `rs-matter-respond` (step 12)
+
+Before, the IM returned most failures from `handle` as an error. The responder logged it
+and dropped the exchange, and the peer waited until it timed out. Now the IM answers each
+failure that has an answer, and `handle` returns only the error of the exchange, as
+"Where errors are handled" asks.
+
+### Failures of a whole request
+
+"Nothing" means that the peer got no answer. The last column is what the specification
+(Interaction Model chapter) asks for. The CHIP SDK does the same, except where noted.
+
+| Failure | Answer before | Answer |
+|---|---|---|
+| a request, or the `TimedRequest` before it, cannot be decoded | nothing. For the paths of a read or subscribe request, a status by the TLV code, mostly `FAILURE` | `INVALID_ACTION` |
+| an event path or a filter of a read request cannot be decoded | nothing, or only the first chunks of the attributes | `INVALID_ACTION`, and no report |
+| a later attribute of a write request, or its `MoreChunkedMessages`, cannot be decoded | nothing, or only the `WriteResponse`. The attributes before it were written | `INVALID_ACTION`, and nothing of the message is written. CHIP writes the attributes before a malformed one |
+| the `SuppressResponse` of a write or invoke request is not a boolean | the request was processed | `INVALID_ACTION` |
+| the opcode is unknown, or does not start an interaction | nothing | `INVALID_ACTION` |
+| a read or subscribe request follows a `TimedRequest` | it was processed | `INVALID_ACTION` |
+| the next chunk of a write is not a write request, or that of a report not a report | it was decoded as if it were one | `INVALID_ACTION` |
+| the peer answers a report with something else than a status | nothing. The report of a subscription was sent again later | `INVALID_ACTION`, and the subscription ends |
+| a subscribe request over a session without a fabric, i.e. PASE | nothing | `UNSUPPORTED_ACCESS`, from CHIP |
+| a report over a session without a fabric | nothing | `INVALID_SUBSCRIPTION`, from CHIP |
+| the response does not fit in a message | nothing | `FAILURE`. CHIP answers a write with `INVALID_ACTION` here, and has a TODO about it |
+| an attribute or an event does not fit in a message of its own | empty reports without end | `FAILURE`. CHIP ends the read too |
+| the session of the request is gone | nothing | nothing |
+
+A group message never gets an answer. `handle` logs the status with `warn!` when it is
+`FAILURE`, as this one tells the peer nothing, and with `debug!` otherwise.
+
+`tests/im/request_failures.rs` has a test for the rows that a peer can cause.
+
+### Failures of a path
+
+- `path_status` in `invoker.rs` picks the status of a TLV error by the operation, as in
+  "Which status, for the IM".
+- A command whose response does not fit gets the status `FAILURE`, and the other commands
+  of the request go on. Before, the whole request got no answer.
+- A reply is split into chunks on `TlvNoSpace` only, and only `Status(ConstraintError)`
+  ends a list. Before, `TlvCapacityExceeded` ended it too, as both have the same legacy
+  code, and so did any other error of an item. Now the attribute gets the status of the
+  item that failed.
+- A reply has room set aside for its end. The start and the end of its lists now count
+  toward it. Before, a read failed when its attributes filled a message to the last byte.
+
+### `InteractionError`
+
+Internal to the crate, in `interaction.rs`. It is the error of the functions that process
+one request: `read`, `write`, `invoke`, `subscribe`, and the types that write the
+responses.
+
+| Code | `handle` |
+|---|---|
+| `Status(ImStatusErrorCode)` | sends this status, which ends the interaction |
+| `TransportNoSession`, `TransportTxTimeout` and so on, one for each `TransportErrorCode` | returns the `TransportError` |
+
+It takes one byte, and has the shape of `ImClientErrorCode`. Before, eleven places sent
+such a status. Now there are two: `handle`, and `recv_status_success`, which answers the
+sixth row above. This one is also used for the reports of a subscription, which do not go
+through `handle`. What else fails there has no message of the peer to answer: it is
+logged, and the report is sent again later, as before.
+
+`TransportError` and `ImStatusErrorCode` convert into it: a `?` with either is right in
+each of these functions. Two others do not, as the right answer depends on the place. Each
+has a function instead, with a comment that says why:
+
+| Function | For | The interaction ends with |
+|---|---|---|
+| `undecodable(TlvError)` | decoding a message of the peer | `INVALID_ACTION` |
+| `unwritable(TlvError)` | writing a response | `FAILURE` |
+| `request_failed(DmError)` | a `DmError` that is not the answer for a path | its status, or `TransportNoSession` for `NoTransaction` |
+
+To need them in few places, a function that only decodes or only writes returns the
+`TlvError`, and its caller maps it.
+
+### `EventError`
+
+For `EventEmitter`, `OwnEventEmitter`, the generated `emit` and `emit_for`, and
+`InteractionModel::emit_shut_down`. It lives in `rs-matter-dm-core`, next to the traits.
+
+| Code | Raised when |
+|---|---|
+| `TooLarge` | the event does not fit in the empty ring buffer: a larger `events-ringbuf-size-*` is needed |
+| `Data` | the closure could not write the data of the event |
+
+There is no code for the storage. The number of the next event is stored with a
+`Persist` that only logs a failure, as the event itself is recorded.
+
+It does not convert into `DmError`. A handler emits an event when its work is done, so an
+event that fails must not fail the command. These did so, with a `?`:
+
+- `AclHandler` changes the ACL in memory, emits the events, and then stores it. When an
+  event failed, the write was answered with a failure, but the new ACL was active. After a
+  restart, the old one was back.
+- `AddNOC` was answered with a failure, after the fabric was added.
+
+Both log it now, as CHIP does for the ACL. So do `transport_started` and
+`transport_stopped` of the Push AV Stream cluster, which the application calls. They keep
+`DmError` for a connection that does not exist. The `UnitTesting` cluster answers with the
+number of the event, so it maps the error to `FAILURE`.
+
+### `ExchangeHandler`
+
+`ExchangeHandler::handle` returns `TransportError`, with the contract of
+`InteractionModel::handle`: a handler answers its peer itself, and returns only the error
+of the exchange. Nobody acts on any other error: the responder logs it and takes the next
+exchange.
+
+- The implementations for `SecureChannel` and `Bdx` return the `Transport` code of their
+  error. Any other is a handshake or a transfer that failed: they log it with `warn!`.
+- A handler of an application that returned e.g. a `BdxError` with `?` no longer compiles,
+  and has to do the same.
+- `respond_once` logs with `warn!` when the peer stopped answering or the session is gone,
+  and with `error!` otherwise. Before, every error was an `error!`.
+- The busy responder answers a `TimedRequest` with `BUSY` too, and does not answer a group
+  message.
+
+`Responder::run` and `DefaultResponder::run` never end. They return `RunError`, like
+`InteractionModel::run`, so that an application can join the two without a conversion.
+`NetworkError` converts into `RunError`, for `Matter::run` next to them. `RunError` only
+says that a task ended, and the one who gets it cannot do more with the network error.
+
+### What the other functions return
+
+| Error | Functions |
+|---|---|
+| `TransportError` | `InteractionModel::handle`, `BusyInteractionModel::handle`, `Responder::respond_once` |
+| `RunError` | `InteractionModel::run` |
+| `DmError` | `InteractionModel::startup` and `factory_reset`, which call the `lifecycle` of the handlers; the calls of a handler in `invoker.rs` |
+| `PersistError` | loading, storing and resetting the events and the subscriptions |
+| `TlvError` | `expand_read`, `expand_write`, `expand_invoke`, and the filters of the events |
+
+### The fail-safe of a removed fabric
+
+Found while looking at what `InteractionModel::run` can fail with. When a fabric armed the
+fail-safe over CASE, and was removed before the fail-safe expired, `FailSafe::expire`
+failed with `NotFound`, and the fail-safe stayed armed. `InteractionModel::run` returned
+the error, which ended the node.
+
+A fabric that is gone is what the rollback wants, so this is not an error. It was the only
+one that `expire` and `check_failsafe_timeout` had, so they no longer return a `Result`.
+
+### Flash
+
+Against step 11 (6f7a734c), `.text`, `.rodata` and `.data` together:
+
+| | thumbv7em | riscv32imac |
+|---|---|---|
+| `bloat-check` | 1176 bytes smaller | 562 bytes smaller |
+| a node that commissions | 1280 bytes smaller | 808 bytes smaller |
+
+The bridge from `DmError` to the legacy `Error` is gone, and so are nine of the places that
+sent a status, each an `await` in a future. They make up for most of the new answers.
+
+Decoding a whole write request before its first attribute is written needs the decoder of
+`AttrData` in a second place. Reading the fields of a structure makes up for it:
+`TLVElement::read` and `read_opt` had the code that finds a field once per type that is read,
+and now have it once. The structures of the clusters use these two, and so do the requests of
+the IM now.
+
+The future of a responder handler is 32 bytes bigger, as `handle` and `interact` are two
+functions now. That is 128 bytes of RAM for the four handlers of `bloat-check`.
+
+### Left for later
+
+- `rs-matter-stack` converts these errors into the legacy `Error`: the `stack` step (14).
+- The value of `SuppressResponse` in a write or invoke request is ignored: the peer gets a
+  response. CHIP sends none for a write. It is not an error, so not part of this step.

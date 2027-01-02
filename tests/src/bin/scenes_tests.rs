@@ -205,10 +205,10 @@ fn main() -> Result<(), Error> {
 
     // Run the responder with up to 4 handlers (i.e. 4 exchanges can be handled simultaneously)
     // Clients trying to open more exchanges than the ones currently running will get "I'm busy, please try again later"
-    let mut respond = pin!(responder.run::<4, 4>());
+    let mut respond = pin!(async { Ok(responder.run::<4, 4>().await?) });
 
     // Run the background job of the data model
-    let mut im_job = pin!(im.run());
+    let mut im_job = pin!(async { Ok(im.run().await?) });
 
     let socket = async_io::Async::<UdpSocket>::bind(args::bind_addr())?;
 

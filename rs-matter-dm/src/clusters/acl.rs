@@ -383,7 +383,7 @@ impl ClusterHandler for AclHandler<'_> {
                             change,
                             entry,
                             fab_idx.get(),
-                        )?;
+                        );
                     }
 
                     // Removed events for entries that fell off the end of the list.
@@ -396,7 +396,7 @@ impl ClusterHandler for AclHandler<'_> {
                             ChangeTypeEnum::Removed,
                             old_entry,
                             fab_idx.get(),
-                        )?;
+                        );
                     }
                 }
                 ArrayAttributeWrite::Add(entry) => {
@@ -410,7 +410,7 @@ impl ClusterHandler for AclHandler<'_> {
                             ChangeTypeEnum::Added,
                             new_entry,
                             fab_idx.get(),
-                        )?;
+                        );
                     }
                 }
                 ArrayAttributeWrite::Update(index, entry) => {
@@ -424,7 +424,7 @@ impl ClusterHandler for AclHandler<'_> {
                             ChangeTypeEnum::Changed,
                             new_entry,
                             fab_idx.get(),
-                        )?;
+                        );
                     }
                 }
                 ArrayAttributeWrite::Remove(index) => {
@@ -439,7 +439,7 @@ impl ClusterHandler for AclHandler<'_> {
                             ChangeTypeEnum::Removed,
                             &old_entry,
                             fab_idx.get(),
-                        )?;
+                        );
                     }
                 }
             }
@@ -488,29 +488,35 @@ pub const CLUSTER_AUX: Cluster<'static> = FULL_CLUSTER
 
 /// Notify the data model that the `AuxiliaryACL` attribute changed, and emit
 /// the `AuxiliaryAccessUpdated` event.
+///
+/// The change is already made, so a failure to emit the event is only logged.
 pub fn notify_auxiliary_access_updated(
     ctx: &impl HandlerContext,
     admin_node_id: Option<NodeId>,
     fab_idx: NonZeroU8,
-) -> Result<(), DmError> {
+) {
     ctx.notify_attr_changed(
         ROOT_ENDPOINT_ID,
         FULL_CLUSTER.id,
         AttributeId::AuxiliaryACL as _,
     );
 
-    AuxiliaryAccessUpdated::emit_for(ctx, ROOT_ENDPOINT_ID, |event| {
+    let emitted = AuxiliaryAccessUpdated::emit_for(ctx, ROOT_ENDPOINT_ID, |event| {
         event
             .admin_node_id(Nullable::new(admin_node_id))?
             .fabric_index(Some(fab_idx.get()))?
             .end()
-    })?;
+    });
 
-    Ok(())
+    if let Err(e) = emitted {
+        warn!("Failed to emit AuxiliaryAccessUpdated: {:?}", e);
+    }
 }
 
 /// Emit one `AccessControlEntryChanged` event with the given change type and
 /// the entry's contents serialized into `LatestValue`.
+///
+/// The change is already made, so a failure to emit the event is only logged.
 pub(crate) fn emit_acl_entry_changed<E>(
     emitter: E,
     admin_node_id: Nullable<u64>,
@@ -518,11 +524,10 @@ pub(crate) fn emit_acl_entry_changed<E>(
     change_type: ChangeTypeEnum,
     entry: &AclEntry,
     fab_idx: u8,
-) -> Result<(), DmError>
-where
+) where
     E: crate::dm::EventEmitter,
 {
-    AccessControlEntryChanged::emit_for(emitter, 0, |tw| {
+    let emitted = AccessControlEntryChanged::emit_for(emitter, 0, |tw| {
         let inner = tw
             .admin_node_id(admin_node_id)?
             .admin_passcode_id(admin_passcode_id)?
@@ -536,9 +541,11 @@ where
         let parent = acl_entry_read_into(entry, fab_idx, Some(fab_idx), inner)?;
 
         parent.fabric_index(Some(fab_idx))?.end()
-    })?;
+    });
 
-    Ok(())
+    if let Err(e) = emitted {
+        warn!("Failed to emit AccessControlEntryChanged: {:?}", e);
+    }
 }
 
 /// Return an initializer for an ACL entry of the fabric `fab_idx`, from an

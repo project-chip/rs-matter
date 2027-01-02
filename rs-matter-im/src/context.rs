@@ -25,12 +25,11 @@ use crate::dm::EventTLVWrite;
 use crate::dm::ImStats;
 use crate::dm::{
     AsyncHandler, AttrChangeNotifier, AttrDetails, AttrId, ClusterId, CmdDetails, DmError, EndptId,
-    EventEmitter, EventId, EventNumber, HandlerContext, InvokeContext, LifecycleOp, MatchContext,
-    Metadata, OperationContext, OwnAttrChangeNotifier, OwnEventEmitter, ReadContext, TransactionId,
-    WriteContext,
+    EventEmitter, EventError, EventId, EventNumber, HandlerContext, InvokeContext, LifecycleOp,
+    MatchContext, Metadata, OperationContext, OwnAttrChangeNotifier, OwnEventEmitter, ReadContext,
+    TransactionId, WriteContext,
 };
 use crate::encoding::EventPriority;
-use crate::error::Error;
 use crate::persist::KvBlobStoreAccess;
 use crate::tlv::{TLVElement, TlvError};
 use crate::utils::epoch::UtcTime;
@@ -136,7 +135,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
@@ -151,7 +150,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         value: u32,
-    ) -> Result<EventNumber, Error> {
+    ) -> Result<EventNumber, EventError> {
         self.context
             .emit_u32_event(endpoint_id, cluster_id, event_id, priority, value)
     }
@@ -205,7 +204,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
@@ -332,7 +331,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
@@ -347,7 +346,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         value: u32,
-    ) -> Result<EventNumber, Error> {
+    ) -> Result<EventNumber, EventError> {
         self.context
             .emit_u32_event(endpoint_id, cluster_id, event_id, priority, value)
     }
@@ -401,7 +400,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
@@ -532,7 +531,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
@@ -547,7 +546,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         value: u32,
-    ) -> Result<EventNumber, Error> {
+    ) -> Result<EventNumber, EventError> {
         self.context
             .emit_u32_event(endpoint_id, cluster_id, event_id, priority, value)
     }
@@ -601,7 +600,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {

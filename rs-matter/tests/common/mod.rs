@@ -128,10 +128,11 @@ pub fn secure_sessions_peer_mrp_params(matter: &Matter<'_>) -> Vec<(u32, u32, u1
 /// The device future is expected to run indefinitely. The controller future
 /// is expected to complete first. If the device exits first the test panics.
 #[allow(unused)]
-pub async fn run_device_controller<D, C>(device_fut: D, controller_fut: C) -> Result<(), Error>
+pub async fn run_device_controller<D, C, E>(device_fut: D, controller_fut: C) -> Result<(), Error>
 where
-    D: Future<Output = Result<(), Error>>,
+    D: Future<Output = Result<(), E>>,
     C: Future<Output = Result<(), Error>>,
+    E: Debug,
 {
     let mut device_fut = pin!(device_fut);
     let mut controller_fut = pin!(controller_fut);

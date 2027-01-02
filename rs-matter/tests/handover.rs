@@ -30,6 +30,7 @@ use log::info;
 
 use rand_core::Rng;
 
+use rs_matter::basic_info::RegulatoryLocationType;
 use rs_matter::cert::gen::VALID_FOREVER;
 use rs_matter::cert::{MAX_CERT_TLV_AND_ASN1_LEN, MAX_CERT_TLV_LEN};
 use rs_matter::crypto::{
@@ -45,13 +46,17 @@ use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::failsafe::FailSafeErrorCode;
-use rs_matter::handover::{CommissioningHandover, HandoverError, HandoverErrorCode};
+use rs_matter::handover::{
+    CommissioningHandover, HandoverError, HandoverErrorCode, HandoverRegulatory,
+};
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::onboard::cac::{IcacGenerator, RcacGenerator};
 use rs_matter::onboard::noc::NocGenerator;
 use rs_matter::onboard::{CommissionOptions, Commissioner};
-use rs_matter::persist::{KvBlobStoreAccess, FABRIC_KEYS_START, NETWORKS_KEY};
+use rs_matter::persist::{
+    KvBlobStore, KvBlobStoreAccess, PersistError, PersistErrorCode, FABRIC_KEYS_START, NETWORKS_KEY,
+};
 use rs_matter::respond::DefaultResponder;
 use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use rs_matter::sc::ExchangeInitiator as _;
@@ -440,6 +445,8 @@ async fn run_controller_flow<C: Crypto, K: KvBlobStoreAccess>(
         "A should never have persisted the fabric"
     );
 
+    resume_with_failing_store(crypto, &envelope)?;
+
     // ---- Resume on B ----
 
     info!("=== Handover: resume on B ===");
@@ -526,6 +533,62 @@ async fn run_controller_flow<C: Crypto, K: KvBlobStoreAccess>(
     assert!(toggled, "OnOff should have toggled on B");
 
     info!("=== Handover test completed successfully ===");
+
+    Ok(())
+}
+
+/// A store that refuses every write.
+struct FailingKvBlobStore;
+
+impl KvBlobStore for FailingKvBlobStore {
+    fn load<'a>(
+        &mut self,
+        _key: u16,
+        _buf: &'a mut [u8],
+    ) -> Result<Option<&'a [u8]>, PersistError> {
+        Ok(None)
+    }
+
+    fn store(&mut self, _key: u16, _data: &[u8], _buf: &mut [u8]) -> Result<(), PersistError> {
+        Err(PersistErrorCode::BufferTooSmall.into())
+    }
+
+    fn remove(&mut self, _key: u16, _buf: &mut [u8]) -> Result<(), PersistError> {
+        Err(PersistErrorCode::BufferTooSmall.into())
+    }
+}
+
+/// The regulatory config that cannot be stored does not stop the commissioning.
+fn resume_with_failing_store<C: Crypto>(crypto: &C, envelope: &[u8]) -> Result<(), Error> {
+    let device = Box::new(Matter::new(
+        &TEST_DEV_DET,
+        TEST_DEV_COMM,
+        &TEST_DEV_ATT,
+        DEVICE_B_PORT,
+    ));
+
+    let mut handover = CommissioningHandover::from_tlv(&TLVElement::new(envelope))?;
+    handover.regulatory = Some(HandoverRegulatory {
+        country_code: "BG",
+        location_type: RegulatoryLocationType::Indoor,
+    });
+
+    device.resume_commissioning(
+        crypto,
+        DummyNetworks,
+        NETWORKS_KEY,
+        device.kv(FailingKvBlobStore),
+        &handover,
+    )?;
+
+    assert!(device.has_fabrics());
+    device.with_state(|state| {
+        assert!(state.failsafe.is_armed());
+        assert_eq!(
+            state.basic_info_settings.location_type,
+            Some(RegulatoryLocationType::Indoor)
+        );
+    });
 
     Ok(())
 }

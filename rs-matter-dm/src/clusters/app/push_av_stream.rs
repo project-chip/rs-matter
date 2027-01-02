@@ -398,7 +398,7 @@ where
     ) -> Result<(), DmError> {
         let container = self.container_type(connection_id)?;
 
-        PushTransportBegin::emit_for(emitter, self.endpoint_id, |event| {
+        let emitted = PushTransportBegin::emit_for(emitter, self.endpoint_id, |event| {
             event
                 .connection_id(connection_id)?
                 .trigger_type(trigger_type)?
@@ -406,7 +406,11 @@ where
                 .container_type(Some(container))?
                 .cmaf_session_number(cmaf_session_number)?
                 .end()
-        })?;
+        });
+
+        if let Err(e) = emitted {
+            warn!("Failed to emit PushTransportBegin: {:?}", e);
+        }
 
         Ok(())
     }
@@ -423,13 +427,17 @@ where
     ) -> Result<(), DmError> {
         let container = self.container_type(connection_id)?;
 
-        PushTransportEnd::emit_for(emitter, self.endpoint_id, |event| {
+        let emitted = PushTransportEnd::emit_for(emitter, self.endpoint_id, |event| {
             event
                 .connection_id(connection_id)?
                 .container_type(Some(container))?
                 .cmaf_session_number(cmaf_session_number)?
                 .end()
-        })?;
+        });
+
+        if let Err(e) = emitted {
+            warn!("Failed to emit PushTransportEnd: {:?}", e);
+        }
 
         Ok(())
     }

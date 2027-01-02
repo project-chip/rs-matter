@@ -2961,10 +2961,14 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         request: TestEmitTestEventRequestRequest<'_>,
         response: TestEmitTestEventResponseBuilder<P>,
     ) -> Result<P, DmError> {
+        let arg_1 = request.arg_1()?;
+        let arg_2 = request.arg_2()?;
+        let arg_3 = request.arg_3()?;
+
         let event_no = TestEvent::emit(&ctx, |tw| {
-            tw.arg_1(request.arg_1()?)?
-                .arg_2(request.arg_2()?)?
-                .arg_3(request.arg_3()?)?
+            tw.arg_1(arg_1)?
+                .arg_2(arg_2)?
+                .arg_3(arg_3)?
                 // NOTE: Why are the remaining TestEvent fields not marked as optional in the IDL?
                 .arg_4()?
                 .a(0)?
@@ -2982,7 +2986,8 @@ impl ClusterHandler for UnitTestingHandler<'_> {
                 .arg_6()?
                 .end()?
                 .end()
-        })?;
+        })
+        .map_err(|_| ImStatusErrorCode::Failure)?;
 
         Ok(response.value(event_no)?.end()?)
     }
@@ -2993,8 +2998,10 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         request: TestEmitTestFabricScopedEventRequestRequest<'_>,
         response: TestEmitTestFabricScopedEventResponseBuilder<P>,
     ) -> Result<P, DmError> {
-        let event_no =
-            TestFabricScopedEvent::emit(&ctx, |tw| tw.fabric_index(Some(request.arg_1()?))?.end())?;
+        let arg_1 = request.arg_1()?;
+
+        let event_no = TestFabricScopedEvent::emit(&ctx, |tw| tw.fabric_index(Some(arg_1))?.end())
+            .map_err(|_| ImStatusErrorCode::Failure)?;
 
         Ok(response.value(event_no)?.end()?)
     }
@@ -3074,7 +3081,8 @@ impl ClusterHandler for UnitTestingHandler<'_> {
         // the response then surfaces the event's number for the caller to
         // read back via `readEvent`. `TestUnitTestingClusterMei` step 7/8
         // depend on the event being emitted with a non-zero (real) number.
-        let event_no = TestDifferentVendorMeiEvent::emit(&ctx, |tw| tw.arg_1(arg)?.end())?;
+        let event_no = TestDifferentVendorMeiEvent::emit(&ctx, |tw| tw.arg_1(arg)?.end())
+            .map_err(|_| ImStatusErrorCode::Failure)?;
 
         Ok(response.arg_1(arg)?.event_number(event_no)?.end()?)
     }

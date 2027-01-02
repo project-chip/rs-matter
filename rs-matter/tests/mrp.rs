@@ -85,7 +85,7 @@ use rs_matter::transport::network::{
 use rs_matter::transport::packet::PacketHdr;
 use rs_matter::transport::session::{NocCatIds, PeerMrpParams, ReservedSession, SessionMode};
 use rs_matter::transport::MatterBuffers;
-use rs_matter::transport::TransportErrorCode;
+use rs_matter::transport::{TransportError, TransportErrorCode};
 use rs_matter::utils::futures::{join_array, select, select3, Coalesce, Either, Either3};
 use rs_matter::utils::storage::{self, ParseBuf, WriteBuf};
 use rs_matter::utils::sync::blocking::raw::MatterRawMutex;
@@ -406,7 +406,7 @@ fn add_admin_acl(matter: &Matter<'_>) {
 ///
 /// Panics if a transport or the responder exits first, or if the scenario
 /// does not complete within `SCENARIO_TIMEOUT_SECS`.
-async fn run_link<R, F, T>(
+async fn run_link<R, F, T, E>(
     device: &Matter<'_>,
     client: &Matter<'_>,
     device_link: (LossMode, &LinkStats),
@@ -415,8 +415,9 @@ async fn run_link<R, F, T>(
     client_flow: F,
 ) -> Result<T, Error>
 where
-    R: Future<Output = Result<(), Error>>,
+    R: Future<Output = Result<(), E>>,
     F: Future<Output = Result<T, Error>>,
+    E: core::fmt::Debug,
 {
     let crypto = test_only_crypto();
 
@@ -1042,7 +1043,7 @@ fn test_duplicate_every_packet() {
 struct SilentHandler;
 
 impl ExchangeHandler for SilentHandler {
-    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), TransportError> {
         exchange.recv().await?;
 
         Ok(())
@@ -1146,7 +1147,7 @@ fn test_standalone_ack_for_unanswered_message() {
 struct AnsweringHandler;
 
 impl ExchangeHandler for AnsweringHandler {
-    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), TransportError> {
         exchange.recv().await?;
 
         exchange
@@ -1502,7 +1503,7 @@ fn test_simultaneous_reports_of_many_devices() {
 struct SlowHandler;
 
 impl ExchangeHandler for SlowHandler {
-    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), TransportError> {
         exchange.recv_fetch().await?;
         exchange.acknowledge().await?;
         exchange.flush().await?;

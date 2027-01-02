@@ -273,7 +273,9 @@ fn subscribe(with_handler: bool) -> Outcome {
         .coalesce();
 
         let subscriptions = futures_lite::future::block_on(async {
-            match select(flow, select(server_fut, client).coalesce()).await {
+            let server = async { Ok(server_fut.await?) };
+
+            match select(flow, select(server, client).coalesce()).await {
                 Either::First(result) => result.unwrap(),
                 Either::Second(result) => panic!("a node stopped: {result:?}"),
             }

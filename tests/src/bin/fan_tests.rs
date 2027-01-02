@@ -179,10 +179,10 @@ fn main() -> Result<(), Error> {
     // Run the responder with up to 16 handlers (i.e. 16 exchanges can be
     // handled simultaneously), so that the reports on the five subscriptions
     // the fan suites hold open never crowd out the next write.
-    let mut respond = pin!(responder.run::<16, 4>());
+    let mut respond = pin!(async { Ok(responder.run::<16, 4>().await?) });
 
     // Run the background job of the data model
-    let mut im_job = pin!(im.run());
+    let mut im_job = pin!(async { Ok(im.run().await?) });
 
     let socket = async_io::Async::<UdpSocket>::bind(args::bind_addr())?;
 

@@ -20,6 +20,7 @@ mod client_reads;
 mod client_subscribes;
 mod client_writes;
 mod handler_status;
+mod request_failures;
 mod session_gone;
 #[cfg(feature = "persistent-subscriptions")]
 mod subscription_reboot;

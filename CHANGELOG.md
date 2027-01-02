@@ -6,6 +6,21 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: `rs-matter-im` and `rs-matter-respond` no longer return the legacy `Error`. The Interaction Model answers a request that fails with a status, and `InteractionModel::handle` returns only the `TransportError` of an exchange that failed (#764)
+  * Breaking: `ExchangeHandler::handle` returns `TransportError`. A handler answers its peer itself, and logs what else went wrong
+  * Breaking: `EventEmitter` and the generated `emit` and `emit_for` return the new `EventError`. It does not convert to `DmError`, as a handler emits an event when its work is done: log it
+  * Breaking: `InteractionModel::run`, `Responder::run` and `DefaultResponder::run` return `RunError`, `InteractionModel::startup` and `factory_reset` return `DmError`. `NetworkError` converts to `RunError`, so these can be joined with `async { Ok(matter.run(..).await?) }`
+  * Breaking: `FailSafe::expire` and `check_failsafe_timeout` no longer return a `Result`, and `HandoverErrorCode::Persist` is gone
+  * Fix: a message that cannot be decoded, or that is not expected, is answered with `INVALID_ACTION`, rather than leave the peer to time out. Nothing of it is processed
+  * Fix: the status for the invalid data of an attribute is `CONSTRAINT_ERROR`, and for a missing or mistyped field of a command `INVALID_COMMAND`, as the specification asks
+  * Fix: an ACL write and `AddNOC` no longer fail after the change is made, when its event cannot be recorded
+  * Fix: a fabric that is removed while it has the fail-safe armed no longer ends `InteractionModel::run`
+  * Fix: a read no longer fails when its attributes fill a message to the last byte
+  * Fix: an attribute or an event that is too large for a message ends the read with `FAILURE`, rather than with empty reports without end
+  * Fix: a command whose response is too large gets the status `FAILURE`, and the other commands of the request go on
+  * Fix: an item of a list that fails gives the attribute its status, rather than end the list there
+  * Fix: the Groups commands that change the groups of an endpoint now report the `GroupTable` attribute of Group Key Management to its subscribers
+  * Fix: `CurrentSubscriptionsForFabric` of `DeviceLoadStatus` also counts the subscription that is being reported on
 * Breaking: `rs-matter-node` and `rs-matter-onboard` no longer return the legacy `Error`. `Commissioner` returns the new `CommissionError`, the certificate generators next to it return `CertError`, and the methods of `Matter` return the error of what they do, e.g. `NetworkError` for `run` and `PersistError` for `startup`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles (#763)
   * New: a commissioner can tell why a commissioning failed, e.g. a wrong passcode (`CommissionErrorCode::Session(ScErrorCode::NotAuthenticated)`) from a device that has no room for another fabric (`NocRefused`)
   * Breaking: to join `Matter::run` with tasks that return another error, convert its error first, e.g. `async { Ok(matter.run(..).await?) }`

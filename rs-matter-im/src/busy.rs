@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -15,10 +15,10 @@
  *    limitations under the License.
  */
 
-use crate::error::*;
 use crate::transport::exchange::Exchange;
+use crate::transport::{TransportError, TransportErrorCode};
 
-use super::{ImStatusErrorCode, OpCode, StatusResp, PROTO_ID_INTERACTION_MODEL};
+use super::{send_status, ImStatusErrorCode, OpCode, PROTO_ID_INTERACTION_MODEL};
 
 /// A Interaction Model implementation that is only capable of sending Busy status codes
 ///
@@ -49,26 +49,31 @@ impl BusyInteractionModel {
         Self(())
     }
 
-    pub async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+    /// Answer a responding exchange, unless it is a group message, which never gets an answer.
+    ///
+    /// The error returned is the one of the exchange.
+    pub async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), TransportError> {
         let meta = exchange.recv().await?.meta();
         if meta.proto_id != PROTO_ID_INTERACTION_MODEL {
-            Err(ErrorCode::InvalidProto)?;
+            return Err(TransportErrorCode::InvalidMessage.into());
         }
 
-        let status = match meta.opcode()? {
-            OpCode::ReadRequest
-            | OpCode::WriteRequest
-            | OpCode::SubscribeRequest
-            | OpCode::InvokeRequest => ImStatusErrorCode::Busy,
-            _ => ImStatusErrorCode::Failure,
+        if exchange.is_groupcast()? {
+            return Ok(());
+        }
+
+        let status = match meta.opcode() {
+            Ok(
+                OpCode::ReadRequest
+                | OpCode::WriteRequest
+                | OpCode::SubscribeRequest
+                | OpCode::InvokeRequest
+                | OpCode::TimedRequest,
+            ) => ImStatusErrorCode::Busy,
+            Ok(OpCode::ReportData) => ImStatusErrorCode::Failure,
+            _ => ImStatusErrorCode::InvalidAction,
         };
 
-        exchange
-            .send_with(|_, wb| {
-                StatusResp::write(wb, status.into())?;
-
-                Ok(Some(OpCode::StatusResponse.into()))
-            })
-            .await
+        send_status(&mut exchange, status.into()).await
     }
 }

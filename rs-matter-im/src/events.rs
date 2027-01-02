@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -19,8 +19,9 @@ use core::fmt::Debug;
 
 use crate::access::NodeAccess as _;
 use crate::acl::Accessor;
-use crate::dm::{ClusterId, DynEventWriter, EndptId, EventId, EventTLVWrite, Node};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{
+    ClusterId, DynEventWriter, EndptId, EventError, EventErrorCode, EventId, EventTLVWrite, Node,
+};
 use crate::persist::{
     load_logged, KvBlobStore, KvBlobStoreAccess, Persist, PersistError, EVENT_EPOCH_KEY,
 };
@@ -96,7 +97,7 @@ impl<const N: usize> Events<N> {
         kv: &mut dyn KvBlobStore,
         buf: &mut [u8],
         utc_us: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.inner.lock(|state| state.load_persist(kv, buf, utc_us))
     }
 
@@ -108,7 +109,7 @@ impl<const N: usize> Events<N> {
         &self,
         kv: &mut dyn KvBlobStore,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.inner.lock(|state| state.reset_persist(kv, buf))
     }
 
@@ -138,7 +139,7 @@ impl<const N: usize> Events<N> {
     ///
     /// # Returns
     /// - `Ok(EventNumber)`: The sequence number of the emitted event, if the event was successfully emitted.
-    /// - `Err(Error)`: An error if the event could not be emitted.
+    /// - `Err(EventError)`: An error if the event could not be emitted.
     pub fn push<S, F>(
         &self,
         endpoint_id: EndptId,
@@ -147,7 +148,7 @@ impl<const N: usize> Events<N> {
         priority: EventPriority,
         kv: S,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         S: KvBlobStoreAccess,
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
@@ -155,7 +156,7 @@ impl<const N: usize> Events<N> {
         let mut persist = Persist::new(kv);
 
         let event_number = self.inner.lock(|state| {
-            let event_number = state.next_event_number(&mut persist)?;
+            let event_number = state.next_event_number(&mut persist);
 
             // TODO: Support `EpochTimestamp` / `PosixTimestamp` variants too
             // for devices that have a real-time clock available, gated on a
@@ -174,10 +175,11 @@ impl<const N: usize> Events<N> {
                 f,
             )?;
 
-            Ok::<_, Error>(event_number)
+            Ok::<_, EventError>(event_number)
         })?;
 
-        persist.run()?;
+        // As when storing the next epoch, a failure is logged by `persist`
+        let _ = persist.run();
 
         Ok(event_number)
     }
@@ -248,7 +250,7 @@ impl<const N: usize> EventsInner<N> {
         &mut self,
         kv: &mut dyn KvBlobStore,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.reset();
 
         kv.remove(EVENT_EPOCH_KEY, buf)?;
@@ -264,7 +266,7 @@ impl<const N: usize> EventsInner<N> {
         kv: &mut dyn KvBlobStore,
         buf: &mut [u8],
         utc_us: u64,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.reset();
 
         match load_logged(kv, EVENT_EPOCH_KEY, buf, |data| {
@@ -293,7 +295,7 @@ impl<const N: usize> EventsInner<N> {
         priority: EventPriority,
         timestamp: EventDataTimestamp,
         f: F,
-    ) -> Result<(), Error>
+    ) -> Result<(), EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
@@ -301,7 +303,7 @@ impl<const N: usize> EventsInner<N> {
 
         let pos = event_writer.get_tail();
 
-        let result = (|| -> Result<(), Error> {
+        let result = (|| -> Result<(), TlvError> {
             EventData {
                 path: EventPath {
                     endpoint: Some(endpoint_id),
@@ -318,33 +320,30 @@ impl<const N: usize> EventsInner<N> {
 
             f(event_writer.tw())?;
 
-            Ok(event_writer.tw().end_container()?)
+            event_writer.tw().end_container()
         })();
 
-        if result.is_err() {
+        result.map_err(|err| {
             event_writer.rewind_to(pos);
 
             if event_writer.event_too_large {
                 // The event did not fit in an *empty* ring, so no amount of
                 // eviction would have helped. This is a build-time sizing
-                // mistake rather than a runtime condition, and the bare
-                // `ResourceExhausted` that propagates out of here is very hard
-                // to place - `AddNOC` in particular turns it into a failed
-                // commissioning - so name the culprit.
+                // mistake rather than a runtime condition, so name the culprit.
                 warn!(
                     "Event {}/{}/{} does not fit in the {}-byte event ring buffer; \
                      pick a larger `events-ringbuf-size-*` feature",
                     endpoint_id, cluster_id, event_id, N
                 );
 
-                return Err(ErrorCode::ResourceExhausted.into());
+                err.convert(EventErrorCode::TooLarge).into()
+            } else {
+                err.convert(EventErrorCode::Data).into()
             }
-        }
-
-        result
+        })
     }
 
-    fn next_event_number<S>(&mut self, persist: &mut Persist<S>) -> Result<EventNumber, Error>
+    fn next_event_number<S>(&mut self, persist: &mut Persist<S>) -> EventNumber
     where
         S: KvBlobStoreAccess,
     {
@@ -353,19 +352,21 @@ impl<const N: usize> EventsInner<N> {
         if event_number == 1 || event_number.is_multiple_of(EVENT_NUMBER_EPOCH_SIZE) {
             // We're at an epoch start boundary. Therefore, we need to persist the new epoch to storage
             // so we don't lose it on reboot and end up reusing event numbers.
-            persist.store_tlv(
+            //
+            // A failure is logged by `persist`, and does not stop the event.
+            let _ = persist.store_tlv(
                 EVENT_EPOCH_KEY,
                 if event_number == 1 {
                     EVENT_NUMBER_EPOCH_SIZE
                 } else {
                     event_number.wrapping_add(EVENT_NUMBER_EPOCH_SIZE).max(1)
                 },
-            )?;
+            );
         }
 
         self.next_event_number = event_number.wrapping_add(1).max(1);
 
-        Ok(event_number)
+        event_number
     }
 
     fn iter(&self) -> EventsIter<'_, N> {
@@ -709,7 +710,7 @@ impl EventReader {
         node: &Node<'_>,
         accessor: &Accessor<'_>,
         tw: &mut WriteBuf<'_>,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, TlvError> {
         let event_number = event.event_number;
         if !(event_number > self.max_seen_event_number
             && event_number <= self.next_max_seen_event_number)
@@ -746,14 +747,14 @@ impl EventReader {
         node: &Node<'_>,
         accessor: &Accessor<'_>,
         tw: &mut WriteBuf<'_>,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, TlvError> {
         if self.fabric_filtered && !Self::matches_fabric(&event, accessor) {
             return Ok(false);
         }
 
         if Self::matches_paths(&event, paths, node, accessor)?
             && Self::matches_filters(&event, event_filters)?
-            && Self::matches_access(&event, node, accessor)?
+            && Self::matches_access(&event, node, accessor)
         {
             EventResp::Data(event).to_tlv(&TagType::Anonymous, &mut *tw)?;
 
@@ -795,7 +796,7 @@ impl EventReader {
         paths: &TLVArray<'_, EventPath>,
         node: &Node<'_>,
         accessor: &Accessor<'_>,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, TlvError> {
         for path in paths {
             let path = path?;
 
@@ -839,7 +840,7 @@ impl EventReader {
     fn matches_filters(
         event: &EventData<'_>,
         event_filters: &Option<TLVArray<'_, EventFilter>>,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, TlvError> {
         if let Some(filters) = &event_filters {
             // Check if the event passes the filters. If it doesn't pass any of them, skip it.
             // We assume the 99% case is that there is a single filter, on event-no, so just brute force filtering
@@ -855,12 +856,8 @@ impl EventReader {
         Ok(true)
     }
 
-    fn matches_access(
-        event: &EventData<'_>,
-        node: &Node<'_>,
-        accessor: &Accessor<'_>,
-    ) -> Result<bool, Error> {
-        Ok(node.validate_event_path(&event.path, accessor).is_ok())
+    fn matches_access(event: &EventData<'_>, node: &Node<'_>, accessor: &Accessor<'_>) -> bool {
+        node.validate_event_path(&event.path, accessor).is_ok()
     }
 }
 
@@ -926,8 +923,31 @@ mod tests {
 
         assert_eq!(
             crit1.push_into(&mut q).expect_err("").code(),
-            ErrorCode::ResourceExhausted
+            EventErrorCode::TooLarge
         );
+    }
+
+    #[test]
+    fn event_with_unwritable_data_leaves_no_trace() {
+        let mut q: EventsInner<64> = EventsInner::new();
+
+        let err = q
+            .push(
+                1,
+                2,
+                3,
+                1,
+                EventPriority::Info,
+                EventDataTimestamp::EpochTimestamp(1),
+                |mut tw| {
+                    tw.u8(&EVENT_DATA_TAG, 1)?;
+                    Err(TlvErrorCode::InvalidValue.into())
+                },
+            )
+            .unwrap_err();
+
+        assert_eq!(err.code(), EventErrorCode::Data);
+        assert_eq!(TestEvent::vec_from(&q.buf_debug).unwrap(), &[]);
     }
 
     #[test]
@@ -968,7 +988,7 @@ mod tests {
             }
         }
 
-        fn vec_from<const N: usize>(buf: &EventsBuf<N>) -> Result<Vec<TestEvent, N>, Error> {
+        fn vec_from<const N: usize>(buf: &EventsBuf<N>) -> Result<Vec<TestEvent, N>, TlvError> {
             let mut out = Vec::new();
             for tr in buf.iter() {
                 let e = EventData::from_tlv(&tr?)?;
@@ -987,7 +1007,7 @@ mod tests {
             Ok(out)
         }
 
-        fn push_into<const N: usize>(&self, q: &mut EventsInner<N>) -> Result<(), Error> {
+        fn push_into<const N: usize>(&self, q: &mut EventsInner<N>) -> Result<(), EventError> {
             q.push(
                 self.endpoint,
                 self.cluster,

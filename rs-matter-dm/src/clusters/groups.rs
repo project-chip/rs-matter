@@ -21,7 +21,9 @@ use core::num::NonZeroU8;
 
 use crate::acl::Accessor;
 use crate::dm::clusters::acl::notify_auxiliary_access_updated;
+use crate::dm::clusters::decl::group_key_management;
 use crate::dm::clusters::identify::IdentifyStatus;
+use crate::dm::endpoints::ROOT_ENDPOINT_ID;
 use crate::dm::{Cluster, Dataver, DmError, InvokeContext, ReadContext};
 use crate::fabric::{FabricErrorCode, FabricPersist};
 use crate::im::encoding::{ImStatusCode, ImStatusErrorCode};
@@ -139,9 +141,17 @@ impl GroupsHandler<'_> {
     fn notify_aux(&self, ctx: &impl InvokeContext, fab_idx: core::num::NonZeroU8) {
         let peer_node_id = self.peer_node_id(ctx);
 
-        if let Err(e) = notify_auxiliary_access_updated(ctx, peer_node_id, fab_idx) {
-            warn!("Failed to notify the auxiliary ACL change: {:?}", e);
-        }
+        notify_auxiliary_access_updated(ctx, peer_node_id, fab_idx);
+    }
+
+    /// Notify that `GroupTable` changed. This attribute of the Group Key Management
+    /// cluster lists the groups that are managed here.
+    fn notify_group_table(ctx: &impl InvokeContext) {
+        ctx.notify_attr_changed(
+            ROOT_ENDPOINT_ID,
+            group_key_management::FULL_CLUSTER.id,
+            group_key_management::AttributeId::GroupTable as _,
+        );
     }
 
     /// Add the invoked endpoint to `group_id` for the invoking fabric —
@@ -198,9 +208,13 @@ impl GroupsHandler<'_> {
             }
         })?;
 
+        let (status, aux_touched) = status;
+        if matches!(status, ImStatusCode::Success) {
+            Self::notify_group_table(ctx);
+        }
+
         persist.run()?;
 
-        let (status, aux_touched) = status;
         if aux_touched && matches!(status, ImStatusCode::Success) {
             self.notify_aux(ctx, fab_idx);
         }
@@ -374,9 +388,13 @@ impl ClusterHandler for GroupsHandler<'_> {
             }
         })?;
 
+        let (status, aux_touched) = status;
+        if matches!(status, ImStatusCode::Success) {
+            Self::notify_group_table(&ctx);
+        }
+
         persist.run()?;
 
-        let (status, aux_touched) = status;
         if aux_touched && matches!(status, ImStatusCode::Success) {
             self.notify_aux(&ctx, fab_idx);
         }
@@ -408,6 +426,8 @@ impl ClusterHandler for GroupsHandler<'_> {
 
             Ok::<_, DmError>(aux_touched)
         })?;
+
+        Self::notify_group_table(&ctx);
 
         persist.run()?;
 

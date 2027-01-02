@@ -29,7 +29,6 @@ use crate::error::ErrorCode;
 use crate::fabric::{Fabric, FabricError, FabricErrorCode};
 use crate::failsafe::{FailSafeError, FailSafeErrorCode};
 use crate::networks::{Networks, NetworksError, WirelessCreds};
-use crate::persist::PersistError;
 use crate::tlv::{
     EitherIter, FromTLV, OctetStr, Octets, TLVArray, TLVArrayOrSlice, TLVElement, TLVTag, TLVWrite,
     TlvError, TlvErrorCode, ToTLV, Utf8Str, TLV,
@@ -64,8 +63,6 @@ pub enum HandoverErrorCode {
     FailSafe(FailSafeErrorCode),
     /// The networks could not be staged, or restored from storage.
     Networks,
-    /// The regulatory configuration could not be stored.
-    Persist,
 }
 
 // TODO: Remove this bridge once all dependent crates have been refactored to
@@ -76,7 +73,6 @@ impl From<HandoverErrorCode> for ErrorCode {
             HandoverErrorCode::Invalid | HandoverErrorCode::Malformed => ErrorCode::InvalidData,
             HandoverErrorCode::FailSafe(code) => code.into(),
             HandoverErrorCode::Networks => ErrorCode::Failure,
-            HandoverErrorCode::Persist => ErrorCode::StdIoError,
         }
     }
 }
@@ -105,10 +101,6 @@ rs_matter_utils::error_from!(FabricError => HandoverError);
 
 rs_matter_utils::error_from!(NetworksError => HandoverError, |err| {
     err.convert(HandoverErrorCode::Networks).into()
-});
-
-rs_matter_utils::error_from!(PersistError => HandoverError, |err| {
-    err.convert(HandoverErrorCode::Persist).into()
 });
 
 /// A borrowed view of one staged network, convertible from and to

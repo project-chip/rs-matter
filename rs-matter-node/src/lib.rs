@@ -1023,18 +1023,15 @@ impl<'a> Matter<'a> {
             info!("Commissioning of fabric {} suspended", fab_idx);
 
             // The identity now lives in the envelope: stand down
-            state
-                .failsafe
-                .expire(
-                    state.fabrics,
-                    || {
-                        state.sessions.remove_pase(None);
-                    },
-                    &kv,
-                    notify_mdns,
-                    |_, _| {},
-                )
-                .map_err(HandoverError::from)?;
+            state.failsafe.expire(
+                state.fabrics,
+                || {
+                    state.sessions.remove_pase(None);
+                },
+                &kv,
+                notify_mdns,
+                |_, _| {},
+            );
             self.transport().notify_session_removed();
 
             load_networks(&mut networks, networks_key, &kv).map_err(HandoverError::from)?;
@@ -1141,7 +1138,7 @@ impl<'a> Matter<'a> {
             })();
 
             if let Err(err) = result {
-                let _ = state.failsafe.expire(
+                state.failsafe.expire(
                     state.fabrics,
                     || {
                         state.sessions.remove_pase(None);
@@ -1170,9 +1167,10 @@ impl<'a> Matter<'a> {
         if regulatory {
             let mut persist = Persist::new(&kv);
 
-            self.with_state(|state| state.basic_info_settings.store_persist(&mut persist))?;
-
-            persist.run()?;
+            // A failure is logged by `persist`, and does not stop the
+            // commissioning, as when a commissioner sets the regulatory config
+            let _ = self.with_state(|state| state.basic_info_settings.store_persist(&mut persist));
+            let _ = persist.run();
         }
 
         self.transport().notify_mdns_changed();

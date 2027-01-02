@@ -23,12 +23,11 @@ use core::num::NonZeroU8;
 
 use crate::crypto::Crypto;
 use crate::dm::{
-    AsyncHandler, AttrChangeNotifier, AttrId, ClusterId, DmError, EndptId, EventEmitter, EventId,
-    EventNumber, HandlerContext, LifecycleOp, Metadata,
+    AsyncHandler, AttrChangeNotifier, AttrId, ClusterId, DmError, EndptId, EventEmitter,
+    EventError, EventId, EventNumber, HandlerContext, LifecycleOp, Metadata,
 };
 use crate::dm::{EventTLVWrite, ImStats};
 use crate::encoding::{EventPriority, ImStatusErrorCode, NodeId, ReportDataResp};
-use crate::error::Error;
 use crate::persist::KvBlobStoreAccess;
 use crate::tlv::TlvError;
 use crate::transport::exchange::Exchange;
@@ -271,7 +270,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
@@ -286,7 +285,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         value: u32,
-    ) -> Result<EventNumber, Error> {
+    ) -> Result<EventNumber, EventError> {
         self.context
             .emit_u32_event(endpoint_id, cluster_id, event_id, priority, value)
     }

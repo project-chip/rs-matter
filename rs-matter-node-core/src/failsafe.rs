@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -303,7 +303,7 @@ impl FailSafe {
         kv: S,
         mdns_notif: impl FnMut(),
         notify_change: impl FnMut(EndptId, ClusterId),
-    ) -> Result<Option<Expiry>, FailSafeError>
+    ) -> Option<Expiry>
     where
         S: KvBlobStoreAccess,
     {
@@ -315,7 +315,7 @@ impl FailSafe {
             }
         }
 
-        Ok(None)
+        None
     }
 
     /// Force the fail-safe context to expire immediately, rolling back any
@@ -341,12 +341,12 @@ impl FailSafe {
         kv: S,
         mut mdns_notif: impl FnMut(),
         mut notify_change: impl FnMut(EndptId, ClusterId),
-    ) -> Result<Option<Expiry>, FailSafeError>
+    ) -> Option<Expiry>
     where
         S: KvBlobStoreAccess,
     {
         let State::Armed(ctx) = &self.state else {
-            return Ok(None);
+            return None;
         };
 
         warn!(
@@ -357,16 +357,15 @@ impl FailSafe {
         let fab_idx_raw = ctx.fab_idx;
         let mut removed_fabric = None;
 
-        kv.access(|mut kv, buf| {
-            if let Some(fab_idx) = NonZeroU8::new(fab_idx_raw) {
-                fabrics.remove(fab_idx)?;
-                fabrics.add_load(fab_idx.get(), &mut kv, buf);
+        if let Some(fab_idx) = NonZeroU8::new(fab_idx_raw) {
+            // A fabric that was removed while the fail-safe was armed has nothing to
+            // roll back, and must not come back from storage
+            if fabrics.remove(fab_idx).is_ok() {
+                kv.access(|mut kv, buf| fabrics.add_load(fab_idx.get(), &mut kv, buf));
 
                 removed_fabric = fabrics.get(fab_idx).is_none().then_some(fab_idx);
             }
-
-            Ok::<_, FailSafeError>(())
-        })?;
+        }
 
         // Any PASE session that was in flight under this fail-safe is
         // now orphaned: its commissioning attempt was rolled back, so the
@@ -392,7 +391,7 @@ impl FailSafe {
         // limitation, not introduced by the timeout-vs-force-expiry path.
         notify_change(ROOT_ENDPOINT_ID, OPERATIONAL_CREDENTIALS_CLUSTER_ID);
 
-        Ok(Some(Expiry { removed_fabric }))
+        Some(Expiry { removed_fabric })
     }
 
     pub fn arm(
@@ -1416,15 +1415,13 @@ mod tests {
         let kv = MemKv::new(MemKvBlobStore::default());
         let mut mdns = 0;
 
-        let removed = fs
-            .check_failsafe_timeout(
-                &mut fabrics,
-                || panic!("no removal expected"),
-                &kv,
-                || mdns += 1,
-                |_, _| panic!("no change expected"),
-            )
-            .unwrap();
+        let removed = fs.check_failsafe_timeout(
+            &mut fabrics,
+            || panic!("no removal expected"),
+            &kv,
+            || mdns += 1,
+            |_, _| panic!("no change expected"),
+        );
 
         assert_eq!(removed, None);
         assert!(fs.is_armed_for(0));
@@ -1432,15 +1429,13 @@ mod tests {
 
         // Nor does it do anything when idle
         let mut fs = FailSafe::new();
-        let removed = fs
-            .check_failsafe_timeout(
-                &mut fabrics,
-                || panic!("no removal expected"),
-                &kv,
-                || mdns += 1,
-                |_, _| panic!("no change expected"),
-            )
-            .unwrap();
+        let removed = fs.check_failsafe_timeout(
+            &mut fabrics,
+            || panic!("no removal expected"),
+            &kv,
+            || mdns += 1,
+            |_, _| panic!("no change expected"),
+        );
         assert_eq!(removed, None);
         assert_eq!(mdns, 0);
     }
@@ -2235,15 +2230,13 @@ mod tests {
         let mut fs = FailSafe::new();
         fs.set_breadcrumb(5);
 
-        let removed = fs
-            .expire(
-                &mut Fabrics::new(),
-                || {},
-                MemKv::new(MemKvBlobStore::default()),
-                || panic!("no mdns notification expected"),
-                |_, _| panic!("no change expected"),
-            )
-            .unwrap();
+        let removed = fs.expire(
+            &mut Fabrics::new(),
+            || {},
+            MemKv::new(MemKvBlobStore::default()),
+            || panic!("no mdns notification expected"),
+            |_, _| panic!("no change expected"),
+        );
 
         assert_eq!(removed, None);
         assert_eq!(fs.breadcrumb(), 5);
@@ -2262,15 +2255,13 @@ mod tests {
 
         let mut mdns = 0;
         let mut changes = std::vec::Vec::new();
-        let removed = fs
-            .expire(
-                &mut fabrics,
-                || {},
-                MemKv::new(MemKvBlobStore::default()),
-                || mdns += 1,
-                |ep, cl| changes.push((ep, cl)),
-            )
-            .unwrap();
+        let removed = fs.expire(
+            &mut fabrics,
+            || {},
+            MemKv::new(MemKvBlobStore::default()),
+            || mdns += 1,
+            |ep, cl| changes.push((ep, cl)),
+        );
 
         assert_eq!(
             removed,
@@ -2336,9 +2327,7 @@ mod tests {
         .unwrap();
         assert_eq!(fabrics.get(idx(1)).unwrap().node_id(), 0x2222);
 
-        let removed = fs
-            .expire(&mut fabrics, || {}, &kv, || {}, |_, _| {})
-            .unwrap();
+        let removed = fs.expire(&mut fabrics, || {}, &kv, || {}, |_, _| {});
 
         // The fabric is resurrected from storage rather than removed
         assert_eq!(
@@ -2369,9 +2358,7 @@ mod tests {
         // Armed over CASE for fabric 1 but nothing staged: the fabric is
         // reloaded from its persisted copy and reported as kept
         let mut fs = armed(&case(1));
-        let removed = fs
-            .expire(&mut fabrics, || {}, &kv, || {}, |_, _| {})
-            .unwrap();
+        let removed = fs.expire(&mut fabrics, || {}, &kv, || {}, |_, _| {});
         assert_eq!(
             removed,
             Some(Expiry {
@@ -2382,9 +2369,7 @@ mod tests {
 
         // Armed over PASE with no fabric involved: nothing to roll back
         let mut fs = armed(&pase(0));
-        let removed = fs
-            .expire(&mut fabrics, || {}, &kv, || {}, |_, _| {})
-            .unwrap();
+        let removed = fs.expire(&mut fabrics, || {}, &kv, || {}, |_, _| {});
         assert_eq!(
             removed,
             Some(Expiry {
@@ -2392,6 +2377,34 @@ mod tests {
             })
         );
         assert_eq!(fabrics.iter().count(), 1);
+    }
+
+    #[test]
+    fn expire_after_the_fabric_was_removed() {
+        let crypto = test_only_crypto();
+        let mut fabrics = Fabrics::new();
+        add_fabric(&crypto, &mut fabrics, 0xa, 0x1a);
+
+        // Its copy in storage could not be removed
+        let kv = MemKv::new(MemKvBlobStore::default());
+        FabricPersist::new(&kv)
+            .store(fabrics.get(idx(1)).unwrap())
+            .unwrap();
+
+        let mut fs = armed(&case(1));
+        fabrics.remove(idx(1)).unwrap();
+
+        let expiry = fs.expire(&mut fabrics, || {}, &kv, || {}, |_, _| {});
+
+        // The removal was reported when it happened
+        assert_eq!(
+            expiry,
+            Some(Expiry {
+                removed_fabric: None
+            })
+        );
+        assert!(!fs.is_armed());
+        assert!(fabrics.get(idx(1)).is_none());
     }
 
     #[test]
@@ -2405,8 +2418,7 @@ mod tests {
             MemKv::new(MemKvBlobStore::default()),
             || {},
             |_, _| {},
-        )
-        .unwrap();
+        );
         assert_eq!(removals, 1);
 
         // Not armed anymore
@@ -2416,8 +2428,7 @@ mod tests {
             MemKv::new(MemKvBlobStore::default()),
             || {},
             |_, _| {},
-        )
-        .unwrap();
+        );
         assert_eq!(removals, 1);
     }
 

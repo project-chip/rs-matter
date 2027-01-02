@@ -291,7 +291,7 @@ fn test_report_data_handler_catches_server_report() {
 
     block_on(async {
         let server = im.run_with(im.handler(), &state2, kv.clone(), true);
-        let controller = ctrl_responder.run::<4>();
+        let controller = async { Ok(ctrl_responder.run::<4>().await?) };
         let wait = reports.done.wait();
 
         match select(select(server, controller).coalesce(), wait).await {
