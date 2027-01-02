@@ -31,10 +31,9 @@ use core::mem::MaybeUninit;
 
 use crate::crypto::Crypto;
 use crate::dm::AttrChangeNotifier;
-use crate::error::{Error, ErrorCode};
 use crate::im::IM_REVISION;
 use crate::transport::exchange::Exchange;
-use crate::transport::mrp;
+use crate::transport::{mrp, TransportError};
 use crate::utils::init::InitMaybeUninit;
 use crate::utils::storage::ReadBuf;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
@@ -50,6 +49,7 @@ pub(crate) mod fmt;
 pub mod busy;
 pub mod case;
 pub mod checkin;
+mod error;
 mod host;
 mod initiate;
 #[cfg(feature = "groups")]
@@ -68,8 +68,8 @@ use rs_matter_tlv as tlv;
 use rs_matter_transport as transport;
 use rs_matter_transport::proto::im;
 use rs_matter_utils as utils;
-use rs_matter_utils::error;
 
+pub use error::{ScError, ScErrorCode};
 pub use host::{ScHost, ScState};
 pub use initiate::ExchangeInitiator;
 pub use rs_matter_transport::proto::sc::*;
@@ -90,13 +90,14 @@ macro_rules! alloc {
     };
 }
 
+/// Send a status report to the peer.
 pub async fn complete_with_status(
     exchange: &mut Exchange<'_>,
-    status_code: SCStatusCodes,
+    status_code: ScStatusCode,
     payload: &[u8],
-) -> Result<(), Error> {
+) -> Result<(), ScError> {
     exchange
-        .send_with(|_, wb| Ok(sc_write(wb, status_code, payload)?))
+        .send_with(|_, wb| sc_write(wb, status_code, payload).map_err(error::no_room))
         .await
 }
 
@@ -145,7 +146,7 @@ pub trait AsyncScHandler: MaybeSendSync {
     fn check_in(
         &self,
         _exchange: Exchange<'_>,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), ScError>> + MaybeSend {
         warn!("Check-In: Unexpected Check-In message received; dropping");
 
         core::future::ready(Ok(()))
@@ -156,7 +157,7 @@ pub trait AsyncScHandler: MaybeSendSync {
     fn mcsp_resp(
         &self,
         _exchange: Exchange<'_>,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), ScError>> + MaybeSend {
         warn!("MCSP: Unsolicited MsgCounterSyncResp received; dropping");
 
         core::future::ready(Ok(()))
@@ -169,11 +170,11 @@ impl<T> AsyncScHandler for &T
 where
     T: AsyncScHandler,
 {
-    async fn check_in(&self, exchange: Exchange<'_>) -> Result<(), Error> {
+    async fn check_in(&self, exchange: Exchange<'_>) -> Result<(), ScError> {
         T::check_in(self, exchange).await
     }
 
-    async fn mcsp_resp(&self, exchange: Exchange<'_>) -> Result<(), Error> {
+    async fn mcsp_resp(&self, exchange: Exchange<'_>) -> Result<(), ScError> {
         T::mcsp_resp(self, exchange).await
     }
 }
@@ -213,14 +214,14 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier, H: AsyncScHandler>
         }
     }
 
-    pub async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+    pub async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), ScError> {
         if exchange.rx().is_err() {
             exchange.recv_fetch().await?;
         }
 
         let meta = exchange.rx()?.meta();
         if meta.proto_id != PROTO_ID_SECURE_CHANNEL {
-            Err(ErrorCode::InvalidProto)?;
+            Err(ScErrorCode::InvalidMessage)?;
         }
 
         match meta.opcode()? {
@@ -254,7 +255,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier, H: AsyncScHandler>
             }
             opcode => {
                 error!("Invalid opcode: {:?}", opcode);
-                Err(ErrorCode::InvalidOpcode.into())
+                Err(ScErrorCode::InvalidMessage.into())
             }
         }
     }
@@ -262,57 +263,96 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier, H: AsyncScHandler>
 
 /// Acknowledge the received message and flush the acknowledgement, so that the peer
 /// does not retransmit it while a long computation blocks the executor.
-async fn acknowledge_and_flush(exchange: &mut Exchange<'_>) -> Result<(), Error> {
+async fn acknowledge_and_flush(exchange: &mut Exchange<'_>) -> Result<(), TransportError> {
     exchange.acknowledge().await?;
-    exchange.flush().await?;
-
-    Ok(())
+    exchange.flush().await
 }
 
-/// Check the opcode of the received message like [`check_opcode`], additionally
-/// reporting a mismatch to the peer with a `StatusReport(FAILURE, INVALID_PARAMETER)`
-/// before bailing out with an error.
-async fn expect_opcode(exchange: &mut Exchange<'_>, opcode: OpCode) -> Result<(), Error> {
-    let result = check_opcode(exchange, opcode);
+/// Tell the peer that the handshake failed.
+///
+/// Nothing is sent when the exchange failed, or when the peer ended the handshake itself.
+/// This is best effort: `err` says more than a report that cannot be sent.
+async fn report_failure(exchange: &mut Exchange<'_>, err: &ScError) {
+    let status = match err.code() {
+        ScErrorCode::Transport(_)
+        | ScErrorCode::StatusBusy
+        | ScErrorCode::StatusNoSharedTrustRoots
+        | ScErrorCode::StatusInvalidParameter => return,
+        ScErrorCode::NoFabric => ScStatusErrorCode::NoSharedTrustRoots,
+        ScErrorCode::NotAuthenticated
+        | ScErrorCode::InvalidMessage
+        | ScErrorCode::Crypto
+        | ScErrorCode::TransportNotSupported => ScStatusErrorCode::InvalidParameter,
+    };
 
-    if let Err(err) = result {
-        if !exchange.rx()?.meta().is_sc_status() {
-            // Best-effort: the handshake has failed regardless of whether the
-            // report makes it to the peer, and the opcode mismatch is the more
-            // informative error to propagate.
-            let _ = complete_with_status(exchange, SCStatusCodes::InvalidParameter, &[]).await;
-        }
+    let _ = complete_with_status(exchange, status.into(), &[]).await;
+}
 
-        Err(err)
-    } else {
-        Ok(())
+/// The opcode of the received handshake message.
+///
+/// A status report instead of it means that the peer ended the handshake. It is returned
+/// as the error it stands for.
+fn rx_opcode(exchange: &Exchange<'_>) -> Result<OpCode, ScError> {
+    let rx = exchange.rx()?;
+    let meta = rx.meta();
+
+    if meta.is_sc_status() {
+        let mut rb = ReadBuf::new(rx.payload());
+
+        return Err(status_error(&StatusReport::read(&mut rb)?).into());
     }
+
+    if meta.proto_id != PROTO_ID_SECURE_CHANNEL {
+        error!("Invalid protocol: {}", meta.proto_id);
+        return Err(ScErrorCode::InvalidMessage.into());
+    }
+
+    Ok(meta
+        .opcode()
+        .map_err(|err| err.convert(ScErrorCode::InvalidMessage))?)
 }
 
-/// Check that the opcode of the received message matches the expected one.
-/// Logs an error if that's not the case, and if the opcode is `StatusReport`,
-/// it also logs the details of the status report.
-fn check_opcode(exchange: &Exchange<'_>, opcode: OpCode) -> Result<(), Error> {
-    let meta = exchange.rx()?.meta();
-    let their_opcode = meta.opcode::<OpCode>()?;
+/// Check that the received message is the expected one, see [`rx_opcode`].
+fn check_opcode(exchange: &Exchange<'_>, opcode: OpCode) -> Result<(), ScError> {
+    let their_opcode = rx_opcode(exchange)?;
 
     if their_opcode == opcode {
         Ok(())
     } else {
         error!("Invalid opcode: {:?}, expected: {:?}", their_opcode, opcode);
-
-        if matches!(their_opcode, OpCode::StatusReport) {
-            let mut rb = ReadBuf::new(exchange.rx()?.payload());
-
-            // Show the status code details in the log
-            match StatusReport::read(&mut rb) {
-                Ok(status_report) => error!("Status Report: {:?}", status_report),
-                Err(e) => error!("Failed to parse Status Report: {:?}", e),
-            }
-        }
-
-        Err(ErrorCode::Invalid.into())
+        Err(ScErrorCode::InvalidMessage.into())
     }
+}
+
+/// Check that the received message is the status report with which the peer ends a
+/// successful handshake.
+fn check_established(exchange: &Exchange<'_>) -> Result<(), ScError> {
+    let rx = exchange.rx()?;
+
+    if !rx.meta().is_sc_status() {
+        error!("Invalid message: {}, expected a status report", rx.meta());
+        return Err(ScErrorCode::InvalidMessage.into());
+    }
+
+    let mut rb = ReadBuf::new(rx.payload());
+    let status = StatusReport::read(&mut rb)?;
+
+    if ScStatusCode::from_report(&status) == Some(ScStatusCode::Success) {
+        Ok(())
+    } else {
+        Err(status_error(&status).into())
+    }
+}
+
+/// The error for a status report with which the peer ended the handshake.
+fn status_error(status: &StatusReport<'_>) -> ScErrorCode {
+    warn!("The peer ended the handshake: {:?}", status);
+
+    ScErrorCode::for_status(match ScStatusCode::from_report(status) {
+        Some(ScStatusCode::Error(status)) => status,
+        // An unknown code, one of another protocol, or a success that came too early
+        _ => ScStatusErrorCode::InvalidParameter,
+    })
 }
 
 #[cfg(test)]
@@ -392,11 +432,59 @@ mod tests {
         {
             unimplemented!()
         }
+
+        fn case_setups(&self) -> &crate::case::CaseSetups {
+            unimplemented!()
+        }
     }
 
     /// The session parameters a node sends always carry the fields the spec
     /// requires: the revisions, the max paths per invoke and - because those
     /// follow it - the active interval, defaulted when none is configured.
+    #[test]
+    fn any_report_of_the_peer_is_a_status() {
+        use crate::{
+            status_error, GeneralCode, ScErrorCode, ScStatusCode, ScStatusErrorCode, StatusReport,
+        };
+
+        let report = |status| ScStatusCode::Error(status).as_report(&[]);
+
+        let busy = report(ScStatusErrorCode::Busy);
+        let other_protocol = StatusReport {
+            proto_id: 1,
+            ..busy.clone()
+        };
+        let unknown = StatusReport {
+            general_code: GeneralCode::Failure,
+            proto_code: 0xffff,
+            ..busy.clone()
+        };
+
+        for (report, expected) in [
+            (busy, ScErrorCode::StatusBusy),
+            (
+                report(ScStatusErrorCode::NoSharedTrustRoots),
+                ScErrorCode::StatusNoSharedTrustRoots,
+            ),
+            (
+                report(ScStatusErrorCode::InvalidParameter),
+                ScErrorCode::StatusInvalidParameter,
+            ),
+            (other_protocol, ScErrorCode::StatusInvalidParameter),
+            (unknown, ScErrorCode::StatusInvalidParameter),
+            (
+                ScStatusCode::Success.as_report(&[]),
+                ScErrorCode::StatusInvalidParameter,
+            ),
+            (
+                ScStatusCode::CloseSession.as_report(&[]),
+                ScErrorCode::StatusInvalidParameter,
+            ),
+        ] {
+            assert_eq!(status_error(&report), expected, "{report:?}");
+        }
+    }
+
     #[test]
     fn local_session_parameters_carry_the_required_fields() {
         let params = crate::local_session_parameters(&TestHost::new(&TEST_DEV_DET, None));

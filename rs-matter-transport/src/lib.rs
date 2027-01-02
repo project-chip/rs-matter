@@ -56,7 +56,9 @@ use crate::network::mdns::{
     ResolvedNode, MAX_BROWSE_IDS, MAX_RESOLVE_CANDIDATES,
 };
 use crate::network::{MatterRemoteService, NetworkError, NetworkMulticast};
-use crate::sc::{sc_write, OpCode, SCStatusCodes, StatusReport, PROTO_ID_SECURE_CHANNEL};
+use crate::sc::{
+    sc_write, OpCode, ScStatusCode, ScStatusErrorCode, StatusReport, PROTO_ID_SECURE_CHANNEL,
+};
 use crate::tlv::TLVElement;
 use crate::utils::error::BufferError;
 #[cfg(feature = "groups")]
@@ -84,7 +86,6 @@ use session::{
     Session, SessionMode, SessionState, Sessions, CASE_SESSIONS_PER_FABRIC, MAX_SESSIONS,
 };
 
-pub use self::case_setup::{CaseSetupTurn, CaseSetups};
 use self::mrp::mrp_log;
 use self::proto::{bdx, im, sc};
 
@@ -103,7 +104,6 @@ use rs_matter_utils as utils;
 pub use error::{PacketError, PacketErrorCode, TransportError, TransportErrorCode};
 
 mod buffers;
-mod case_setup;
 pub mod dedup;
 mod error;
 
@@ -211,8 +211,6 @@ pub struct Transport {
     mdns_browse: MultiSignal<MdnsBrowseState>,
     /// How many [`MdnsResponder`]s are registered.
     mdns_responders: MultiSignal<u8>,
-    /// The CASE sessions being established by [`Transport::initiate`].
-    case_setups: CaseSetups,
     /// A notification that a session had been removed
     session_removed: MultiNotification,
     /// A notification that a Matter message was received or sent over a session -
@@ -267,7 +265,6 @@ impl Transport {
             mdns_resolve: MultiSignal::new(MdnsResolveState::Idle),
             mdns_browse: MultiSignal::new(MdnsBrowseState::Idle),
             mdns_responders: MultiSignal::new(0),
-            case_setups: CaseSetups::new(),
             session_removed: MultiNotification::new(),
             activity: Notification::new(),
             comm_window_changed: MultiNotification::new(),
@@ -293,7 +290,6 @@ impl Transport {
             mdns_resolve <- MultiSignal::init(MdnsResolveState::Idle),
             mdns_browse <- MultiSignal::init(MdnsBrowseState::Idle),
             mdns_responders <- MultiSignal::init(0),
-            case_setups <- CaseSetups::init(),
             session_removed <- MultiNotification::init(),
             activity <- Notification::init(),
             comm_window_changed <- MultiNotification::init(),
@@ -972,11 +968,6 @@ impl Transport {
         Ok(exchange)
     }
 
-    /// The CASE sessions being established.
-    pub fn case_setups(&self) -> &CaseSetups {
-        &self.case_setups
-    }
-
     /// The mDNS resolve timeout used when auto-establishing a session
     /// (CASE operational resolve, or PASE commissionable resolve).
     /// Single-shot for now (no backoff re-query); see follow-ups.
@@ -1546,7 +1537,7 @@ impl Transport {
         }
 
         self.write_packet(crypto, packet, Some(&mut session), None, encode, |wb| {
-            sc_write(wb, SCStatusCodes::CloseSession, &[])
+            sc_write(wb, ScStatusCode::CloseSession, &[])
         })?;
 
         Ok(())
@@ -2096,7 +2087,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                                 None,
                                 None,
                                 true,
-                                |wb| sc_write(wb, SCStatusCodes::Busy, &[0xF4, 0x01]),
+                                |wb| sc_write(wb, ScStatusErrorCode::Busy.into(), &[0xF4, 0x01]),
                             )?;
 
                             Self::netw_send(
@@ -2154,7 +2145,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                             Some(&mut session),
                             None,
                             true,
-                            |wb| sc_write(wb, SCStatusCodes::CloseSession, &[]),
+                            |wb| sc_write(wb, ScStatusCode::CloseSession, &[]),
                         )
                     })?;
 
@@ -2213,7 +2204,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                     } else if meta.is_sc_status()
                         && Self::is_sc_status_code(
                             &mut packet.buf[packet.payload_start..],
-                            SCStatusCodes::CloseSession,
+                            ScStatusCode::CloseSession,
                         )
                     {
                         warn!(
@@ -2621,12 +2612,11 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
     }
 
     /// Whether `payload` is a Secure Channel Status Report carrying `code`.
-    fn is_sc_status_code(payload: &mut [u8], code: SCStatusCodes) -> bool {
+    fn is_sc_status_code(payload: &mut [u8], code: ScStatusCode) -> bool {
         let mut pb = ParseBuf::new(payload);
 
-        StatusReport::read(&mut pb).is_ok_and(|report| {
-            report.proto_id == PROTO_ID_SECURE_CHANNEL as u32 && report.proto_code == code as u16
-        })
+        StatusReport::read(&mut pb)
+            .is_ok_and(|report| ScStatusCode::from_report(&report) == Some(code))
     }
 
     async fn netw_recv<R>(mut recv: R, buf: &mut [u8]) -> Result<(usize, Address), NetworkError>

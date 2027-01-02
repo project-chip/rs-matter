@@ -24,15 +24,12 @@
 use core::num::NonZeroU8;
 
 use crate::dm::NodeId;
-// TODO: Move this module to `rs-matter-sc`, which alone uses it. Until then it returns
-// the legacy `Error`, as it passes on the error of the CASE handshake
-use crate::utils::error::{Error, ErrorCode};
+use crate::error::{ScError, ScErrorCode};
+#[cfg(not(feature = "case-responder-only"))]
+use crate::transport::session::MAX_SESSIONS;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
 use crate::utils::sync::MultiSignal;
-
-#[cfg(not(feature = "case-responder-only"))]
-use super::session::MAX_SESSIONS;
 
 /// How many CASE sessions can be established at the same time with their
 /// initiators sharing them. A handshake holds a session while it runs, so there
@@ -51,8 +48,15 @@ pub struct CaseSetups {
     state: MultiSignal<State>,
 }
 
+impl Default for CaseSetups {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl CaseSetups {
-    pub(crate) const fn new() -> Self {
+    /// Create a new instance, with no session being established.
+    pub const fn new() -> Self {
         Self {
             state: MultiSignal::new(State {
                 next_id: 0,
@@ -61,7 +65,8 @@ impl CaseSetups {
         }
     }
 
-    pub(crate) fn init() -> impl Init<Self> {
+    /// Return an in-place initializer for a new instance.
+    pub fn init() -> impl Init<Self> {
         init!(Self {
             state <- MultiSignal::init(init!(State {
                 next_id: 0,
@@ -72,7 +77,7 @@ impl CaseSetups {
 
     /// Join the setup of a CASE session to the node if one is running, or else
     /// start a new one.
-    pub fn enter(&self, fabric_idx: NonZeroU8, peer_node_id: NodeId) -> CaseSetupTurn<'_> {
+    pub(crate) fn enter(&self, fabric_idx: NonZeroU8, peer_node_id: NodeId) -> CaseSetupTurn<'_> {
         self.state.modify(|state| {
             let running = state.setups.iter_mut().find(|setup| {
                 setup.fabric_idx == fabric_idx
@@ -117,7 +122,7 @@ impl CaseSetups {
 }
 
 /// What an initiator of a CASE session has to do.
-pub enum CaseSetupTurn<'a> {
+pub(crate) enum CaseSetupTurn<'a> {
     /// Another initiator is establishing the session: wait for it.
     Wait(CaseSetupWaiter<'a>),
     /// Nobody is: establish it.
@@ -128,16 +133,16 @@ pub enum CaseSetupTurn<'a> {
 ///
 /// Dropping it ends the setup. The initiators waiting for it then get the
 /// error recorded with [`Self::fail`], or else look for the session.
-pub struct CaseSetupLeader<'a> {
+pub(crate) struct CaseSetupLeader<'a> {
     state: &'a MultiSignal<State>,
     /// `None` if there was no room to track the setup, so nobody waits for it.
     id: Option<u32>,
-    failed: Option<ErrorCode>,
+    failed: Option<ScErrorCode>,
 }
 
 impl CaseSetupLeader<'_> {
     /// Record that the session could not be established.
-    pub fn fail(&mut self, error: &Error) {
+    pub fn fail(&mut self, error: &ScError) {
         self.failed = Some(error.code());
     }
 }
@@ -172,7 +177,7 @@ impl Drop for CaseSetupLeader<'_> {
 }
 
 /// An initiator waiting for another one to establish the session.
-pub struct CaseSetupWaiter<'a> {
+pub(crate) struct CaseSetupWaiter<'a> {
     state: &'a MultiSignal<State>,
     id: u32,
 }
@@ -182,7 +187,7 @@ impl CaseSetupWaiter<'_> {
     ///
     /// Returns the error it failed with, or `Ok` if it succeeded or its
     /// initiator gave it up. In the latter case there is no session.
-    pub async fn wait(&self) -> Result<(), Error> {
+    pub async fn wait(&self) -> Result<(), ScError> {
         let id = self.id;
 
         self.state
@@ -235,7 +240,7 @@ struct CaseSetup {
     /// How many initiators wait for the setup to end.
     waiters: u16,
     /// Why the setup failed. Kept until every waiter has taken it.
-    failed: Option<ErrorCode>,
+    failed: Option<ScErrorCode>,
 }
 
 #[cfg(all(test, not(feature = "case-responder-only")))]
@@ -245,12 +250,14 @@ mod tests {
     use core::pin::pin;
     use core::task::{Context, Poll, Waker};
 
-    use crate::utils::error::{Error, ErrorCode};
+    use crate::error::{ScError, ScErrorCode};
+    use crate::transport::TransportErrorCode;
 
     use super::{CaseSetupLeader, CaseSetupTurn, CaseSetupWaiter, CaseSetups};
 
     const FAB: NonZeroU8 = NonZeroU8::new(1).unwrap();
     const NODE: u64 = 0x1234;
+    const TIMEOUT: ScErrorCode = ScErrorCode::Transport(TransportErrorCode::TxTimeout);
 
     fn establish(setups: &CaseSetups, node: u64) -> CaseSetupLeader<'_> {
         match setups.enter(FAB, node) {
@@ -266,7 +273,7 @@ mod tests {
         }
     }
 
-    fn poll(waiter: &CaseSetupWaiter<'_>) -> Poll<Result<(), ErrorCode>> {
+    fn poll(waiter: &CaseSetupWaiter<'_>) -> Poll<Result<(), ScErrorCode>> {
         let mut fut = pin!(waiter.wait());
         let mut cx = Context::from_waker(Waker::noop());
 
@@ -319,14 +326,14 @@ mod tests {
         let first = wait(&setups, NODE);
         let second = wait(&setups, NODE);
 
-        leader.fail(&Error::from(ErrorCode::TxTimeout));
+        leader.fail(&ScError::from(TIMEOUT));
         drop(leader);
 
-        assert_eq!(poll(&first), Poll::Ready(Err(ErrorCode::TxTimeout)));
+        assert_eq!(poll(&first), Poll::Ready(Err(TIMEOUT)));
         drop(first);
         assert_eq!(count(&setups), 1);
 
-        assert_eq!(poll(&second), Poll::Ready(Err(ErrorCode::TxTimeout)));
+        assert_eq!(poll(&second), Poll::Ready(Err(TIMEOUT)));
         drop(second);
         assert_eq!(count(&setups), 0);
     }
@@ -337,7 +344,7 @@ mod tests {
         let setups = CaseSetups::new();
 
         let mut leader = establish(&setups, NODE);
-        leader.fail(&Error::from(ErrorCode::TxTimeout));
+        leader.fail(&ScError::from(TIMEOUT));
         drop(leader);
 
         assert_eq!(count(&setups), 0);
@@ -352,12 +359,12 @@ mod tests {
         let mut leader = establish(&setups, NODE);
         let waiter = wait(&setups, NODE);
 
-        leader.fail(&Error::from(ErrorCode::TxTimeout));
+        leader.fail(&ScError::from(TIMEOUT));
         drop(leader);
 
         let again = establish(&setups, NODE);
 
-        assert_eq!(poll(&waiter), Poll::Ready(Err(ErrorCode::TxTimeout)));
+        assert_eq!(poll(&waiter), Poll::Ready(Err(TIMEOUT)));
         drop(waiter);
 
         drop(again);
@@ -389,7 +396,7 @@ mod tests {
         let mut leader = establish(&setups, NODE);
         drop(wait(&setups, NODE));
 
-        leader.fail(&Error::from(ErrorCode::TxTimeout));
+        leader.fail(&ScError::from(TIMEOUT));
         drop(leader);
 
         assert_eq!(count(&setups), 0);

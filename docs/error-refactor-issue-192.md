@@ -42,8 +42,8 @@ The per-crate process is:
 
 How an error is traced back to where it happened on targets without `backtrace`,
 and where it is logged, is described in "Tracing an error back to where it
-happened" below. Each crate step writes the conversions between the crates'
-errors with `error_from!`, so that they record the place of the conversion.
+happened" below. When one crate's error may convert into another's is described in
+"Naming and conversion convention". Most do not.
 
 **TODO**: Once this work is complete, replace this documentation with descriptions of
 the latest design, usages and conventions for future work to follow.
@@ -87,7 +87,7 @@ A step is one PR made of small commits, each reviewed on its own.
 ### Keeping flash down
 
 Each crate's error converts into the errors of the crates above it. The
-legacy `Error` never converted, so every conversion is new code. Four rules
+legacy `Error` never converted, so every conversion is new code. Five rules
 keep it small:
 
 - **Make conversions free where possible. This comes first.** Give each code
@@ -96,6 +96,9 @@ keep it small:
   codes that map one to one. When several codes convert into one, a comparison
   stays, and values with gaps can make the code bigger, so measure it (see
   "Flash" in the step 8c record).
+- **Keep a code in one byte.** At most one of its variants holds another code, and
+  the others are flat. A second one costs a byte, and code at every `?`. See "One
+  variant holds another code" in "Code values".
 - **Keep each conversion as one copy.** A function called from generic or
   async code is copied into each caller. Mark a `From` impl, or a function
   that matches on a code, `#[inline(never)]` when this saves flash. Measure
@@ -182,7 +185,7 @@ explains.
 | 8b | `Networks` (`node-core`) | | | | | the trait and its helpers; implemented in `rs-matter-dm` |
 | 8c | the cluster handlers (`codegen` + `rs-matter-dm`) | | | | | the handler and hook traits return `DmError`; mostly mechanical |
 | 9 | `transport` | 21 | 167 | 116 | 19 | four errors: `NetworkError` for the networks and mDNS, which never reaches an exchange, `PacketError` for the message headers, `TransportError` for the exchanges, and `ImClientError` for the IM client; see the record in Appendix B |
-| 10 | **`sc` + `bdx`** | 14 | 70 | 64 | 7 | both depend only on `transport` |
+| 10 | **`sc` + `bdx`** | 14 | 70 | 64 | 7 | both depend only on `transport`; three errors: `CommWindowError`, `ScError` and `BdxError`; see the record in Appendix B |
 | 11 | **`node` + `onboard`** | 9 | 25 | 26 | 4 | `onboard` depends on `node` |
 | 12 | `im` | 7 | 23 | 19 | 7 | small in mentions, but the IM starts acting on `DmError` here |
 | 13 | `dm` | 31 | 624 | 58 | 4 | what step 8c left: the network controllers and the client code |
@@ -263,95 +266,217 @@ nearly everything.
 
 ## Naming and conversion convention
 
-Variant *names* are crate-local and constrain nobody: the only cross-crate
-obligations are the `From` impls and, where relevant, the conversion to
-`ImStatusCode`. Nothing `dm` calls its variants affects what `cert` or `tlv` call
-theirs, and there is no failure mode available to `dm` that is not also available
-to `crypto` — it is simply larger.
+### Codes
 
-What *can* drift is **collapse granularity**. A conversion may legitimately map
-several source variants onto one target, logging at the boundary. But if
-`node-core` collapses `TlvError`'s five variants into one while `transport` keeps
-them distinct, the same underlying failure reaches the top with different detail
-depending on the route it took. That is not a correctness problem — the boundary
-log preserves the detail either way — but it is the kind of inconsistency that gets
-re-litigated in every PR unless a rule is agreed first.
+Variant names are local to a crate. Nothing `dm` calls its variants affects what
+`cert` or `tlv` call theirs.
 
-The rule is: **collapse at the layer where the distinction stops being
-actionable.** If a caller could plausibly branch on the difference, keep it; if no
-caller could, collapse it and log.
+- **A code exists for a caller.** If a caller could plausibly act on the difference
+  between two failures, they are two codes. If no caller could, they are one code,
+  and the log has the details.
+- **A code says what happened, not who caused it.** A crate often cannot tell
+  whether an input came from the peer, from storage or from the node's own code. The
+  caller can, and it decides how to answer.
+- **A failure that is impossible unless the code is wrong gets no code**, e.g. one
+  on a length fixed by a type or a constant: it is an `unwrap!`. Never panic on data
+  that comes from storage or that a peer can reach: a wrong guess becomes a boot
+  loop or a remote reboot.
+- **The errors of code that drives an exchange have two codes in common.**
+  `ImClientError`, `ScError` and `BdxError` have `Transport(TransportErrorCode)` for an
+  exchange that failed, and `Status(..)` for the status the peer answered with. To save
+  flash, one of the two can be a list of flat codes instead, e.g. `StatusBusy` in
+  `ScError` and `TransportTxTimeout` in `ImClientError` (see "Code values"). The other errors have no `Transport`, as their code never
+  sees the exchange: `im-core` (`ImError`) only reads and writes messages, and for a
+  cluster handler (`DmError`) the Interaction Model sends the reply.
 
-With `alloc` and `backtrace`, a conversion keeps the error it converts as the
-source of the new one (`new_with_details`): the new error captures its own
-backtrace, and `Debug` prints its code and backtrace, then those of the source.
-The bridge from `Error2` to `Error` does this, and a conversion between two
-`Error2` types should do the same. When backtraces are disabled at run time (e.g.
-`RUST_BACKTRACE` is not set) and the error has no source of its own, it is not
-kept, as it would add only its code at the cost of an allocation. Without these
-features, only the code is converted.
+### Conversions
 
-A code says what happened, not who caused it. A crate often cannot tell
-whether an input came from the peer, from storage or from the node's own code;
-the caller can, and it decides how to answer.
+Each crate has its own error so that a `?` cannot carry an error past the code that
+should handle it. So the errors of two crates do not convert into each other by
+default, and a `?` between them does not compile. Where that happens, there are
+three choices, in this order:
 
-A failure that is impossible unless the code is wrong, e.g. on a length fixed by
-a type or a constant, gets no code: it is an `unwrap!`. Never panic on data that
-comes from storage or that a peer can reach: a wrong guess becomes a boot loop
-or a remote reboot.
+1. **Handle the error.** Answer the peer, try something else, or log it and go on.
+2. **Return it as it is.** A function that does nothing but crypto returns
+   `CryptoError`, and one that only writes to a buffer returns `BufferError`.
+3. **Map it by hand**, where it does end the operation:
+
+   ```rust
+   // Not sent: after a restart, its counter could be used again
+   .map_err(|e| e.convert(TransportErrorCode::Persist))?
+   ```
+
+   A comment says why, unless the documentation of the code already does.
+
+The same mapping in more than a handful of places is a sign that the errors are
+split wrongly. Often the functions below should return their own error (choice 2), or
+an error type is missing: without `PacketError`, about 40 places in the message
+headers would map a `BufferError`.
+
+A `From` is the exception. Add one only if a `?` with it is right in every function
+that returns the target error, also in those not written yet. Two kinds pass this
+test:
+
+- **All of the target's errors are handled in one way, in one place.** `BufferError`
+  converts into `PacketError`, as the runner drops a packet with any of its codes.
+  `TransportError`, `ImError` and `TlvError` convert into `ImClientError`, as each of
+  them ends the call. `TransportError`, `TlvError` and `CryptoError` convert into
+  `ScError`, as each of them ends the handshake, and one place tells the peer.
+- **The target is the answer to the peer**, and each code of the source has one
+  status that is right for every handler. `TlvError` and `PersistError` convert into
+  `DmError` for this reason.
+
+These do not pass it:
+
+| No conversion from | into | because |
+|---|---|---|
+| `TlvError`, `ImError`, `DmError` | `TransportError` | they belong in the reply, and a `?` would end the exchange without one |
+| `CryptoError`, `PersistError`, `BufferError` | `TransportError` | they end an exchange in a few places only |
+| `TransportError`, `ImClientError` | `DmError` | they are about another node, and the handler picks the status for its own peer |
+| `NetworkError`, `PacketError` | `TransportError` | the runner handles them, and the exchanges go on |
+| `ScStatusErrorCode`, `BdxStatusErrorCode` | `ScError`, `BdxError` | in a cluster handler, `Err(status.into())` is the answer to the peer; here it would say that the peer has sent the status |
+
+The conversions of steps 3 to 8 are older than this rule. Each is checked against it
+when the crate that uses it is converted.
+
+The bridges into the legacy `Error` are not part of this. They are temporary, and go
+with it.
+
+### Defining an error
 
 Each crate defines its error with `error_type!` from `rs-matter-utils`: a newtype
-over `Error2` with the crate's code. The orphan rule forbids
-`impl From<OtherError> for ItsError` when both are `Error2` types, but allows it
-for the newtype. So a crate implements `From` for the errors of the crates below
-it with `error_from!`, and `?` converts them. The `From` uses `Error2::convert`,
-which, with `alloc` and `backtrace`, keeps the converted error as the source:
+over `Error2` with the crate's code. A crate can have several, one for each part
+whose errors are handled in a different place, as `transport` does.
 
 ```rust
 rs_matter_utils::error_type!(
-    /// The error of `rs-matter-cert`.
-    pub CertError, CertErrorCode
+    /// The error of a request to another node.
+    pub ImClientError, ImClientErrorCode
 );
+```
 
-// Converts the code with `From<TlvErrorCode> for CertErrorCode`
-rs_matter_utils::error_from!(TlvError => CertError);
+`error_type!` also generates the bridges from the code and from the newtype to the
+legacy `Error`, so the code only needs `impl From<ItsCode> for ErrorCode`. The
+newtype dereferences to the `Error2`, e.g. for its `details` and `backtrace`.
+
+The orphan rule forbids `impl From<OtherError> for ItsError` when both are `Error2`
+types, but allows it for the newtype. Where a conversion passes the test above, write
+it with `error_from!`:
+
+```rust
+// Converts the code with `From<TransportErrorCode> for ImClientErrorCode`
+rs_matter_utils::error_from!(TransportError => ImClientError);
 ```
 
 A body after the types replaces the conversion of the code, e.g.
 `error_from!(TlvError => ImError, |err| err.convert(ImErrorCode::InvalidResponse).into())`.
-`error_type!` also generates the bridges from the code and from the newtype to
-the legacy `Error`, so the code only needs `impl From<ItsCode> for ErrorCode`.
 
-The newtype dereferences to the `Error2`, e.g. for its `details` and `backtrace`.
+Both `error_from!` and a mapping by hand go through `convert`. With `alloc` and
+`backtrace`, it keeps the converted error as the source of the new one
+(`new_with_details`): the new error captures its own backtrace, and `Debug` prints
+its code and backtrace, then those of the source. The bridge from `Error2` to `Error`
+does this too. When backtraces are disabled at run time (e.g. `RUST_BACKTRACE` is not
+set) and the error has no source of its own, it is not kept, as it would add only its
+code at the cost of an allocation. Without these features, only the code is
+converted.
 
 ## Code values
 
-Most error codes can have any values. Values only need care when an error is
-converted into another one in many places, so that the conversion has a large
-effect on flash. Today that is the conversion from `TlvError` into `DmError`:
-`DmErrorCode` holds the TLV codes and the IM status codes, and handlers convert
-a `TlvError` into a `DmError` with `?` in hundreds of places. Other codes do not
-need this, even when they hold the codes of another error: `ImErrorCode` holds
-the IM status codes, but it is not converted often, so its values are left to
-the compiler. This section lists the values that need care, so that we can see
-in one place that they do not clash. This is the target; the values are not all
-in place yet.
+Errors are passed on and converted with `?` in hundreds of places. So the form and the
+values of a code have a large effect on flash. Two patterns keep it under control:
 
-This matters because a conversion costs nothing only when each code has the
-same byte value on both sides. Then the `?` does nothing at run time and adds no
-code. If the values differ, every `?` gets a few extra instructions. So for
-`DmErrorCode`, the TLV codes need values that:
+1. **One byte.** One variant holds another code, and all the others are flat.
+2. **Free conversions.** A code has the same numeric value as the code it converts into.
+
+Use them for the codes that are returned or converted in many places. Other codes can
+have any form and any values.
+
+### One variant holds another code
+
+```rust
+pub enum ScErrorCode {
+    Transport(TransportErrorCode),
+    StatusBusy,
+    StatusNoSharedTrustRoots,
+    // ... the other codes, none of which holds anything
+}
+```
+
+Often the variant that holds a code is `Status(..)`, e.g. in `ImErrorCode`. An enum of this
+form takes one byte. The compiler stores the code inside as it is, and gives the flat
+variants values which that code does not use. This works if:
+
+- **Only one variant holds a code.** With two, the enum takes two bytes: one to tell
+  which of them it is, and one for the code inside.
+- **The code inside takes one byte.** A `#[repr(u16)]` on it is enough to lose this.
+- **The enum itself has no `#[repr(u8)]`.** With it, there is always a byte for the
+  variant.
+- **There are not too many flat variants.** They have to fit into the values which the
+  code inside leaves free. `ImStatusErrorCode` leaves room for 123.
+
+The second byte is not free: every `?` then sets and keeps two values rather than one.
+For `ScErrorCode`, a `Status(ScStatusErrorCode)` next to `Transport(..)` took 944 bytes
+on thumbv7em, nearly all of it in the CASE and PASE responders.
+
+So an error that needs the codes of two others holds one of them, and lists the codes of
+the other one by one, with a prefix: `DmErrorCode` has `TlvMalformed` and so on,
+`ScErrorCode` has `StatusBusy` and so on, and `ImClientErrorCode` has `TransportNoSession`
+and so on. List the shorter one.
+
+| Code | Holds | Flat |
+|---|---|---|
+| `ImErrorCode` | `Status(ImStatusErrorCode)` | `InvalidResponse` |
+| `ImClientErrorCode` | `Status(ImStatusErrorCode)` | `InvalidResponse`, and the codes of `TransportErrorCode` |
+| `DmErrorCode` | `Status(ImStatusErrorCode)` | the TLV codes, and its own |
+| `ScErrorCode` | `Transport(TransportErrorCode)` | the statuses of the peer, and its own |
+| `FailSafeErrorCode` | `Fabric(FabricErrorCode)` | its own |
+| `NetworksErrorCode` | `Persist(PersistErrorCode)` | its own |
+
+`ImStatusCode` and `ScStatusCode` have the same form, with `Error(..)`. Each of the error
+codes has a test, `code_is_one_byte`, as the language does not promise this layout.
+
+The conversion from the code inside is free as well, e.g. the one from
+`TransportErrorCode` into `ScErrorCode`: the byte stays the same.
+
+`BdxErrorCode` is an exception, and takes four bytes. It is used in a few places only, all
+of them in `rs-matter-bdx`. With one byte, a node with a BDX reader and a writer is about 120
+bytes smaller, and the code has to list more than 20 codes one by one.
+
+### Free conversions
+
+A conversion between two codes compiles to nothing if each code of the source has the
+same numeric value as the code of the target that it converts into. If the values
+differ, every `?` gets a few extra instructions. This needs codes that map one to one.
+
+| From | Into | The values are the same because |
+|---|---|---|
+| `TlvErrorCode` | `DmErrorCode` | both list the codes in the same order, see below |
+| `ImErrorCode` | `ImClientErrorCode` | both hold an `ImStatusErrorCode`, and `InvalidResponse` is the first flat variant of both |
+| `BufferErrorCode` | `PacketErrorCode` | both list the codes in the same order |
+| `CryptoErrorCode` | `CertErrorCode` | both list the codes in the same order, and each has the value of the same legacy `ErrorCode` |
+| `TlvErrorCode`, `CryptoErrorCode`, `CertErrorCode`, `PersistErrorCode` | the legacy `ErrorCode` | each code is written as `ErrorCode::.. as u8`, until the bridges are gone |
+
+A test checks the values, as nothing else would notice: with other values the code is
+still correct, only bigger.
+
+`TransportErrorCode` into `ImClientErrorCode` maps one to one, but is not free: the flat
+variants of `ImClientErrorCode` start at `0x02`, and `TransportErrorCode` at `0x00`. With
+the same values the IM client is 122 bytes smaller, but the CASE and PASE responders are
+384 bytes bigger, as they hold a `TransportErrorCode` too. So measure such a change for the
+other users of the code as well.
+
+The conversion from `TlvError` into `DmError` needs the most care, as `DmErrorCode`
+follows both patterns. Handlers use it in hundreds of places. The TLV codes need values
+that:
 
 1. are not used by any IM status code, as both kinds share `DmErrorCode`, and
 2. are the same in `TlvErrorCode` and in `DmErrorCode`.
 
-`DmErrorCode` cannot write these values down itself: it holds a whole
-`ImStatusErrorCode` in its `Status` variant, and an enum like that stays one byte only
-if the compiler picks the values of its other variants. Instead it gets the
-right values from the order of its variants. See "How `DmErrorCode` gets the same
-values" below.
-
-A new error on a hot path like this one follows the same approach, and adds its
-values here.
+`DmErrorCode` cannot write these values down itself, as the compiler picks the values of
+its flat variants. Instead it gets the right ones from the order of its variants, see
+"How `DmErrorCode` gets the same values" below. The next sections list the values, so that
+we can see in one place that they do not clash. A new error on a hot path like this one
+adds its values here.
 
 ### The value ranges
 
@@ -370,26 +495,22 @@ compiler picks (see "A status that is not `Success`" in Appendix B).
 
 ### `TlvErrorCode`
 
-| Code | Value | Value today |
-|---|---|---|
-| `Malformed` | `0x02` | `0x00` |
-| `TypeMismatch` | `0x03` | `0x01` |
-| `NotFound` | `0x04` | `0x02` |
-| `InvalidValue` | `0x05` | `0x03` |
-| `CapacityExceeded` | `0x06` | `0x04` |
-| `UnexpectedNull` | `0x07` | `0x05` |
-| `NoSpace` | `0x08` | `0x06` |
+| Code | Value |
+|---|---|
+| `Malformed` | `0x02` |
+| `TypeMismatch` | `0x03` |
+| `NotFound` | `0x04` |
+| `InvalidValue` | `0x05` |
+| `CapacityExceeded` | `0x06` |
+| `UnexpectedNull` | `0x07` |
+| `NoSpace` | `0x08` |
 
-Today the TLV codes start at `0x00`, so `Malformed` and `TypeMismatch` have the
-same values as `Success` and `Failure`. They start there because each TLV code
-has the value of the legacy `ErrorCode` it maps to, which keeps the bridge to the
-legacy `Error` free. To move them, give the first legacy code an explicit value,
-`InvalidData = 2`: the legacy codes and the TLV codes then both start at `0x02`,
-and the bridge stays free.
+They start at `0x02`, as `0x00` and `0x01` are `Success` and `Failure`. Each TLV code also
+has the value of the legacy `ErrorCode` it maps to, which keeps the bridge to the legacy
+`Error` free. For that, the first legacy code has an explicit value, `InvalidData = 2`.
 
-`TlvErrorCode` must also list its codes in the order of their values. Today it
-lists `NoSpace` before `UnexpectedNull`, so those two swap places in the
-declaration. The next section explains why the order matters.
+`TlvErrorCode` must list its codes in the order of their values. The section after the
+next one explains why.
 
 ### `ImStatusCode`
 
@@ -470,8 +591,7 @@ also gets `0x02`. That is fine, because no enum holds both.
 
 ## Where errors are handled
 
-A `From` conversion is needed only where an error is passed up into a crate with a
-different error type. The aim is to need few of them:
+The aim is to need few conversions (see "Conversions" above):
 
 - An error is handled by the first caller that can turn it into something for the
   peer. Until then it is passed up unchanged.
@@ -1249,8 +1369,8 @@ longer compiles, as nothing fixes `E`; it returns the TLV call instead.
 `ImClient` is implemented outside of this crate (in `rs-matter-transport`), and
 its implementations fail for reasons `im-core` cannot express: timeouts, a
 session that is gone. So the trait has an associated `type Error: From<ImError>`.
-`transport` sets it to `ImClientError`, which is either a `TransportError` or an
-`ImError`. The chunk traits (`ImReadChunk`,
+`transport` sets it to `ImClientError`, which has the codes of `ImError`, and those of
+`TransportError`. The chunk traits (`ImReadChunk`,
 `ImInvokeChunk`, `ImWriteHandle`) have the same associated `Error`, which
 `ImClient` ties to its own. Their `response()` returns it too, not `ImError`: the
 implementations first get the received message from the exchange, which can fail
@@ -2388,7 +2508,7 @@ Below the exchanges is the code that encodes and decodes a packet: the headers a
 their encryption. It returns `PacketError`.
 
 The IM client (`src/proto/im.rs`) is on top of the exchanges. Its error,
-`ImClientError`, is a `TransportError` or an `ImError`.
+`ImClientError`, has the codes of `ImError`, and those of `TransportError`.
 
 Between the networks and the exchanges is the runner, `TransportRunner`. It moves
 packets between them, and handles the errors of both itself: it logs a packet that
@@ -2505,13 +2625,15 @@ exception is `write_packet`, for a message that the transport sends by itself, e
 
 | Code | Raised when | Legacy code before |
 |---|---|---|
-| `Transport(TransportErrorCode)` | the exchange failed, or the request does not fit in its buffer | the one of the `TransportErrorCode` |
-| `Im(ImErrorCode)` | the peer answered with a status (`Status`), or its response cannot be decoded or is not the one expected (`InvalidResponse`) | the one of the `ImErrorCode` |
+| `InvalidResponse` | the response cannot be decoded, or is not the one expected | `InvalidData` |
+| `TransportNoSession`, `TransportTxTimeout` and so on, one for each `TransportErrorCode` | the exchange failed. `TransportBufferTooSmall` also if the request does not fit in its buffer | the one of the `TransportErrorCode` |
+| `Status(ImStatusErrorCode)` | the peer answered with this status | the one of the status, or `Failure` if it has none |
 
 It is the error of `ImClient` for `Exchange`, and of `Exchange::group_invoke_with`.
 It lives next to them, in `proto/im/error.rs`. Here a status of the Interaction
 Model is the error of the call: this node asked, and the peer refused. An
 application tells e.g. `UnsupportedAttribute` from `UnsupportedAccess` by it.
+`ImClientError::is_peer_unresponsive` covers the two timeouts.
 
 `TransportError`, `ImError` and `TlvError` convert into it, as all three end the
 call. It converts into none of them, nor into a `DmError`. So the client code can use
@@ -2583,7 +2705,7 @@ no status: the conversion is a small table.
   them should not is a question of its own, and not part of this work.
 - `case_setup.rs` still uses the legacy `Error`. It shares one CASE handshake
   between several initiators, and passes on the error of the handshake. Only
-  `rs-matter-sc` uses it: the `sc` step (10) moves it there.
+  `rs-matter-sc` uses it: step 10 moved it there.
 - `Error::is_peer_unresponsive` stays until `sc` and `onboard` are converted.
 - A status of the peer can come with a status code of the cluster, which `ImError`
   and `ImClientError` do not hold. The application finds it in the response, with
@@ -2595,3 +2717,243 @@ no status: the conversion is a small table.
   can also answer a whole request with a status.
 - The traits of `rs-matter-stack`, e.g. `NetStack`, `NetTcp` and `Mdns`, still
   return the legacy `Error`, and convert the `NetworkError`: the `stack` step (14).
+
+## `rs-matter-sc` and `rs-matter-bdx` (step 10)
+
+### What they raised
+
+Production code only.
+
+| Legacy code | `sc` | `bdx` | Raised when | Now |
+|---|---|---|---|---|
+| `Invalid` | 22 | 4 | the peer refused; its message is not the expected one; its certificate or signature is wrong; an argument is wrong | split, see below |
+| `InvalidData` | 17 | | a field of the peer has the wrong length; a key cannot be derived | `InvalidMessage`, `Crypto` |
+| `InvalidOpcode`, `InvalidProto` | 9 | 2 | another message was expected | `InvalidMessage`; in `bdx`, the transfer ends with `UnexpectedMessage` |
+| `NoSession` | 3 | | the session is gone, or there is none and the node may not open one | `Transport(NoSession)` |
+| `Busy`, `InvalidCommand`, `ConstraintError` | 5 | | the commissioning window cannot be opened | `CommWindowError` |
+| `TruncatedPacket` | | 2 | a message is too short | `BufferError` |
+| `BufferTooSmall` | 2 | | a Check-In does not fit; the encrypted part of Sigma2 is too long | `CryptoError`, `InvalidMessage` |
+| `NoSharedTrustRoots` | 1 | | the peer does not know our fabric | `StatusNoSharedTrustRoots` |
+| `NoNetworkInterface` | 1 | | TCP was asked for, and the peer does not support it | `TransportNotSupported` |
+| `NotFound` | 1 | | mDNS gave no address | `Transport(NotFound)` |
+| `InvalidState` | 1 | | the ephemeral key is missing | `unwrap!`, as it is set earlier in the same function |
+
+`Invalid` hid the most. A wrong passcode, a peer that is busy and a malformed
+message all gave the same code.
+
+### Who acts on the errors
+
+| Caller | Acts on |
+|---|---|
+| `establish_case` | the peer does not answer: try its next address |
+| `onboard`, for the second phase | the peer does not answer, `NotFound`, `NoSession`, `Busy`: try again |
+| An OTA client | the peer does not answer during a transfer: resume it |
+| `adm_comm.rs` and `gen_comm.rs` | the window is open already |
+| A controller with a user interface | the passcode is wrong; the node has left the fabric |
+| The responder (`rs-matter-respond`) | nothing, it logs the error |
+
+`onboard` tried again on `Busy`, but never got it from a CASE handshake:
+`status_error` turned the `BUSY` of the peer into `Invalid`. Now it does.
+
+### `CommWindowError`
+
+For `Pase::open_basic_comm_window` and `open_comm_window`. It has nothing to do with
+an exchange.
+
+| Code | Raised when | Status |
+|---|---|---|
+| `Busy` | a window is open already | the cluster status `Busy` |
+| `InvalidTimeout` | the timeout is out of range | `INVALID_COMMAND` |
+| `InvalidSalt` | the salt does not have 16 to 32 bytes | `CONSTRAINT_ERROR` |
+
+It does not convert into `DmError`: a `?` would answer with the general status
+`BUSY`, where the spec asks for the one of the cluster. `map_open_window_err` maps
+all three, and the statuses stay as they were.
+
+`check_comm_window_timeout`, `close_comm_window` and `record_pake_failure` never
+fail, so they no longer return a `Result`. Otherwise each of their 9 callers in
+other crates would have to map an error that does not exist.
+
+### `ScError`
+
+For the CASE and PASE handshakes, `SecureChannel::handle`, `ExchangeInitiator`,
+`mcsp::respond` and `CheckIn::send_to`.
+
+| Code | Raised when | A caller can |
+|---|---|---|
+| `Transport(TransportErrorCode)` | the exchange failed | try the next address, or again later |
+| `StatusBusy` | the peer ended the handshake with `BUSY` | try again later |
+| `StatusNoSharedTrustRoots` | the peer does not know our fabric | commission the node again |
+| `StatusInvalidParameter` | the peer ended the handshake for any other reason | |
+| `NotAuthenticated` | the peer did not prove who it is: wrong passcode, certificate, signature or node ID | ask for the passcode again |
+| `InvalidMessage` | the message of the peer cannot be decoded or decrypted, or is not the one expected | |
+| `Crypto` | a crypto operation failed | |
+| `NoFabric` | the fabric, or its key set, does not exist | |
+| `TransportNotSupported` | a session over TCP was asked for, and the peer does not support it | ask for one over UDP |
+
+The codes without an entry in the last column are for the log.
+
+`ScError::is_peer_unresponsive` takes the place of the one of the legacy `Error`.
+
+The statuses have the same form as those of the Interaction Model (step 7b), and
+replace `SCStatusCodes`:
+
+```rust
+/// The statuses that say a session was not established.
+pub enum ScStatusErrorCode {
+    NoSharedTrustRoots = 1,
+    InvalidParameter = 2,
+    Busy = 4,
+}
+
+/// A status, as sent in a status report.
+pub enum ScStatusCode {
+    Success,
+    CloseSession,
+    Error(ScStatusErrorCode),
+}
+```
+
+`CloseSession` is not a `ScStatusErrorCode`: its general code is `SUCCESS`, and it never
+answers a handshake. So no error can stand for it.
+
+The `Status..` codes are always statuses of the peer, and `report_failure` sends nothing
+for them. The status that this node sends follows from the other codes.
+`StatusInvalidParameter` also stands for a report with an unknown code or of another
+protocol, and for a success that comes too early: the spec calls `INVALID_PARAMETER` the
+"generic failure during session establishment". The report itself is in the log.
+
+There is one type for both jobs, and not a `ScError` without `Transport` inside of a
+`ScClientError`, like `ImError` and `ImClientError`. Both sides of a handshake drive the
+exchange and fail in the same ways, and no other crate needs the errors without the
+exchange. The same goes for `BdxError`.
+
+Functions that can fail in one way only return the error of the crate below:
+
+- `CryptoError`: the key derivations and hashes of `casep.rs` and `spake2p.rs`, and
+  `CheckIn::generate` and `parse`.
+- `PersistError`: `load_persist`, `store_persist` and `reset_persist` of
+  `ResumableSessions`.
+- `BufferError`: `write` of the two MCSP messages.
+- `TransportError`: `acknowledge_and_flush`.
+
+`TransportError`, `TlvError` and `CryptoError` convert into `ScError`, by the test in
+"Conversions". Each of them ends the handshake, and one place per handshake answers
+the peer. `NoSpace` of `TlvError` becomes `Transport(BufferTooSmall)`, like the
+`TransportBufferTooSmall` of `ImClientError`.
+
+`CryptoError` needs a reason, as it does not convert into `TransportError`. Crypto is
+what a handshake consists of, and no caller does anything else than end it. Where the
+input comes from the peer and there is more to say, the code is set by hand:
+`NotAuthenticated` for a wrong passcode, and `InvalidMessage` for a Sigma2 or Sigma3
+that cannot be decrypted.
+
+These do not convert, and are mapped by hand:
+
+| Error | Mapped by | Why not a `From` |
+|---|---|---|
+| `CertError` | `not_authenticated`, twice in `casep.rs` | it is `NotAuthenticated` only for a certificate of the peer, not for one of this node |
+| `BufferError` | `no_room`, in 4 places | writing a message of this node is `Transport(BufferTooSmall)`, reading one of the peer is `InvalidMessage` |
+| `CryptoError` of a field of the wrong length | `fixed_len_field`, for each such field of a peer's message | a `?` would give `Crypto`, where the message is to blame |
+| `FabricError` | not used: `state.fabrics.get(..)` and `ok_or(NoFabric)` | |
+
+`fixed_len_field` is less a mapping than a parser: it takes the bytes of a field, and
+returns them with the length that the protocol requires.
+
+`validate_certs` now also returns the node ID and the CAT IDs of the peer. So one
+function, `verify_chain`, reads the certificates and returns `CertError`, which is
+mapped once. Before, both sides of CASE read the IDs on their own.
+
+`ScError` does not convert into `DmError`, like `TransportError`.
+
+### `BdxError`
+
+| Code | Raised when | A caller can |
+|---|---|---|
+| `Transport(TransportErrorCode)` | the exchange failed | resume the transfer |
+| `Status(BdxStatusErrorCode)` | the peer ended the transfer with this status | try again later on `ResponderBusy`, or start over on `StartOffsetNotSupported` |
+| `Aborted(BdxStatusErrorCode)` | this node ended the transfer with this status | |
+| `BufferTooSmall` | the staging buffer is empty, or a block is larger than it | |
+
+Before, the status of the peer was only in the log.
+
+`BdxStatusErrorCode` was `BdxStatus`. There is no `BdxStatusCode` with a `Success`, as all
+statuses of BDX are failures. `Aborted` has a status of its own, where `ScError` has
+none: each place that ends a transfer picks the status, and so can the application, with
+`abort(status)`.
+
+`write` and `parse` of the messages return `BufferError`, which does not convert into
+`BdxError`. So the compiler found the places where a malformed message ended the
+transfer without an answer. `TransportError` does convert. `BdxError` keeps the
+`io::Error` impl that `BdxReader` and `BdxWriter` need, and has
+`is_peer_unresponsive`.
+
+### What changes for the peer
+
+The spec asks for an answer in most of these cases, and the CHIP SDK gives one:
+
+| Case | Before | Now |
+|---|---|---|
+| A malformed Sigma1, Sigma2 or Sigma2_Resume, or a malformed PASE message from the initiator | no answer, the peer waited until it timed out | `INVALID_PARAMETER` |
+| A PASE initiator gets a status report or no answer, before it has sent Pake3 | it sent `INVALID_PARAMETER` | nothing is sent |
+| A malformed BDX message | no answer | `BAD_MESSAGE_CONTENTS` |
+| An unknown BDX opcode, or a message of another protocol, during a transfer | no answer | `UNEXPECTED_MESSAGE`, as for one that opens a transfer |
+| The storage of an application fails during a BDX transfer | no answer | `TRANSFER_FAILED_UNKNOWN_ERROR` |
+
+For the handshakes, `handle` and `perform` run the handshake in an inner function, and
+call `report_failure` with its error, in one place each. It sends nothing for
+`Transport(..)`, and nothing when the peer has ended the handshake itself. An
+initiator also sends nothing before it has received a message, as the peer does not
+know of the handshake yet. A PASE attempt without an open window stays without an
+answer, as a certification test expects.
+
+A CASE or PASE responder that refuses the peer now returns the error, rather than
+`Ok(())` after the report. So the responder logs it.
+
+For the last row, `BdxReader` and `BdxWriter` have a public `abort(status)`. It does
+nothing once the transfer is over. The handlers for OTA images and Diagnostic Logs in
+`rs-matter-dm` call it when reading or storing the data fails.
+
+The tests are in `tests/sc_failures.rs`, `tests/bdx.rs` and `tests/diag_logs.rs`.
+
+Two more fixes:
+
+- A resumption ID of the wrong length in a Sigma2 made the initiator panic. It is
+  `InvalidMessage` now.
+- A success report of another protocol no longer completes a handshake.
+
+### `Send` futures
+
+`ExchangeHandler` still returns the legacy `Error`, so its impl for `SecureChannel`
+converts the `ScError`. It is not an `async fn`, but returns
+`impl Future<..> + MaybeSend`: with the bound in the signature, the future is checked
+to be `Send` there. For an `async fn` the crates above check it, and with the
+`send-sync` feature that failed in `rs-matter-stack` ("the type `&&C` does not fulfill
+the required lifetime").
+
+### The shared CASE handshake
+
+`CaseSetups` moved from `transport` to `sc` (`case/setup.rs`), and keeps the
+`ScErrorCode` of a failed handshake for the initiators that wait for it. `Matter` holds
+it rather than `Transport`, and `sc` reaches it through `ScHost::case_setups`. With it,
+the `case-responder-only` feature of `rs-matter-transport` is gone. That of `rs-matter`
+stays.
+
+### Flash
+
+Against step 9 (a672b5f8), `bloat-check` is 24 bytes smaller on thumbv7em, and 176 bytes
+smaller on riscv32imac (`.text`, `.rodata` and `.data` together). The answers to the peer
+are included: one `report_failure` takes the place of the code that each step of a
+handshake had for it.
+
+`ScErrorCode` and `ImClientErrorCode` take one byte, see "Code values". `bloat-check` sends
+no requests, so the second one does not show there. A node that does, with the client calls
+of an On/Off switch and of an OTA requestor, is about 1.2 KB smaller with it.
+
+### Left for later
+
+- `ExchangeHandler` (`rs-matter-respond`) chains handlers with different errors, and
+  its caller only logs them. Its error type is decided when `im` (12) is done.
+- `DiagLogsReceiver` and `OtaImages` keep the legacy `Error` until the `dm` step (13).
+- `Error::is_peer_unresponsive` stays until `onboard` (11) is converted.
+- The report `BUSY` carries the time to wait. `ScError` does not hold it.

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -42,28 +42,29 @@
 use num::FromPrimitive;
 use num_derive::FromPrimitive;
 
-use crate::error::{Error, ErrorCode};
 use crate::sc::{GeneralCode, StatusReport};
 use crate::transport::exchange::{Exchange, MessageMeta};
-use crate::transport::MAX_RX_PAYLOAD_SIZE;
+use crate::transport::{TransportError, MAX_RX_PAYLOAD_SIZE};
+use crate::utils::error::{BufferError, BufferErrorCode};
 use crate::utils::storage::{ReadBuf, WriteBuf};
 
 // The dependencies, under the names the code uses for them
 use rs_matter_transport as transport;
 use rs_matter_transport::proto::sc;
 use rs_matter_utils as utils;
-use rs_matter_utils::error;
 
 pub use rs_matter_transport::proto::bdx::*;
 
 // This mod MUST go first, so that the others see its macros.
 pub(crate) mod fmt;
 
+mod error;
 mod handler;
 mod nego;
 mod read;
 mod write;
 
+pub use error::{BdxError, BdxErrorCode};
 pub use handler::*;
 pub use read::*;
 pub use write::*;
@@ -81,10 +82,12 @@ pub type BdxBuffer = crate::transport::exchange::Buffer;
 pub const BDX_VERSION: u8 = 0;
 
 /// The BDX status codes carried in a `StatusReport` to fail or reject a transfer.
-#[derive(FromPrimitive, Debug, Copy, Clone, Eq, PartialEq)]
+///
+/// BDX has no status for success: such a transfer ends with a `BlockAckEof`.
+#[derive(FromPrimitive, Debug, Copy, Clone, Eq, PartialEq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[repr(u16)]
-pub enum BdxStatus {
+pub enum BdxStatusErrorCode {
     LengthTooLarge = 0x0012,
     LengthTooShort = 0x0013,
     LengthMismatch = 0x0014,
@@ -101,7 +104,7 @@ pub enum BdxStatus {
     Unknown = 0x005F,
 }
 
-impl BdxStatus {
+impl BdxStatusErrorCode {
     /// Build the BDX failure [`StatusReport`] for this status code (`GeneralCode:
     /// FAILURE, ProtocolId: BDX`). BDX `StatusReport`s carry no extra data.
     pub fn as_report(self) -> StatusReport<'static> {
@@ -250,7 +253,7 @@ pub struct TransferInit<'a> {
 
 impl<'a> TransferInit<'a> {
     /// Parse a `SendInit`/`ReceiveInit` payload.
-    pub fn parse(payload: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(payload: &'a [u8]) -> Result<Self, BufferError> {
         let mut rb = ReadBuf::new(payload);
 
         let transfer_control = TransferControl::from_byte(rb.le_u8()?);
@@ -280,8 +283,10 @@ impl<'a> TransferInit<'a> {
         // The variable-length tail (file designator + metadata) is sliced out of
         // `payload` directly so it borrows for `'a` rather than for the `ReadBuf`.
         let off = rb.read_off();
-        let end = off.checked_add(fdl).ok_or(ErrorCode::TruncatedPacket)?;
-        let file_designator = payload.get(off..end).ok_or(ErrorCode::TruncatedPacket)?;
+        let end = off.checked_add(fdl).ok_or(BufferErrorCode::UnexpectedEof)?;
+        let file_designator = payload
+            .get(off..end)
+            .ok_or(BufferErrorCode::UnexpectedEof)?;
         let metadata = &payload[end..];
 
         Ok(Self {
@@ -296,7 +301,7 @@ impl<'a> TransferInit<'a> {
     }
 
     /// Encode this message's payload (without the protocol header).
-    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), Error> {
+    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), BufferError> {
         wb.le_u8(self.transfer_control.to_byte())?;
         wb.le_u8(self.range_control.to_byte())?;
         wb.le_u16(self.max_block_size)?;
@@ -352,7 +357,7 @@ pub struct TransferAccept<'a> {
 impl<'a> TransferAccept<'a> {
     /// Parse a `SendAccept` (`receive = false`) / `ReceiveAccept`
     /// (`receive = true`) payload.
-    pub fn parse(receive: bool, payload: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(receive: bool, payload: &'a [u8]) -> Result<Self, BufferError> {
         let mut rb = ReadBuf::new(payload);
 
         let transfer_control = TransferControl::from_byte(rb.le_u8()?);
@@ -389,7 +394,7 @@ impl<'a> TransferAccept<'a> {
     }
 
     /// Encode this message's payload (without the protocol header).
-    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), Error> {
+    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), BufferError> {
         wb.le_u8(self.transfer_control.to_byte())?;
 
         if self.receive {
@@ -426,7 +431,7 @@ pub struct Block<'a> {
 
 impl<'a> Block<'a> {
     /// Parse a `Block`/`BlockEof` payload.
-    pub fn parse(payload: &'a [u8]) -> Result<Self, Error> {
+    pub fn parse(payload: &'a [u8]) -> Result<Self, BufferError> {
         let mut rb = ReadBuf::new(payload);
         let block_counter = rb.le_u32()?;
         // The remaining bytes are the block data; borrow them from `payload`.
@@ -439,7 +444,7 @@ impl<'a> Block<'a> {
     }
 
     /// Encode this message's payload (without the protocol header).
-    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), Error> {
+    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), BufferError> {
         wb.le_u32(self.block_counter)?;
         wb.append(self.data)?;
 
@@ -460,7 +465,7 @@ pub struct BlockQuery {
 
 impl BlockQuery {
     /// Parse a `BlockQuery`/`BlockAck`/`BlockAckEof` payload.
-    pub fn parse(payload: &[u8]) -> Result<Self, Error> {
+    pub fn parse(payload: &[u8]) -> Result<Self, BufferError> {
         let mut rb = ReadBuf::new(payload);
 
         Ok(Self {
@@ -469,7 +474,7 @@ impl BlockQuery {
     }
 
     /// Encode this message's payload (without the protocol header).
-    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), Error> {
+    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), BufferError> {
         wb.le_u32(self.block_counter)?;
         Ok(())
     }
@@ -487,7 +492,7 @@ pub struct BlockQueryWithSkip {
 
 impl BlockQueryWithSkip {
     /// Parse a `BlockQueryWithSkip` payload.
-    pub fn parse(payload: &[u8]) -> Result<Self, Error> {
+    pub fn parse(payload: &[u8]) -> Result<Self, BufferError> {
         let mut rb = ReadBuf::new(payload);
 
         Ok(Self {
@@ -497,7 +502,7 @@ impl BlockQueryWithSkip {
     }
 
     /// Encode this message's payload (without the protocol header).
-    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), Error> {
+    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), BufferError> {
         wb.le_u32(self.block_counter)?;
         wb.le_u64(self.bytes_to_skip)?;
 
@@ -543,7 +548,7 @@ const MAX_RX_BLOCK_SIZE: u16 = max_block_size(MAX_RX_PAYLOAD_SIZE);
 /// message there carries (large only over TCP), minus the block counter. The
 /// writer additionally bounds the block size by its caller-provided staging
 /// buffer, so a staging buffer of this length holds every block.
-pub fn max_tx_block_size(exchange: &Exchange<'_>) -> Result<u16, Error> {
+pub fn max_tx_block_size(exchange: &Exchange<'_>) -> Result<u16, TransportError> {
     Ok(max_block_size(exchange.max_tx_payload_size()?))
 }
 

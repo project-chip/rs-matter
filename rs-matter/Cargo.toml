@@ -287,7 +287,7 @@ persistent-subscriptions = ["rs-matter-im/persistent-subscriptions"]
 case-resumption = ["rs-matter-transport/case-resumption", "rs-matter-node/case-resumption", "rs-matter-sc/case-resumption", "rs-matter-dm/case-resumption"]
 # Never initiate a new CASE session: `Exchange::initiate` only reuses an existing session (else fails), so the linker drops the CASE initiator + mDNS resolver.
 # Suits a pure accessory that only reports over sessions its peers established.
-case-responder-only = ["rs-matter-transport/case-responder-only", "rs-matter-sc/case-responder-only"]
+case-responder-only = ["rs-matter-sc/case-responder-only"]
 # The `async-io` adapters of the network traits.
 async-io = ["rs-matter-transport/async-io", "rs-matter-stack/async-io"]
 

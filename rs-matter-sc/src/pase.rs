@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -27,7 +27,6 @@ use self::spake2p::{
     SPAKE2P_VERIFIER_SALT_MIN_LEN,
 };
 use crate::dm::ROOT_ENDPOINT_ID;
-use crate::error::{Error, ErrorCode};
 use crate::im::{ClusterId, EndptId};
 use crate::pairing::DevCommData;
 use crate::transport::exchange::ExchangeId;
@@ -35,6 +34,9 @@ use crate::transport::network::MatterLocalService;
 use crate::utils::init::{init, Init};
 use crate::utils::maybe::Maybe;
 use crate::utils::timers::{Duration, Instant};
+
+// Only for the bridge to the legacy `Error` below
+use crate::utils::error::ErrorCode;
 
 use crate::tlv::{FromTLV, OctetStr, ToTLV};
 use crate::SessionParameters;
@@ -65,6 +67,39 @@ const ADMIN_COMMISSIONING_CLUSTER_ID: ClusterId = 0x003C;
 /// dirty with a single call.
 fn notify_adm_comm_window_attrs_changed(notify_change: &mut impl FnMut(EndptId, ClusterId)) {
     notify_change(ROOT_ENDPOINT_ID, ADMIN_COMMISSIONING_CLUSTER_ID);
+}
+
+rs_matter_utils::error_type!(
+    /// The error of opening a commissioning window.
+    ///
+    /// It does not convert into `DmError`: the Administrator Commissioning cluster has a
+    /// status of its own for some of the codes.
+    pub CommWindowError, CommWindowErrorCode
+);
+
+/// The errors of opening a commissioning window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum CommWindowErrorCode {
+    /// A commissioning window is open already.
+    Busy,
+    /// The timeout is not within [`MIN_COMM_WINDOW_TIMEOUT_SECS`] and
+    /// [`MAX_COMM_WINDOW_TIMEOUT_SECS`].
+    InvalidTimeout,
+    /// The salt is too short or too long.
+    InvalidSalt,
+}
+
+// TODO: Remove this bridge once all dependent crates have been refactored to
+// explicitly handle `CommWindowError`.
+impl From<CommWindowErrorCode> for ErrorCode {
+    fn from(code: CommWindowErrorCode) -> Self {
+        match code {
+            CommWindowErrorCode::Busy => ErrorCode::Busy,
+            CommWindowErrorCode::InvalidTimeout => ErrorCode::InvalidCommand,
+            CommWindowErrorCode::InvalidSalt => ErrorCode::ConstraintError,
+        }
+    }
 }
 
 /// The type of commissioning window
@@ -247,13 +282,15 @@ impl Pase {
 
     /// Check if the opened commissioning window has expired, and close it if so.
     ///
+    /// Returns whether it was closed.
+    ///
     /// This should be called periodically to ensure that the commissioning window state is updated in a timely manner.
     /// Ideally, it should also be called at the beginning of any API that requires the commissioning window to be opened to ensure that the state is up to date.
     pub fn check_comm_window_timeout(
         &mut self,
         notify_mdns: impl FnMut(),
         notify_change: impl FnMut(EndptId, ClusterId),
-    ) -> Result<bool, Error> {
+    ) -> bool {
         let expired = self
             .comm_window
             .as_opt_ref()
@@ -263,12 +300,10 @@ impl Pase {
         if expired {
             warn!("PASE Commissioning Window expired, closing");
 
-            self.close_comm_window(notify_mdns, notify_change)?;
-
-            Ok(true)
-        } else {
-            Ok(false)
+            self.close_comm_window(notify_mdns, notify_change);
         }
+
+        expired
     }
 
     /// When the opened commissioning window expires, or `None` if none is open.
@@ -284,9 +319,9 @@ impl Pase {
 
     /// Reject a salt that's outside the spec's 16..=32 B range
     /// (Matter Core spec, Cryptographic Building Blocks).
-    fn validate_salt_len(salt: &[u8]) -> Result<(), Error> {
+    fn validate_salt_len(salt: &[u8]) -> Result<(), CommWindowError> {
         if !(SPAKE2P_VERIFIER_SALT_MIN_LEN..=SPAKE2P_VERIFIER_SALT_LEN).contains(&salt.len()) {
-            Err(ErrorCode::ConstraintError)?;
+            Err(CommWindowErrorCode::InvalidSalt)?;
         }
 
         Ok(())
@@ -316,9 +351,7 @@ impl Pase {
     ///
     /// # Returns
     /// - `Ok(())` if the window was opened successfully
-    /// - `Err(Error)` if an error occurred
-    ///   (i.e. there is another non-expired commissioning window already opened
-    ///   or the timeout is invalid)
+    /// - `Err(CommWindowError)` if it was not, see [`CommWindowErrorCode`]
     #[allow(clippy::too_many_arguments)]
     pub fn open_basic_comm_window(
         &mut self,
@@ -329,13 +362,13 @@ impl Pase {
         opener: Option<CommWindowOpener>,
         mut notify_mdns: impl FnMut(),
         mut notify_change: impl FnMut(EndptId, ClusterId),
-    ) -> Result<(), Error> {
+    ) -> Result<(), CommWindowError> {
         if self.comm_window.is_some() {
-            Err(ErrorCode::Busy)?;
+            Err(CommWindowErrorCode::Busy)?;
         }
 
         if !(MIN_COMM_WINDOW_TIMEOUT_SECS..=MAX_COMM_WINDOW_TIMEOUT_SECS).contains(&timeout_secs) {
-            Err(ErrorCode::InvalidCommand)?;
+            Err(CommWindowErrorCode::InvalidTimeout)?;
         }
 
         Self::validate_salt_len(salt)?;
@@ -373,9 +406,7 @@ impl Pase {
     ///
     /// # Returns
     /// - `Ok(())` if the window was opened successfully
-    /// - `Err(Error)` if an error occurred
-    ///   (i.e. there is another non-expired commissioning window already opened
-    ///   or the timeout is invalid)
+    /// - `Err(CommWindowError)` if it was not, see [`CommWindowErrorCode`]
     #[allow(clippy::too_many_arguments)]
     pub fn open_comm_window(
         &mut self,
@@ -388,13 +419,13 @@ impl Pase {
         opener: Option<CommWindowOpener>,
         mut notify_mdns: impl FnMut(),
         mut notify_change: impl FnMut(EndptId, ClusterId),
-    ) -> Result<(), Error> {
+    ) -> Result<(), CommWindowError> {
         if self.comm_window.is_some() {
-            Err(ErrorCode::Busy)?;
+            Err(CommWindowErrorCode::Busy)?;
         }
 
         if !(MIN_COMM_WINDOW_TIMEOUT_SECS..=MAX_COMM_WINDOW_TIMEOUT_SECS).contains(&timeout_secs) {
-            Err(ErrorCode::InvalidCommand)?;
+            Err(CommWindowErrorCode::InvalidTimeout)?;
         }
 
         Self::validate_salt_len(salt)?;
@@ -437,7 +468,7 @@ impl Pase {
         &mut self,
         notify_mdns: impl FnMut(),
         notify_change: impl FnMut(EndptId, ClusterId),
-    ) -> Result<(), Error> {
+    ) {
         const MAX_PAKE_FAILURES: u8 = 20;
 
         self.session_timeout = None;
@@ -455,10 +486,8 @@ impl Pase {
 
         if revoke {
             warn!("PASE Commissioning Window revoked after too many failed PAKE attempts");
-            self.close_comm_window(notify_mdns, notify_change)?;
+            self.close_comm_window(notify_mdns, notify_change);
         }
-
-        Ok(())
     }
 
     /// Close the opened commissioning window, if any
@@ -467,13 +496,13 @@ impl Pase {
     /// - `ctx` - The handler context
     ///
     /// # Returns
-    /// - `Ok(true)` if a commissioning window was closed
-    /// - `Ok(false)` if there was no commissioning window to close
+    /// - `true` if a commissioning window was closed
+    /// - `false` if there was no commissioning window to close
     pub fn close_comm_window(
         &mut self,
         mut notify_mdns: impl FnMut(),
         mut notify_change: impl FnMut(EndptId, ClusterId),
-    ) -> Result<bool, Error> {
+    ) -> bool {
         if self.comm_window.is_some() {
             self.comm_window.clear();
 
@@ -482,11 +511,11 @@ impl Pase {
 
             info!("PASE Commissioning Window closed");
 
-            Ok(true)
+            true
         } else {
             warn!("No PASE Commissioning Window to close");
 
-            Ok(false)
+            false
         }
     }
 }

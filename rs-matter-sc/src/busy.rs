@@ -15,10 +15,10 @@
  *    limitations under the License.
  */
 
-use crate::error::*;
+use crate::error::{ScError, ScErrorCode};
 use crate::transport::exchange::Exchange;
 
-use super::{sc_write, OpCode, SCStatusCodes, PROTO_ID_SECURE_CHANNEL};
+use super::{complete_with_status, OpCode, ScStatusErrorCode, PROTO_ID_SECURE_CHANNEL};
 
 /// A Secure Channel implementation that is only capable of sending Busy status codes
 ///
@@ -51,27 +51,24 @@ impl BusySecureChannel {
         Self(())
     }
 
-    pub async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+    pub async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), ScError> {
         let meta = exchange.recv().await?.meta();
         if meta.proto_id != PROTO_ID_SECURE_CHANNEL {
-            Err(ErrorCode::InvalidProto)?;
+            Err(ScErrorCode::InvalidMessage)?;
         }
 
         match meta.opcode()? {
             OpCode::PBKDFParamRequest | OpCode::CASESigma1 => {
-                exchange
-                    .send_with(|_, wb| {
-                        Ok(sc_write(
-                            wb,
-                            SCStatusCodes::Busy,
-                            &u16::to_le_bytes(Self::BUSY_RETRY_DELAY_MS),
-                        )?)
-                    })
-                    .await
+                complete_with_status(
+                    &mut exchange,
+                    ScStatusErrorCode::Busy.into(),
+                    &u16::to_le_bytes(Self::BUSY_RETRY_DELAY_MS),
+                )
+                .await
             }
             proto_opcode => {
                 error!("OpCode not handled: {:?}", proto_opcode);
-                Err(ErrorCode::InvalidOpcode.into())
+                Err(ScErrorCode::InvalidMessage.into())
             }
         }
     }

@@ -74,7 +74,7 @@ use rs_matter::im::{
 };
 use rs_matter::persist::DummyKvBlobStore;
 use rs_matter::respond::{DefaultResponder, ExchangeHandler, Responder};
-use rs_matter::sc::ExchangeInitiator as _;
+use rs_matter::sc::{ExchangeInitiator as _, ScError};
 use rs_matter::sc::{OpCode as ScOpCode, PROTO_ID_SECURE_CHANNEL};
 use rs_matter::tlv::{FromTLV, TLVElement, TLVTag};
 use rs_matter::transport::exchange::{Exchange, MessageMeta};
@@ -466,7 +466,7 @@ where
 }
 
 /// Open an exchange on the client's pre-installed session to the device.
-async fn initiate_exchange<'a>(client: &'a Matter<'a>) -> Result<Exchange<'a>, Error> {
+async fn initiate_exchange<'a>(client: &'a Matter<'a>) -> Result<Exchange<'a>, ScError> {
     Exchange::initiate(
         client,
         test_only_crypto(),

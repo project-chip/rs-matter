@@ -27,22 +27,19 @@ use crate::alloc;
 use crate::cert::CertRef;
 #[cfg(feature = "case-resumption")]
 use crate::crypto::CanonAeadKey;
-use crate::crypto::{
-    CanonPkcPublicKeyRef, CanonPkcSignature, CanonPkcSignatureRef, Crypto, Hash,
-    AEAD_CANON_KEY_LEN, AEAD_TAG_LEN,
-};
-use crate::error::{Error, ErrorCode};
+use crate::crypto::{CanonPkcSignature, Crypto, Hash, AEAD_CANON_KEY_LEN, AEAD_TAG_LEN};
+use crate::error::{fixed_len_field, ScError, ScErrorCode};
 use crate::host::ExchangeScExt as _;
 use crate::tlv::{get_root_node_struct, FromTLV, OctetStr, TLVElement, TLVTag, TLVWrite, ToTLV};
 use crate::transport::exchange::Exchange;
-use crate::transport::session::{NocCatIds, PeerMrpParams, ReservedSession, SessionMode};
+use crate::transport::session::{PeerMrpParams, ReservedSession, SessionMode};
 use crate::utils::init::InitMaybeUninit;
-use crate::utils::storage::ReadBuf;
 use crate::ScHost;
 use crate::{
-    acknowledge_and_flush, complete_with_status, GeneralCode, OpCode, SCStatusCodes,
-    SessionParameters, StatusReport, PROTO_ID_SECURE_CHANNEL,
+    acknowledge_and_flush, check_established, report_failure, rx_opcode, OpCode, SessionParameters,
 };
+#[cfg(feature = "case-resumption")]
+use crate::{complete_with_status, ScStatusCode};
 
 #[cfg(feature = "case-resumption")]
 use super::casep::{
@@ -50,8 +47,7 @@ use super::casep::{
     ResumeKeyKind, RESUME1_MIC_NONCE, RESUME2_MIC_NONCE,
 };
 use super::casep::{
-    CaseP, CaseRandom, CaseRandomRef, CaseSessionKeys, CASE_RESUMPTION_ID_LEN,
-    CASE_RESUMPTION_ID_ZEROED,
+    CaseP, CaseRandom, CaseSessionKeys, CASE_RESUMPTION_ID_LEN, CASE_RESUMPTION_ID_ZEROED,
 };
 #[cfg(feature = "case-resumption")]
 use super::resumption::ResumableSession;
@@ -154,7 +150,35 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         fab_idx: NonZeroU8,
         peer_node_id: u64,
         peer_mrp: Option<&PeerMrpParams>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), ScError> {
+        let result = Self::handshake(
+            matter,
+            &mut exchange,
+            crypto,
+            fab_idx,
+            peer_node_id,
+            peer_mrp,
+        )
+        .await;
+
+        if let Err(err) = &result {
+            // Before its first message, the peer does not know of the handshake
+            if exchange.rx().is_ok() {
+                report_failure(&mut exchange, err).await;
+            }
+        }
+
+        result
+    }
+
+    async fn handshake<M: ScHost>(
+        matter: &M,
+        exchange: &mut Exchange<'_>,
+        crypto: &'a C,
+        fab_idx: NonZeroU8,
+        peer_node_id: u64,
+        peer_mrp: Option<&PeerMrpParams>,
+    ) -> Result<(), ScError> {
         // Step 1: Reserve a session slot
         let mut session = ReservedSession::reserve(exchange.transport(), crypto).await?;
         if let Some(peer_mrp) = peer_mrp {
@@ -189,7 +213,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         let local_sessid = exchange.with_state(matter, |state| {
             let local_sessid = state.sessions.get_next_sess_id();
 
-            let fabric = state.fabrics.fabric(fab_idx)?;
+            let fabric = state.fabrics.get(fab_idx).ok_or(ScErrorCode::NoFabric)?;
 
             let secret_key = initiator.casep.start_initiator(
                 crypto,
@@ -271,44 +295,31 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
                     tt_updated = true;
                 }
 
-                Ok::<_, Error>(Some(OpCode::CASESigma1.into()))
+                Ok::<_, ScError>(Some(OpCode::CASESigma1.into()))
             })
             .await?;
 
         // Step 4: Receive Sigma2, Sigma2_Resume, or an error StatusReport
         exchange.recv_fetch().await?;
 
-        let response_opcode = exchange.rx()?.meta().proto_opcode;
-
-        if response_opcode == OpCode::StatusReport as u8 {
-            let rx = exchange.rx()?;
-            let mut rb = ReadBuf::new(rx.payload());
-            let status = StatusReport::read(&mut rb)?;
-            debug!(
-                "CASE Sigma1 failed: general={:?}, proto_code={}",
-                status.general_code, status.proto_code
-            );
-            return Err(status_error(&status));
-        }
+        let response_opcode = rx_opcode(exchange)?;
 
         // We only ever offer resumption when `case-resumption` is on, so a
         // spec-compliant responder never sends Sigma2_Resume otherwise; the
         // branch (and its `finalize_sigma2_resume`) is compiled out.
         #[cfg(feature = "case-resumption")]
-        if response_opcode == OpCode::CASESigma2Resume as u8 {
+        if response_opcode == OpCode::CASESigma2Resume {
             // Responder accepted our resumption request. Complete it
             // via `finalize_sigma2_resume`. If we didn't request
-            // resumption, this response is a spec violation and we
-            // reject with `InvalidParameter`.
+            // resumption, this response is a spec violation.
             let Some(record) = cached_record else {
-                debug!("Responder sent Sigma2_Resume but we did not request resumption");
-                complete_with_status(&mut exchange, SCStatusCodes::InvalidParameter, &[]).await?;
-                return Err(ErrorCode::Invalid.into());
+                warn!("Responder sent Sigma2_Resume but we did not request resumption");
+                return Err(ScErrorCode::InvalidMessage.into());
             };
 
             return Self::finalize_sigma2_resume(
                 matter,
-                &mut exchange,
+                exchange,
                 crypto,
                 session,
                 fab_idx,
@@ -319,15 +330,15 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
             .await;
         }
 
-        if response_opcode != OpCode::CASESigma2 as u8 {
-            debug!(
-                "Unexpected opcode: expected CASESigma2 or CASESigma2Resume, got {}",
+        if response_opcode != OpCode::CASESigma2 {
+            warn!(
+                "Unexpected opcode: expected CASESigma2 or CASESigma2Resume, got {:?}",
                 response_opcode
             );
-            return Err(ErrorCode::InvalidOpcode.into());
+            return Err(ScErrorCode::InvalidMessage.into());
         }
 
-        acknowledge_and_flush(&mut exchange).await?;
+        acknowledge_and_flush(exchange).await?;
 
         // Step 5: Decrypt Sigma2 TBE and validate
         // `peer_resumption_id` (the responder's ResumptionID from TBEData2,
@@ -341,46 +352,38 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
             let sigma2 = Sigma2Resp::from_tlv(&get_root_node_struct(raw_sigma2_payload)?)?;
             let peer_params = sigma2.session_parameters.clone();
 
-            let result = exchange.with_state(matter, |state| {
+            exchange.with_state(matter, |state| {
                 // Copy encrypted2 to a mutable stack buffer for in-place decryption
                 let mut encrypted2_buf = alloc!([0u8; CASE_LARGE_BUF_SIZE]); // TODO LARGE BUFFER
 
                 if sigma2.encrypted2.0.len() > encrypted2_buf.len() {
-                    debug!("Sigma2 encrypted data too large");
-                    return Err(ErrorCode::BufferTooSmall.into());
+                    warn!("Sigma2 encrypted data too large");
+                    return Err(ScErrorCode::InvalidMessage.into());
                 }
 
                 let encrypted2 = &mut encrypted2_buf[..sigma2.encrypted2.0.len()];
                 encrypted2.copy_from_slice(sigma2.encrypted2.0);
 
-                let peer_random = CaseRandomRef::try_new(sigma2.responder_random.0)?;
+                let peer_random = fixed_len_field(sigma2.responder_random.0)?;
                 let peer_sessid = sigma2.responder_sessid;
-                let peer_eph_pub_key =
-                    CanonPkcPublicKeyRef::try_new(sigma2.responder_eph_pub_key.0)?;
+                let peer_eph_pub_key = fixed_len_field(sigma2.responder_eph_pub_key.0)?;
 
-                let fabric = state.fabrics.fabric(fab_idx)?;
+                let fabric = state.fabrics.get(fab_idx).ok_or(ScErrorCode::NoFabric)?;
 
-                let secret_key = initiator
-                    .secret_key
-                    .as_ref()
-                    .ok_or(ErrorCode::InvalidState)?;
+                // Set when Sigma1 was prepared
+                let secret_key = unwrap!(initiator.secret_key.as_ref());
 
                 // Decrypt TBE2 (symmetric with sigma3_decrypt on the responder side)
-                let len = initiator
-                    .casep
-                    .sigma2_decrypt(
-                        crypto,
-                        fabric,
-                        secret_key,
-                        raw_sigma2_payload,
-                        peer_random,
-                        peer_sessid,
-                        peer_eph_pub_key,
-                        encrypted2,
-                    )
-                    .inspect_err(|e| {
-                        debug!("Failed to decrypt Sigma2 TBE: {}", e);
-                    })?;
+                let len = initiator.casep.sigma2_decrypt(
+                    crypto,
+                    fabric,
+                    secret_key,
+                    raw_sigma2_payload,
+                    peer_random,
+                    peer_sessid,
+                    peer_eph_pub_key,
+                    encrypted2,
+                )?;
 
                 // Clear the secret key after ECDH
                 initiator.secret_key = None;
@@ -396,65 +399,42 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
                     .map(|icac| CertRef::new(TLVElement::new(icac.0)));
 
                 let mut tmp_buf = alloc!([0u8; CASE_LARGE_BUF_SIZE]); // TODO LARGE BUFFER
-                initiator
-                    .casep
-                    .validate_certs(
-                        crypto,
-                        state.rtc.utc_time(),
-                        fabric,
-                        &responder_noc,
-                        icac_cert.as_ref(),
-                        &mut tmp_buf[..],
-                    )
-                    .inspect_err(|e| {
-                        debug!("Certificate chain doesn't match: {}", e);
-                    })?;
+                let (responder_node_id, peer_catids) = initiator.casep.validate_certs(
+                    crypto,
+                    state.rtc.utc_time(),
+                    fabric,
+                    &responder_noc,
+                    icac_cert.as_ref(),
+                    &mut tmp_buf[..],
+                )?;
 
                 // Verify the responder's node ID matches the expected peer
-                if responder_noc.get_node_id()? != initiator.peer_node_id {
-                    debug!(
+                if responder_node_id != initiator.peer_node_id {
+                    warn!(
                         "Responder node ID doesn't match expected peer: expected {}, got {}",
-                        initiator.peer_node_id,
-                        responder_noc.get_node_id()?
+                        initiator.peer_node_id, responder_node_id
                     );
 
-                    Err(ErrorCode::Invalid)?;
+                    Err(ScErrorCode::NotAuthenticated)?;
                 }
 
                 // Verify signature
-                initiator
-                    .casep
-                    .validate_peer_tbs_signature(
-                        crypto,
-                        decrypted_data.responder_noc.0,
-                        decrypted_data.responder_icac.map(|a| a.0),
-                        &responder_noc,
-                        CanonPkcSignatureRef::try_new(decrypted_data.signature.0)?,
-                        &mut tmp_buf[..],
-                    )
-                    .inspect_err(|e| {
-                        debug!("Sigma2 signature doesn't match: {}", e);
-                    })?;
-
-                // Extract CAT IDs
-                let mut peer_catids: NocCatIds = Default::default();
-                responder_noc.get_cat_ids(&mut peer_catids)?;
+                initiator.casep.validate_peer_tbs_signature(
+                    crypto,
+                    decrypted_data.responder_noc.0,
+                    decrypted_data.responder_icac.map(|a| a.0),
+                    &responder_noc,
+                    fixed_len_field(decrypted_data.signature.0)?,
+                    &mut tmp_buf[..],
+                )?;
 
                 // Capture resumption ID
                 let mut resumption_id = CASE_RESUMPTION_ID_ZEROED;
-                resumption_id
-                    .access_mut()
-                    .copy_from_slice(decrypted_data.resumption_id.0);
+                resumption_id.load(fixed_len_field(decrypted_data.resumption_id.0)?);
 
-                Ok((peer_catids, resumption_id))
-            });
-
-            if result.is_err() {
-                complete_with_status(&mut exchange, SCStatusCodes::InvalidParameter, &[]).await?;
-            }
-
-            result.map(|(peer_catids, resumption_id)| (peer_catids, resumption_id, peer_params))
-        }?;
+                Ok((peer_catids, resumption_id, peer_params))
+            })?
+        };
 
         // Apply the responder's `session_parameters` to both the unsecured
         // session that carries the handshake (so Sigma3 retransmits use them)
@@ -468,7 +448,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         let signature = signature.init_with(CanonPkcSignature::init());
 
         exchange.with_state(matter, |state| {
-            let fabric = state.fabrics.fabric(fab_idx)?;
+            let fabric = state.fabrics.get(fab_idx).ok_or(ScErrorCode::NoFabric)?;
 
             // Use a temporary buffer for the TBS data
             let mut tmp_buf = alloc!([0u8; CASE_LARGE_BUF_SIZE]);
@@ -482,7 +462,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         exchange
             .send_with(|exchange_ref, tw| {
                 exchange_ref.with_state(matter, |state| {
-                    let fabric = state.fabrics.fabric(fab_idx)?;
+                    let fabric = state.fabrics.get(fab_idx).ok_or(ScErrorCode::NoFabric)?;
 
                     tw.start_struct(&TLVTag::Anonymous)?;
                     tw.str_cb(&TLVTag::Context(1), |buf| {
@@ -505,31 +485,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         // Step 8: Receive StatusReport
         exchange.recv_fetch().await?;
 
-        {
-            let rx = exchange.rx()?;
-            let meta = rx.meta();
-
-            if meta.proto_opcode != OpCode::StatusReport as u8 {
-                debug!(
-                    "Unexpected opcode: expected StatusReport, got {}",
-                    meta.proto_opcode
-                );
-                return Err(ErrorCode::InvalidOpcode.into());
-            }
-
-            let mut rb = ReadBuf::new(rx.payload());
-            let status = StatusReport::read(&mut rb)?;
-
-            if status.general_code != GeneralCode::Success
-                || status.proto_code != SCStatusCodes::SessionEstablishmentSuccess as u16
-            {
-                debug!(
-                    "CASE failed: general={:?}, proto_code={}",
-                    status.general_code, status.proto_code
-                );
-                return Err(status_error(&status));
-            }
-        }
+        check_established(exchange)?;
 
         // Step 9: Derive session keys and complete the session
         {
@@ -539,7 +495,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
             let (peer_addr, local_node_id) = exchange.with_state(matter, |state| {
                 let sess = exchange.id().session(state.sessions);
 
-                let fabric = state.fabrics.fabric(fab_idx)?;
+                let fabric = state.fabrics.get(fab_idx).ok_or(ScErrorCode::NoFabric)?;
 
                 initiator
                     .casep
@@ -593,7 +549,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
                         initiator.casep.shared_secret(),
                     ),
                 });
-                Ok::<_, Error>(())
+                Ok(())
             })?;
             exchange.transport().notify_resumption_dirty();
         }
@@ -616,15 +572,13 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
     /// - Populates the reserved session (rotating the `SharedSecret`
     ///   into place along with the new keys).
     /// - Marks the session live via `session.complete()`.
-    /// - Sends `SigmaFinished` (a StatusReport with
-    ///   `SessionEstablishmentSuccess`) which piggybacks the MRP ack
-    ///   for `Sigma2_Resume`, concluding the exchange.
+    /// - Sends `SigmaFinished` (a StatusReport with `Success`) which
+    ///   piggybacks the MRP ack for `Sigma2_Resume`, concluding the exchange.
     /// - Rotates the cache entry: same peer, same `SharedSecret`, new
     ///   `resumption_id`.
     ///
-    /// On `Resume2MIC` verification failure the initiator sends
-    /// `InvalidParameter` per Matter spec and returns an error; the
-    /// reserved session is dropped uncomitted.
+    /// Fails with `NotAuthenticated` if `Resume2MIC` does not verify. The
+    /// reserved session is then dropped uncommitted.
     ///
     /// Compiled only with the `case-resumption` feature.
     #[cfg(feature = "case-resumption")]
@@ -638,7 +592,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         local_sessid: u16,
         record: ResumableSession,
         initiator_random: &CaseRandom,
-    ) -> Result<(), Error> {
+    ) -> Result<(), ScError> {
         // ---- Parse Sigma2_Resume, copy out fields. ---------------------
         //
         // Same borrow-scoping pattern as the responder path: the parsed
@@ -649,29 +603,10 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
             let payload = exchange.rx()?.payload();
             let msg = Sigma2ResumeMsg::from_tlv(&get_root_node_struct(payload)?)?;
 
-            if msg.resumption_id.0.len() != CASE_RESUMPTION_ID_LEN
-                || msg.sigma2_resume_mic.0.len() != AEAD_TAG_LEN
-            {
-                debug!(
-                    "Sigma2_Resume: bad field length \
-                     (resumption_id={}, sigma2_resume_mic={})",
-                    msg.resumption_id.0.len(),
-                    msg.sigma2_resume_mic.0.len()
-                );
-                complete_with_status(exchange, SCStatusCodes::InvalidParameter, &[]).await?;
-                return Err(ErrorCode::Invalid.into());
-            }
-
-            let rid_bytes: &[u8; CASE_RESUMPTION_ID_LEN] = msg
-                .resumption_id
-                .0
-                .try_into()
-                .map_err(|_| ErrorCode::InvalidData)?;
             let mut new_rid = CASE_RESUMPTION_ID_ZEROED;
-            new_rid.load_from_array(rid_bytes);
+            new_rid.load(fixed_len_field(msg.resumption_id.0)?);
 
-            let mut mic = [0u8; AEAD_TAG_LEN];
-            mic.copy_from_slice(msg.sigma2_resume_mic.0);
+            let mic: [u8; AEAD_TAG_LEN] = *fixed_len_field(msg.sigma2_resume_mic.0)?.access();
 
             (new_rid, mic, msg.responder_sessid, msg.session_parameters)
         };
@@ -688,9 +623,8 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         )?;
 
         if verify_resume_mic(crypto, s2rk.reference(), RESUME2_MIC_NONCE, &resume2_mic).is_err() {
-            debug!("Sigma2_Resume: Resume2MIC verify failed");
-            complete_with_status(exchange, SCStatusCodes::InvalidParameter, &[]).await?;
-            return Err(ErrorCode::Invalid.into());
+            warn!("Sigma2_Resume: Resume2MIC verify failed");
+            return Err(ScErrorCode::NotAuthenticated.into());
         }
 
         // ---- Apply the responder's session parameters. ----------------
@@ -724,7 +658,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         // ---- Populate the reserved session with new keys + secret. ----
         let (peer_addr, local_nodeid) = exchange.with_state(matter, |state| {
             let sess = exchange.id().session(state.sessions);
-            let fabric = state.fabrics.fabric(fab_idx)?;
+            let fabric = state.fabrics.get(fab_idx).ok_or(ScErrorCode::NoFabric)?;
             Ok((sess.get_peer_addr(), fabric.node_id()))
         })?;
 
@@ -752,7 +686,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         session.complete();
 
         // ---- Send SigmaFinished (piggybacks MRP ack for Sigma2_Resume).
-        complete_with_status(exchange, SCStatusCodes::SessionEstablishmentSuccess, &[]).await?;
+        complete_with_status(exchange, ScStatusCode::Success, &[]).await?;
 
         // ---- Rotate the cache entry. ----------------------------------
         //
@@ -767,7 +701,7 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
                 resumption_id: new_rid,
                 shared_secret: record.shared_secret.clone(),
             });
-            Ok::<_, Error>(())
+            Ok(())
         })?;
         exchange.transport().notify_resumption_dirty();
 
@@ -781,16 +715,5 @@ impl<'a, C: Crypto + 'a> CaseInitiator<'a, C> {
         );
 
         Ok(())
-    }
-}
-
-/// The error for a failure `StatusReport` received from the CASE responder.
-fn status_error(status: &StatusReport<'_>) -> Error {
-    if status.proto_id == PROTO_ID_SECURE_CHANNEL as u32
-        && status.proto_code == SCStatusCodes::NoSharedTrustRoots as u16
-    {
-        ErrorCode::NoSharedTrustRoots.into()
-    } else {
-        ErrorCode::Invalid.into()
     }
 }

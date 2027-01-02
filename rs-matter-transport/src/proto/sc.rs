@@ -84,44 +84,90 @@ impl From<OpCode> for MessageMeta {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+/// The statuses of the Secure Channel protocol that say a session was not established.
+///
+/// The value of each variant is its value on the wire.
+#[derive(FromPrimitive, Debug, Copy, Clone, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum SCStatusCodes {
-    SessionEstablishmentSuccess = 0,
+pub enum ScStatusErrorCode {
+    /// The nodes have no root of trust in common.
     NoSharedTrustRoots = 1,
+    /// The handshake failed for any other reason.
     InvalidParameter = 2,
-    CloseSession = 3,
+    /// The node cannot run the handshake now. It can be tried again later.
     Busy = 4,
 }
 
-impl SCStatusCodes {
+/// A status of the Secure Channel protocol, as sent in a status report.
+#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ScStatusCode {
+    /// The session is established.
+    Success,
+    /// The sender closes the session. Not a failure, and not an answer to a handshake.
+    CloseSession,
+    /// The session was not established.
+    Error(ScStatusErrorCode),
+}
+
+impl ScStatusCode {
+    /// The status in `report`, or `None` if it is of another protocol, or not known.
+    pub fn from_report(report: &StatusReport<'_>) -> Option<Self> {
+        if report.proto_id != PROTO_ID_SECURE_CHANNEL as u32 {
+            return None;
+        }
+
+        match report.proto_code {
+            0 => (report.general_code == GeneralCode::Success).then_some(Self::Success),
+            3 => Some(Self::CloseSession),
+            code => num::FromPrimitive::from_u16(code).map(Self::Error),
+        }
+    }
+
+    /// The value of this status on the wire.
+    pub const fn to_u16(self) -> u16 {
+        match self {
+            Self::Success => 0,
+            Self::CloseSession => 3,
+            Self::Error(e) => e as u16,
+        }
+    }
+
     pub fn reliable(&self) -> bool {
         // CloseSession and Busy are sent without the R flag raised
-        !matches!(self, SCStatusCodes::CloseSession | SCStatusCodes::Busy)
+        !matches!(
+            self,
+            Self::CloseSession | Self::Error(ScStatusErrorCode::Busy)
+        )
     }
 
     pub fn as_report<'a>(&self, payload: &'a [u8]) -> StatusReport<'a> {
         let general_code = match self {
-            SCStatusCodes::SessionEstablishmentSuccess => GeneralCode::Success,
-            SCStatusCodes::CloseSession => GeneralCode::Success,
-            SCStatusCodes::Busy => GeneralCode::Busy,
-            SCStatusCodes::InvalidParameter | SCStatusCodes::NoSharedTrustRoots => {
-                GeneralCode::Failure
-            }
+            Self::Success | Self::CloseSession => GeneralCode::Success,
+            Self::Error(ScStatusErrorCode::Busy) => GeneralCode::Busy,
+            Self::Error(
+                ScStatusErrorCode::InvalidParameter | ScStatusErrorCode::NoSharedTrustRoots,
+            ) => GeneralCode::Failure,
         };
 
         StatusReport {
             general_code,
             proto_id: PROTO_ID_SECURE_CHANNEL as u32,
-            proto_code: *self as u16,
+            proto_code: self.to_u16(),
             proto_data: payload,
         }
     }
 }
 
+impl From<ScStatusErrorCode> for ScStatusCode {
+    fn from(e: ScStatusErrorCode) -> Self {
+        Self::Error(e)
+    }
+}
+
 pub fn sc_write(
     wb: &mut WriteBuf,
-    status_code: SCStatusCodes,
+    status_code: ScStatusCode,
     payload: &[u8],
 ) -> Result<Option<MessageMeta>, BufferError> {
     status_code.as_report(payload).write(wb)?;
@@ -225,5 +271,50 @@ impl<'a> StatusReport<'a> {
         wb.copy_from_slice(self.proto_data)?;
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn status_is_read_back_from_its_report() {
+        for (status, value) in [
+            (ScStatusCode::Success, 0),
+            (ScStatusErrorCode::NoSharedTrustRoots.into(), 1),
+            (ScStatusErrorCode::InvalidParameter.into(), 2),
+            (ScStatusCode::CloseSession, 3),
+            (ScStatusErrorCode::Busy.into(), 4),
+        ] {
+            let report = status.as_report(&[]);
+
+            assert_eq!(report.proto_code, value);
+            assert_eq!(ScStatusCode::from_report(&report), Some(status));
+        }
+    }
+
+    #[test]
+    fn other_reports_have_no_status() {
+        let success = ScStatusCode::Success.as_report(&[]);
+
+        for report in [
+            StatusReport {
+                proto_id: 1,
+                ..success.clone()
+            },
+            StatusReport {
+                general_code: GeneralCode::Failure,
+                ..success.clone()
+            },
+            StatusReport {
+                general_code: GeneralCode::Failure,
+                proto_code: 0xffff,
+                ..success
+            },
+        ] {
+            assert_eq!(ScStatusCode::from_report(&report), None, "{report:?}");
+        }
     }
 }

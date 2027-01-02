@@ -29,13 +29,12 @@ use rs_matter::crypto::{
     SigningSecretKey, AEAD_CANON_KEY_LEN,
 };
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM};
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::group_keys::GroupEpochKeyEntry;
 use rs_matter::onboard::cac::RcacGenerator;
 use rs_matter::onboard::noc::NocGenerator;
 use rs_matter::respond::Responder;
 use rs_matter::sc::case::CaseInitiator;
-use rs_matter::sc::{OpCode, SecureChannel, PROTO_ID_SECURE_CHANNEL};
+use rs_matter::sc::{OpCode, ScError, ScErrorCode, SecureChannel, PROTO_ID_SECURE_CHANNEL};
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::transport::network::{Address, NetworkError, NetworkSend, NoNetwork};
 use rs_matter::transport::packet::PacketHdr;
@@ -366,7 +365,7 @@ fn run_case_handshake_test<const HANDLERS: usize, const PARALLEL: usize>(
                     .await
                     .unwrap_err();
 
-                    assert_eq!(err.code(), ErrorCode::NoSharedTrustRoots);
+                    assert_eq!(err.code(), ScErrorCode::StatusNoSharedTrustRoots);
                 }
 
                 for handshake in 1..=handshakes {
@@ -454,7 +453,7 @@ async fn run_case_handshake<C: Crypto>(
     peer_addr: Address,
     fab_idx: core::num::NonZeroU8,
     peer_node_id: u64,
-) -> Result<(), Error> {
+) -> Result<(), ScError> {
     info!("Creating plaintext session and initiating CASE handshake...");
 
     let exchange = Exchange::initiate_plaintext(matter.transport(), crypto, peer_addr).await?;

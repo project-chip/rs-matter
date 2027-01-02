@@ -22,21 +22,19 @@
 
 use rand_core::Rng;
 
-use crate::crypto::{
-    CanonEcPointRef, Crypto, HmacHashRef, Kdf, AEAD_CANON_KEY_LEN, EC_POINT_ZEROED,
-    HMAC_HASH_ZEROED,
-};
+use crate::crypto::{Crypto, Kdf, AEAD_CANON_KEY_LEN, EC_POINT_ZEROED, HMAC_HASH_ZEROED};
 use crate::dm::AttrChangeNotifier;
-use crate::error::{Error, ErrorCode};
+use crate::error::{fixed_len_field, ScError, ScErrorCode};
 use crate::host::ExchangeScExt as _;
-use crate::pase::spake2p::{Spake2P, Spake2pRandom, Spake2pRandomRef, Spake2pSessionKeys};
+use crate::pase::spake2p::{Spake2P, Spake2pRandom, Spake2pSessionKeys};
 use crate::tlv::{get_root_node_struct, FromTLV, OctetStr, TLVElement, TagType, ToTLV};
 use crate::transport::exchange::Exchange;
 use crate::transport::session::{ReservedSession, SessionMode};
 use crate::utils::init::{init, Init};
 use crate::ScHost;
 use crate::{
-    acknowledge_and_flush, check_opcode, complete_with_status, expect_opcode, OpCode, SCStatusCodes,
+    acknowledge_and_flush, check_opcode, complete_with_status, report_failure, OpCode,
+    ScStatusCode, ScStatusErrorCode,
 };
 
 use super::{
@@ -77,41 +75,41 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
     ///
     /// Consumes the exchange: on return the PAKE handshake has either
     /// completed, been rejected, or aborted, and the exchange is dropped.
-    pub async fn handle(&mut self, mut exchange: Exchange<'_>) -> Result<(), Error> {
-        let result = self.handle_inner(&mut exchange).await;
+    pub async fn handle(&mut self, mut exchange: Exchange<'_>) -> Result<(), ScError> {
+        let result = self.handshake(&mut exchange).await;
 
         // Per Matter Core spec, every unsuccessful PAKE
         // handshake within the open commissioning window must be counted; the
         // window SHALL be revoked after 20. We charge a failure for any path
-        // that errored mid-handshake or returned `Ok(false)` from
-        // `handle_inner` (PAKE3 verify failed). Successful handshakes and
+        // that errored mid-handshake. Successful handshakes and
         // protocol-level rejections (e.g. "another PAKE session in progress",
-        // which is not a wrong-passcode attempt) return `Ok(true)` and
+        // which is not a wrong-passcode attempt) return `Ok(())` and
         // therefore are not counted.
         //
         // We also unconditionally clear `session_timeout` so the next inbound
         // PBKDFParamRequest isn't blocked by a stale "session in progress"
         // marker left behind by an aborted handshake.
-        let pake_failed = matches!(result, Ok(false) | Err(_));
-
-        if pake_failed {
+        if let Err(err) = &result {
             let notify_mdns = || exchange.transport().notify_comm_window_changed();
             let notify_change =
                 |endpt_id, cluster_id| self.notify.notify_cluster_changed(endpt_id, cluster_id);
 
             let _ = exchange.with_state(self.matter, |state| {
-                state.pase.record_pake_failure(notify_mdns, notify_change)
+                state.pase.record_pake_failure(notify_mdns, notify_change);
+                Ok(())
             });
+
+            report_failure(&mut exchange, err).await;
         }
 
-        result.map(|_| ())
+        result
     }
 
-    async fn handle_inner(&mut self, exchange: &mut Exchange<'_>) -> Result<bool, Error> {
+    async fn handshake(&mut self, exchange: &mut Exchange<'_>) -> Result<(), ScError> {
         let mut session = ReservedSession::reserve(exchange.transport(), self.crypto).await?;
 
         if !self.update_session_timeout(exchange, true).await? {
-            return Ok(true);
+            return Ok(());
         }
 
         // If the commissioning window is not open we silently drop the
@@ -127,33 +125,31 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
             .await?
         {
             self.clear_session_timeout(exchange)?;
-            return Ok(true);
+            return Ok(());
         }
 
         exchange.recv_fetch().await?;
 
         if !self.update_session_timeout(exchange, false).await? {
-            return Ok(true);
+            return Ok(());
         }
 
         if !self.handle_pasepake1(exchange).await? {
             self.clear_session_timeout(exchange)?;
-            return Ok(true);
+            return Ok(());
         }
 
         exchange.recv_fetch().await?;
 
         if !self.update_session_timeout(exchange, false).await? {
-            return Ok(true);
+            return Ok(());
         }
 
-        let success = self.handle_pasepake3(exchange, session).await?;
+        self.handle_pasepake3(exchange, session).await?;
 
         exchange.acknowledge().await?;
 
-        self.clear_session_timeout(exchange)?;
-
-        Ok(success)
+        self.clear_session_timeout(exchange)
     }
 
     /// Handle a PBKDFParamRequest message
@@ -169,7 +165,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
         &mut self,
         exchange: &mut Exchange<'_>,
         session: &mut ReservedSession<'_>,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, ScError> {
         check_opcode(exchange, OpCode::PBKDFParamRequest)?;
 
         let rx = exchange.rx()?;
@@ -186,7 +182,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
             exchange.with_state(self.matter, |state| {
                 state
                     .pase
-                    .check_comm_window_timeout(notify_mdns, notify_change)?;
+                    .check_comm_window_timeout(notify_mdns, notify_change);
 
                 if let Some(comm_window) = state.pase.comm_window() {
                     let src = comm_window.verifier.salt_bytes();
@@ -209,7 +205,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
                 let req = PBKDFParamReq::from_tlv(&TLVElement::new(rx.payload()))?;
                 if req.passcode_id != 0 {
                     warn!("Can't yet handle passcode_id != 0");
-                    Err(ErrorCode::Invalid)?;
+                    Err(ScErrorCode::InvalidMessage)?;
                 }
 
                 // Stash the initiator's MRP `session_parameters` (Matter
@@ -227,7 +223,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
                 let local_sessid = exchange
                     .with_state(self.matter, |state| Ok(state.sessions.get_next_sess_id()))?;
 
-                initiator_random.load(Spake2pRandomRef::try_new(req.initiator_random.0)?);
+                initiator_random.load(fixed_len_field(req.initiator_random.0)?);
 
                 // Generate response
                 let resp = PBKDFParamResp {
@@ -259,7 +255,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
                         self.spake2p.finish_context::<&C>(context, wb.as_slice())?;
                     }
 
-                    Ok::<_, Error>(Some(OpCode::PBKDFParamResponse.into()))
+                    Ok::<_, ScError>(Some(OpCode::PBKDFParamResponse.into()))
                 })
                 .await?;
 
@@ -285,14 +281,14 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
     /// continues), or `Ok(false)` when the commissioning window has
     /// closed between PBKDF and Pake1 and the request was silently
     /// dropped.
-    async fn handle_pasepake1(&mut self, exchange: &mut Exchange<'_>) -> Result<bool, Error> {
-        expect_opcode(exchange, OpCode::PASEPake1).await?;
+    async fn handle_pasepake1(&mut self, exchange: &mut Exchange<'_>) -> Result<bool, ScError> {
+        check_opcode(exchange, OpCode::PASEPake1)?;
 
         acknowledge_and_flush(exchange).await?;
 
         let req = get_root_node_struct(exchange.rx()?.payload())?;
         let pake1 = Pake1::from_tlv(&req)?;
-        let a_pt: CanonEcPointRef<'_> = pake1.pa.0.try_into()?;
+        let a_pt = fixed_len_field(pake1.pa.0)?;
 
         let mut b_pt = EC_POINT_ZEROED;
         let mut cb = HMAC_HASH_ZEROED;
@@ -305,7 +301,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
             exchange.with_state(self.matter, |state| {
                 state
                     .pase
-                    .check_comm_window_timeout(notify_mdns, notify_change)?;
+                    .check_comm_window_timeout(notify_mdns, notify_change);
 
                 if let Some(comm_window) = state.pase.comm_window() {
                     self.spake2p.setup_verifier(
@@ -332,7 +328,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
                     };
                     resp.to_tlv(&TagType::Anonymous, wb)?;
 
-                    Ok::<_, Error>(Some(OpCode::PASEPake2.into()))
+                    Ok::<_, ScError>(Some(OpCode::PASEPake2.into()))
                 })
                 .await?;
             Ok(true)
@@ -353,88 +349,75 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
         &mut self,
         exchange: &mut Exchange<'_>,
         mut session: ReservedSession<'_>,
-    ) -> Result<bool, Error> {
-        expect_opcode(exchange, OpCode::PASEPake3).await?;
+    ) -> Result<(), ScError> {
+        check_opcode(exchange, OpCode::PASEPake3)?;
 
         let req = get_root_node_struct(exchange.rx()?.payload())?;
         let pake3 = Pake3::from_tlv(&req)?;
-        let ca: HmacHashRef<'_> = pake3.ca.0.try_into()?;
+        let (local_sessid, peer_sessid, ke) = self.spake2p.verify(fixed_len_field(pake3.ca.0)?)?;
 
-        let verify_result = self.spake2p.verify(ca);
-        let success = verify_result.is_ok();
+        // Get the keys
+        let mut session_keys = Spake2pSessionKeys::new(); // TODO: MEDIUM BUFFER
+        self.crypto
+            .kdf()?
+            .expand(&[], ke, SPAKE2_SESSION_KEYS_INFO, &mut session_keys)?;
 
-        let status = match verify_result {
-            Ok((local_sessid, peer_sessid, ke)) => {
-                // Get the keys
-                let mut session_keys = Spake2pSessionKeys::new(); // TODO: MEDIUM BUFFER
-                self.crypto
-                    .kdf()?
-                    .expand(&[], ke, SPAKE2_SESSION_KEYS_INFO, &mut session_keys)
-                    .map_err(|_x| ErrorCode::InvalidData)?;
+        // Create a session
+        let peer_addr = exchange.with_state(self.matter, |state| {
+            let sess = exchange.id().session(state.sessions);
+            Ok(sess.get_peer_addr())
+        })?;
 
-                // Create a session
-                let peer_addr = exchange.with_state(self.matter, |state| {
-                    let sess = exchange.id().session(state.sessions);
-                    Ok(sess.get_peer_addr())
-                })?;
+        let (dec_key, remaining) = session_keys
+            .reference()
+            .split::<AEAD_CANON_KEY_LEN, { AEAD_CANON_KEY_LEN * 2 }>();
+        let (enc_key, att_challenge) = remaining.split::<AEAD_CANON_KEY_LEN, AEAD_CANON_KEY_LEN>();
 
-                let (dec_key, remaining) = session_keys
-                    .reference()
-                    .split::<AEAD_CANON_KEY_LEN, { AEAD_CANON_KEY_LEN * 2 }>();
-                let (enc_key, att_challenge) =
-                    remaining.split::<AEAD_CANON_KEY_LEN, AEAD_CANON_KEY_LEN>();
+        session.update(
+            0,
+            0,
+            peer_sessid,
+            local_sessid,
+            peer_addr,
+            SessionMode::Pase { fab_idx: 0 },
+            Some(dec_key),
+            Some(enc_key),
+            Some(att_challenge),
+            None,
+        )?;
 
-                session.update(
+        // Complete the reserved session and thus make the `Session` instance
+        // immediately available for use by the system.
+        //
+        // We need to do this _before_ we send the response to the peer, or else we risk missing
+        // (dropping) the first messages the peer would send us on the newly-established session,
+        // as it might start using it right after it receives the response, while it is still marked
+        // as reserved.
+        session.complete();
+
+        // Per CHIP `CommissioningWindowManager::OnSessionEstablished`,
+        // arm the fail-safe automatically once a PASE session is up so
+        // the commissioner can issue `AddTrustedRootCertificate` and
+        // friends without first sending `ArmFailSafe` itself. Mirrors
+        // `CHIP_DEVICE_CONFIG_FAILSAFE_EXPIRY_LENGTH_SEC` (60s default).
+        exchange.with_state(self.matter, |state| {
+            if !state.failsafe.is_armed() {
+                let session_mode = SessionMode::Pase { fab_idx: 0 };
+                // An idle fail-safe can always be armed over PASE
+                unwrap!(state.failsafe.arm(
+                    crate::failsafe::DEFAULT_FAILSAFE_EXPIRY_SECS,
                     0,
-                    0,
-                    peer_sessid,
-                    local_sessid,
-                    peer_addr,
-                    SessionMode::Pase { fab_idx: 0 },
-                    Some(dec_key),
-                    Some(enc_key),
-                    Some(att_challenge),
-                    None,
-                )?;
-
-                // Complete the reserved session and thus make the `Session` instance
-                // immediately available for use by the system.
-                //
-                // We need to do this _before_ we send the response to the peer, or else we risk missing
-                // (dropping) the first messages the peer would send us on the newly-established session,
-                // as it might start using it right after it receives the response, while it is still marked
-                // as reserved.
-                session.complete();
-
-                // Per CHIP `CommissioningWindowManager::OnSessionEstablished`,
-                // arm the fail-safe automatically once a PASE session is up so
-                // the commissioner can issue `AddTrustedRootCertificate` and
-                // friends without first sending `ArmFailSafe` itself. Mirrors
-                // `CHIP_DEVICE_CONFIG_FAILSAFE_EXPIRY_LENGTH_SEC` (60s default).
-                exchange.with_state(self.matter, |state| {
-                    if !state.failsafe.is_armed() {
-                        let session_mode = SessionMode::Pase { fab_idx: 0 };
-                        state.failsafe.arm(
-                            crate::failsafe::DEFAULT_FAILSAFE_EXPIRY_SECS,
-                            0,
-                            &session_mode,
-                            state.pase.comm_window().is_some(),
-                        )?;
-                    }
-
-                    Ok(())
-                })?;
-
-                exchange.transport().notify_timeouts_changed();
-
-                SCStatusCodes::SessionEstablishmentSuccess
+                    &session_mode,
+                    state.pase.comm_window().is_some(),
+                ));
             }
-            Err(status) => status,
-        };
 
-        complete_with_status(exchange, status, &[]).await?;
+            Ok(())
+        })?;
 
-        Ok(success)
+        exchange.transport().notify_timeouts_changed();
+
+        complete_with_status(exchange, ScStatusCode::Success, &[]).await
     }
 
     /// Update the PASE session timeout tracker
@@ -451,7 +434,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
         &mut self,
         exchange: &mut Exchange<'_>,
         new: bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, ScError> {
         let status = exchange.with_state(self.matter, |state| {
             if state
                 .pase
@@ -466,7 +449,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
             if let Some(sd) = state.pase.session_timeout.as_mut() {
                 if sd.exch_id != exchange.id() {
                     debug!("Another PAKE session in progress");
-                    Ok(Some(SCStatusCodes::Busy))
+                    Ok(Some(ScStatusErrorCode::Busy))
                 } else {
                     state.pase.session_timeout = Some(super::SessionEstTimeout::new(exchange.id()));
 
@@ -478,12 +461,12 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
                 Ok(None)
             } else {
                 warn!("PAKE session not found or expired");
-                Ok(Some(SCStatusCodes::InvalidParameter))
+                Ok(Some(ScStatusErrorCode::InvalidParameter))
             }
         })?;
 
         if let Some(status) = status {
-            complete_with_status(exchange, status, &[]).await?;
+            complete_with_status(exchange, status.into(), &[]).await?;
 
             Ok(false)
         } else {
@@ -492,7 +475,7 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier> PaseResponder<'a, M, C, N>
     }
 
     /// Clear the PASE session timeout tracker
-    fn clear_session_timeout(&mut self, exchange: &Exchange) -> Result<(), Error> {
+    fn clear_session_timeout(&mut self, exchange: &Exchange) -> Result<(), ScError> {
         exchange.with_state(self.matter, |state| {
             state.pase.session_timeout = None;
             Ok(())

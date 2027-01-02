@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -36,9 +36,11 @@ use core::cell::RefCell;
 use core::future::Future;
 use core::pin::pin;
 
-use rs_matter::bdx::{Bdx, BdxReader, BdxUploadInitiator, BdxWriter};
+use rs_matter::bdx::{
+    Bdx, BdxError, BdxErrorCode, BdxReader, BdxStatusErrorCode, BdxUploadInitiator, BdxWriter,
+};
 use rs_matter::dm::clusters::diag_logs::client::{DiagLogsBdxHandler, DiagLogsReceiver};
-use rs_matter::error::Error;
+use rs_matter::error::{Error, ErrorCode};
 use rs_matter::utils::futures::{select, Coalesce, Either};
 use rs_matter::utils::sync::Notification;
 use rs_matter::utils::timers::{Duration, Timer};
@@ -59,9 +61,9 @@ fn log_of(len: usize) -> Vec<u8> {
 }
 
 /// Fail (rather than hang) if the transfer doesn't make progress.
-async fn with_timeout<F, T>(fut: F) -> Result<T, Error>
+async fn with_timeout<F, T>(fut: F) -> T
 where
-    F: Future<Output = Result<T, Error>>,
+    F: Future<Output = T>,
 {
     match select(pin!(fut), pin!(Timer::after(Duration::from_secs(30)))).await {
         Either::First(r) => r,
@@ -70,7 +72,7 @@ where
 }
 
 /// Write a whole buffer via `BdxWriter`, honoring partial-accept.
-async fn write_all(writer: &mut BdxWriter<'_, '_>, mut data: &[u8]) -> Result<(), Error> {
+async fn write_all(writer: &mut BdxWriter<'_, '_>, mut data: &[u8]) -> Result<(), BdxError> {
     while !data.is_empty() {
         let n = writer.write(data).await?;
         assert!(n > 0);
@@ -171,4 +173,58 @@ fn diag_logs_bdx_receive() {
         .await
     })
     .unwrap();
+}
+
+/// A [`DiagLogsReceiver`] that fails after the first bytes, ending the transfer with
+/// the given status of its own, if any.
+struct FailingReceiver(Option<BdxStatusErrorCode>);
+
+impl DiagLogsReceiver for FailingReceiver {
+    async fn receive(
+        &self,
+        _file_designator: &[u8],
+        reader: &mut BdxReader<'_>,
+    ) -> Result<(), Error> {
+        reader.read(&mut [0; 10]).await?;
+
+        if let Some(status) = self.0 {
+            Err(reader.abort(status).await)?;
+        }
+
+        Err(ErrorCode::StdIoError.into())
+    }
+}
+
+/// The device is told when the receiver cannot take the log, with the status of the
+/// receiver if it gives one.
+#[test]
+fn diag_logs_bdx_receiver_fails() {
+    init_env_logger();
+
+    for (status, expected) in [
+        (None, BdxStatusErrorCode::TransferFailedUnknownError),
+        (
+            Some(BdxStatusErrorCode::LengthTooLarge),
+            BdxStatusErrorCode::LengthTooLarge,
+        ),
+    ] {
+        let runner = new_default_runner();
+        let handler = Bdx::new(DiagLogsBdxHandler::new(FailingReceiver(status)));
+
+        futures_lite::future::block_on(async {
+            select(runner.run_responder(handler), async {
+                let exchange = runner.initiate_exchange().await?;
+                let mut wbuf = [0u8; 1024];
+                let mut writer = exchange.upload(&mut wbuf, FILE_DESIGNATOR, None).await?;
+
+                let result = with_timeout(write_all(&mut writer, &log_of(5000))).await;
+                assert_eq!(result.unwrap_err().code(), BdxErrorCode::Status(expected));
+
+                Ok::<_, Error>(())
+            })
+            .coalesce()
+            .await
+        })
+        .unwrap();
+    }
 }

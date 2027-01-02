@@ -24,21 +24,18 @@ use core::num::NonZeroU8;
 
 use crate::crypto::Crypto;
 use crate::dm::NodeId;
-use crate::error::Error;
-#[cfg(feature = "case-responder-only")]
-use crate::error::ErrorCode;
+use crate::error::{ScError, ScErrorCode};
 use crate::pase::PaseInitiator;
 use crate::transport::exchange::Exchange;
 use crate::transport::network::Address;
-use crate::transport::TransportPreference;
+use crate::transport::{TransportErrorCode, TransportPreference};
 use crate::utils::sync::MaybeSend;
 use crate::ScHost;
 #[cfg(not(feature = "case-responder-only"))]
 use {
-    crate::case::CaseInitiator,
-    crate::error::ErrorCode,
+    crate::case::{setup::CaseSetupTurn, CaseInitiator},
     crate::transport::network::MatterRemoteService,
-    crate::transport::{CaseSetupTurn, Transport},
+    crate::transport::Transport,
 };
 
 /// Opens exchanges over sessions which may have to be established first.
@@ -59,11 +56,11 @@ pub trait ExchangeInitiator<'a>: Sized {
     ///
     /// Establishing requires a running mDNS responder (e.g.
     /// `BuiltinMdns::run`) to service the resolve; without one the
-    /// resolve times out and this returns [`ErrorCode::NotFound`].
+    /// resolve times out and this returns `Transport(NotFound)`, see [`ScErrorCode`].
     ///
     /// With the `case-responder-only` feature the establish path is compiled
     /// out: only an existing session is reused, and if none exists this returns
-    /// [`ErrorCode::NoSession`] instead of opening a new one. This lets the linker
+    /// `Transport(NoSession)` instead of opening a new one. This lets the linker
     /// drop the CASE initiator and mDNS resolver from a node that never needs to
     /// initiate CASE (a pure accessory that only reports over sessions its peers
     /// established).
@@ -72,7 +69,7 @@ pub trait ExchangeInitiator<'a>: Sized {
         crypto: C,
         fabric_idx: NonZeroU8,
         peer_node_id: NodeId,
-    ) -> impl Future<Output = Result<Self, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<Self, ScError>> + MaybeSend;
 
     /// [`Self::initiate`], choosing the transport a newly established session
     /// runs over.
@@ -80,15 +77,15 @@ pub trait ExchangeInitiator<'a>: Sized {
     /// Only matters when no session to the peer exists yet - an existing session
     /// is reused whatever it runs over. Pass
     /// [`TransportPreference::LargePayload`] to require TCP; the peer must have
-    /// advertised TCP server support or establishment fails rather than silently
-    /// downgrading. See [`TransportPreference`].
+    /// advertised TCP server support, or establishment fails with
+    /// [`ScErrorCode::TransportNotSupported`] rather than silently downgrading. See [`TransportPreference`].
     fn initiate_with_transport<M: ScHost, C: Crypto>(
         matter: &'a M,
         crypto: C,
         fabric_idx: NonZeroU8,
         peer_node_id: NodeId,
         transport: TransportPreference,
-    ) -> impl Future<Output = Result<Self, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<Self, ScError>> + MaybeSend;
 
     /// Establish a new **PASE** session to a not-yet-commissioned node at the
     /// given peer address, and return the ID of the session.
@@ -110,7 +107,7 @@ pub trait ExchangeInitiator<'a>: Sized {
         crypto: C,
         peer_addr: Address,
         passcode: u32,
-    ) -> impl Future<Output = Result<u32, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<u32, ScError>> + MaybeSend;
 }
 
 impl<'a> ExchangeInitiator<'a> for Exchange<'a> {
@@ -120,7 +117,7 @@ impl<'a> ExchangeInitiator<'a> for Exchange<'a> {
         crypto: C,
         fabric_idx: NonZeroU8,
         peer_node_id: NodeId,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ScError> {
         Self::initiate_with_transport(
             matter,
             crypto,
@@ -137,18 +134,9 @@ impl<'a> ExchangeInitiator<'a> for Exchange<'a> {
         fabric_idx: NonZeroU8,
         peer_node_id: NodeId,
         transport: TransportPreference,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, ScError> {
         // Reuse an existing CASE session if present.
-        let existing = matter.with_sc_state(|state| {
-            Ok::<_, Error>(
-                state
-                    .sessions
-                    .get_for_node(fabric_idx, peer_node_id)
-                    .map(|s| s.id),
-            )
-        })?;
-
-        if let Some(session_id) = existing {
+        if let Some(session_id) = session_for_node(matter, fabric_idx, peer_node_id) {
             return Ok(Self::initiate_for_session(
                 matter.transport(),
                 crypto,
@@ -164,11 +152,25 @@ impl<'a> ExchangeInitiator<'a> for Exchange<'a> {
         crypto: C,
         peer_addr: Address,
         passcode: u32,
-    ) -> Result<u32, Error> {
+    ) -> Result<u32, ScError> {
         let exchange = Self::initiate_plaintext(matter.transport(), &crypto, peer_addr).await?;
 
         PaseInitiator::perform(matter, exchange, &crypto, passcode, None).await
     }
+}
+
+/// The ID of the CASE session to the node, if there is one.
+fn session_for_node<M: ScHost>(
+    matter: &M,
+    fabric_idx: NonZeroU8,
+    peer_node_id: NodeId,
+) -> Option<u32> {
+    matter.with_sc_state(|state| {
+        state
+            .sessions
+            .get_for_node(fabric_idx, peer_node_id)
+            .map(|session| session.id)
+    })
 }
 
 /// Establish a fresh CASE session to an already-commissioned peer (resolving
@@ -179,7 +181,7 @@ impl<'a> ExchangeInitiator<'a> for Exchange<'a> {
 /// and uses its session, or returns its error.
 ///
 /// With the `case-responder-only` feature this is compiled out and replaced
-/// by an immediate [`ErrorCode::NoSession`]: reporting (and every other
+/// by an immediate `Transport(NoSession)`: reporting (and every other
 /// on-demand initiator) then reuses an existing session or fails, and the
 /// linker drops the whole CASE-initiator and mDNS-resolver machinery.
 #[cfg(not(feature = "case-responder-only"))]
@@ -189,13 +191,9 @@ async fn initiate_new_case<'a, M: ScHost, C: Crypto>(
     fabric_idx: NonZeroU8,
     peer_node_id: NodeId,
     transport: TransportPreference,
-) -> Result<Exchange<'a>, Error> {
+) -> Result<Exchange<'a>, ScError> {
     loop {
-        match matter
-            .transport()
-            .case_setups()
-            .enter(fabric_idx, peer_node_id)
-        {
+        match matter.case_setups().enter(fabric_idx, peer_node_id) {
             CaseSetupTurn::Wait(setup) => setup.wait().await?,
             CaseSetupTurn::Establish(mut setup) => {
                 let session_id =
@@ -213,16 +211,7 @@ async fn initiate_new_case<'a, M: ScHost, C: Crypto>(
 
         // The handshake waited for succeeded, or its initiator gave it up
         // and there is no session yet.
-        let existing = matter.with_sc_state(|state| {
-            Ok::<_, Error>(
-                state
-                    .sessions
-                    .get_for_node(fabric_idx, peer_node_id)
-                    .map(|s| s.id),
-            )
-        })?;
-
-        if let Some(session_id) = existing {
+        if let Some(session_id) = session_for_node(matter, fabric_idx, peer_node_id) {
             return Ok(Exchange::initiate_for_session(
                 matter.transport(),
                 crypto,
@@ -241,9 +230,13 @@ async fn establish_case<M: ScHost, C: Crypto>(
     fabric_idx: NonZeroU8,
     peer_node_id: NodeId,
     transport: TransportPreference,
-) -> Result<u32, Error> {
+) -> Result<u32, ScError> {
     let compressed_fabric_id = matter.with_sc_state(|state| {
-        Ok::<_, Error>(state.fabrics.fabric(fabric_idx)?.compressed_fabric_id())
+        state
+            .fabrics
+            .get(fabric_idx)
+            .map(|fabric| fabric.compressed_fabric_id())
+            .ok_or(ScErrorCode::NoFabric)
     })?;
 
     let service = MatterRemoteService::Operational {
@@ -270,12 +263,14 @@ async fn establish_case<M: ScHost, C: Crypto>(
             "Large-payload session requested for node {:?} but it does not advertise TCP server support",
             peer_node_id
         );
-        return Err(ErrorCode::NoNetworkInterface.into());
+        return Err(ScErrorCode::TransportNotSupported.into());
     }
 
     let peer_mrp = resolved.peer_mrp_params();
 
-    let mut last_err = Some(Error::from(ErrorCode::NotFound));
+    let mut last_err = Some(ScError::from(ScErrorCode::Transport(
+        TransportErrorCode::NotFound,
+    )));
 
     for addr in resolved.addrs.iter().copied() {
         let peer = match transport {
@@ -327,21 +322,15 @@ async fn establish_case<M: ScHost, C: Crypto>(
         return Err(err);
     }
 
-    matter.with_sc_state(|state| {
-        let session = state
-            .sessions
-            .get_for_node(fabric_idx, peer_node_id)
-            .ok_or(ErrorCode::NoSession)?;
-
-        Ok::<_, Error>(session.id)
-    })
+    session_for_node(matter, fabric_idx, peer_node_id)
+        .ok_or_else(|| ScError::from(ScErrorCode::Transport(TransportErrorCode::NoSession)))
 }
 
 /// The `case-responder-only` variant: never establish a new CASE session.
 ///
 /// See the other `initiate_new_case` for why this
 /// exists. Reporting (and any other on-demand initiator) reuses an existing
-/// session or gets [`ErrorCode::NoSession`]; nothing here references the CASE
+/// session or gets `Transport(NoSession)`; nothing here references the CASE
 /// initiator or the mDNS resolver, so the linker can drop them.
 #[cfg(feature = "case-responder-only")]
 async fn initiate_new_case<'a, M: ScHost, C: Crypto>(
@@ -350,6 +339,8 @@ async fn initiate_new_case<'a, M: ScHost, C: Crypto>(
     _fabric_idx: NonZeroU8,
     _peer_node_id: NodeId,
     _transport: TransportPreference,
-) -> Result<Exchange<'a>, Error> {
-    Err(ErrorCode::NoSession.into())
+) -> Result<Exchange<'a>, ScError> {
+    Err(ScError::from(ScErrorCode::Transport(
+        TransportErrorCode::NoSession,
+    )))
 }

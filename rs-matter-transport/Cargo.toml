@@ -77,8 +77,6 @@ large-buffers-8192 = ["rs-matter-dm-core/large-buffers-8192"]
 large-buffers-4096 = ["rs-matter-dm-core/large-buffers-4096"]
 # CASE session resumption (Sigma2-Resume fast-path + its persisted cache).
 case-resumption = []
-# Never initiate a new CASE session. Keeps no state for the CASE setups in progress.
-case-responder-only = []
 # Enable `debug`-level logging of TLV payloads.
 log-tlv-payload = []
 # Promote MRP-diagnostic logs from `debug` to `warn`.

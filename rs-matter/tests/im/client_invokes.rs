@@ -18,9 +18,7 @@
 //! Client-side invoke tests exercising the `InvokeSender` API.
 
 use rs_matter::dm::clusters::app::on_off::OnOffClient as _;
-use rs_matter::im::{
-    CmdDataTag, ImClient, ImClientErrorCode, ImErrorCode, ImStatusErrorCode, TxOutcome,
-};
+use rs_matter::im::{CmdDataTag, ImClient, ImClientErrorCode, ImStatusErrorCode, TxOutcome};
 use rs_matter::tlv::{TLVTag, TLVWrite};
 use rs_matter::utils::futures::{block_on, select, Coalesce};
 
@@ -126,7 +124,7 @@ fn test_client_no_data_command_refused() {
                 .expect_err("a refused command should be an error");
             assert_eq!(
                 err.code(),
-                ImClientErrorCode::Im(ImErrorCode::Status(ImStatusErrorCode::UnsupportedAccess))
+                ImClientErrorCode::Status(ImStatusErrorCode::UnsupportedAccess)
             );
 
             Ok(())
@@ -156,7 +154,7 @@ fn test_client_no_data_command_missing_endpoint() {
                 .expect_err("a command to a missing endpoint should be an error");
             assert_eq!(
                 err.code(),
-                ImClientErrorCode::Im(ImErrorCode::Status(ImStatusErrorCode::UnsupportedEndpoint))
+                ImClientErrorCode::Status(ImStatusErrorCode::UnsupportedEndpoint)
             );
 
             Ok(())

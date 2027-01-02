@@ -41,7 +41,7 @@ use core::fmt::Write as _;
 use core::future::Future;
 use core::num::NonZeroU8;
 
-use crate::bdx::{BdxHandler, BdxResponder, BdxStatus};
+use crate::bdx::{BdxError, BdxHandler, BdxResponder, BdxStatusErrorCode};
 use crate::dm::{Cluster, Dataver, DmError, InvokeContext, NodeId};
 use crate::error::{Error, ErrorCode};
 use crate::im::ImStatusErrorCode;
@@ -525,7 +525,7 @@ impl<B, I> OtaBdxHandler<B, I> {
     /// BDX blocks (the image bytes are
     /// read straight into it), so the pool's size caps how many downloads run
     /// concurrently. When the pool is exhausted, further downloads are rejected
-    /// with [`ResponderBusy`](BdxStatus::ResponderBusy).
+    /// with [`ResponderBusy`](BdxStatusErrorCode::ResponderBusy).
     pub const fn new(buffers: B, images: I) -> Self {
         Self { buffers, images }
     }
@@ -576,29 +576,39 @@ where
             && self.images.size(responder.fd()).await.is_some()
     }
 
-    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), Error> {
+    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), BdxError> {
         // We only handle downloads; anything else is rejected.
         let responder = match responder {
             BdxResponder::Download(responder) => responder,
-            other => return other.reject(BdxStatus::FileDesignatorUnknown).await,
+            other => {
+                return other
+                    .reject(BdxStatusErrorCode::FileDesignatorUnknown)
+                    .await
+            }
         };
 
         // Copy the requested designator out (the held init is released by
         // `reply`/`reject`), and reject anything we don't have.
         let mut fd = Vec::<u8, MAX_FILE_DESIGNATOR>::new();
         if fd.extend_from_slice(responder.fd()).is_err() {
-            return responder.reject(BdxStatus::FileDesignatorUnknown).await;
+            return responder
+                .reject(BdxStatusErrorCode::FileDesignatorUnknown)
+                .await;
         }
 
         let Some(size) = self.images.size(&fd).await else {
-            return responder.reject(BdxStatus::FileDesignatorUnknown).await;
+            return responder
+                .reject(BdxStatusErrorCode::FileDesignatorUnknown)
+                .await;
         };
 
         // Honor a requested resume offset: send from there, advertising only the
         // remaining bytes. An offset past the end cannot be served.
         let start_offset = responder.start_offset();
         if start_offset > size {
-            return responder.reject(BdxStatus::StartOffsetNotSupported).await;
+            return responder
+                .reject(BdxStatusErrorCode::StartOffsetNotSupported)
+                .await;
         }
         let remaining = size - start_offset;
 
@@ -606,7 +616,7 @@ where
         // duration of the transfer; if the pool is exhausted, tell the peer we are
         // busy so it can retry later.
         let Some(mut buf) = self.buffers.get(responder.max_block_size()?).await else {
-            return responder.reject(BdxStatus::ResponderBusy).await;
+            return responder.reject(BdxStatusErrorCode::ResponderBusy).await;
         };
 
         // Hand it to the writer, which sends each block straight out of it - the
@@ -616,10 +626,17 @@ where
         let mut offset = start_offset;
 
         loop {
-            let n = self.fill(&fd, offset, writer.block_buf()).await?;
-            if n == 0 {
-                break;
-            }
+            let n = match self.fill(&fd, offset, writer.block_buf()).await {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) => {
+                    error!("Cannot read the OTA image: {:?}", err);
+
+                    return Err(writer
+                        .abort(BdxStatusErrorCode::TransferFailedUnknownError)
+                        .await);
+                }
+            };
 
             writer.commit(n).await?;
 

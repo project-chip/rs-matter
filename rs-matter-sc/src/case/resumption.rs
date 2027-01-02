@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -28,9 +28,10 @@
 use core::num::NonZeroU8;
 
 use crate::crypto::CanonPkcSharedSecret;
-use crate::error::Error;
 use crate::fabric::MAX_FABRICS;
-use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist, CASE_RESUMPTION_KEY, KV_BUF_SIZE};
+use crate::persist::{
+    KvBlobStore, KvBlobStoreAccess, Persist, PersistError, CASE_RESUMPTION_KEY, KV_BUF_SIZE,
+};
 use crate::tlv::{FromTLV, ToTLV};
 use crate::transport::session::{NocCatIds, MAX_SESSIONS};
 use crate::utils::init::{init, Init};
@@ -250,7 +251,7 @@ impl ResumableSessions {
     /// - The `ResumableSession` layout gains or loses a required
     ///   field in a future release.
     /// - The KV backend served corrupted bytes.
-    pub fn load_persist<S: KvBlobStoreAccess>(&mut self, kv: S) -> Result<(), Error> {
+    pub fn load_persist<S: KvBlobStoreAccess>(&mut self, kv: S) -> Result<(), PersistError> {
         self.reset();
 
         if let Some(records) = Persist::new(kv).load_tlv(CASE_RESUMPTION_KEY)? {
@@ -268,8 +269,8 @@ impl ResumableSessions {
     /// [`CASE_RESUMPTION_KEY`]. Called from the background snapshot
     /// task whenever the in-memory cache diverges from what was last
     /// persisted.
-    pub fn store_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), Error> {
-        Ok(Persist::new(kv).store_tlv(CASE_RESUMPTION_KEY, &self.records)?)
+    pub fn store_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), PersistError> {
+        Persist::new(kv).store_tlv(CASE_RESUMPTION_KEY, &self.records)
     }
 
     /// Remove the persisted cache from `store` and wipe the in-memory
@@ -278,7 +279,7 @@ impl ResumableSessions {
         &mut self,
         mut store: S,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.reset();
         store.remove(CASE_RESUMPTION_KEY, buf)?;
 

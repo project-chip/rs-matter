@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -95,23 +95,26 @@ impl ExchangeHandler for BusyInteractionModel {
 impl<M: ScHost, C: Crypto, N: AttrChangeNotifier + MaybeSendSync, H: AsyncScHandler> ExchangeHandler
     for SecureChannel<'_, M, C, N, H>
 {
+    // With `MaybeSend` in the signature, the future is checked to be `Send` here. For an
+    // `async fn`, each crate that uses it checks it, and the check can fail there.
+    #[allow(clippy::manual_async_fn)]
     fn handle(
         &self,
         exchange: Exchange<'_>,
     ) -> impl Future<Output = Result<(), Error>> + MaybeSend {
-        SecureChannel::handle(self, exchange)
+        async move { Ok(SecureChannel::handle(self, exchange).await?) }
     }
 }
 
 impl ExchangeHandler for BusySecureChannel {
-    fn handle(&self, exchange: Exchange<'_>) -> impl Future<Output = Result<(), Error>> {
-        BusySecureChannel::handle(self, exchange)
+    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), Error> {
+        Ok(BusySecureChannel::handle(self, exchange).await?)
     }
 }
 
 impl<T: BdxHandler> ExchangeHandler for Bdx<T> {
-    fn handle(&self, exchange: Exchange<'_>) -> impl Future<Output = Result<(), Error>> {
-        Bdx::handle(self, exchange)
+    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), Error> {
+        Ok(Bdx::handle(self, exchange).await?)
     }
 }
 
