@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -17,10 +17,9 @@
 
 use core::num::NonZeroU8;
 
-use crate::utils::error::Error;
 use crate::utils::sync::MaybeSendSync;
 
-use super::EndptId;
+use super::{DmError, EndptId};
 
 /// Tells which endpoints are members of which groups.
 ///
@@ -35,7 +34,7 @@ pub trait GroupMembership: MaybeSendSync {
         fab_idx: NonZeroU8,
         group_id: u16,
         endpoint_id: EndptId,
-    ) -> Result<bool, Error>;
+    ) -> Result<bool, DmError>;
 }
 
 impl<T> GroupMembership for &T
@@ -47,7 +46,7 @@ where
         fab_idx: NonZeroU8,
         group_id: u16,
         endpoint_id: EndptId,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, DmError> {
         (**self).is_member(fab_idx, group_id, endpoint_id)
     }
 }

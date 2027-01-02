@@ -214,7 +214,7 @@ fn main() -> Result<(), Error> {
 
     // Run the Matter and mDNS transports
     let mut mdns = pin!(mdns::run_mdns(matter, &crypto));
-    let mut transport = pin!(matter.run(&crypto, &socket, &socket, &socket));
+    let mut transport = pin!(async { Ok(matter.run(&crypto, &socket, &socket, &socket).await?) });
 
     // We need to always print the QR text, because the test runner expects it to be printed
     // even if the device is already commissioned

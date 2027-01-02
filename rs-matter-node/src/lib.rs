@@ -44,35 +44,36 @@ use crate::basic_info::{
 };
 use crate::crypto::Crypto;
 use crate::dm::ROOT_ENDPOINT_ID;
-use crate::dm::{AttrChangeNotifier, ClusterId, EndptId, EventEmitter, EventId, GroupMembership};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{
+    AttrChangeNotifier, ClusterId, DmError, EndptId, EventEmitter, EventId, GroupMembership,
+};
 use crate::fabric::{FabricPersist, Fabrics};
-use crate::failsafe::{FailSafe, DEFAULT_FAILSAFE_EXPIRY_SECS};
-use crate::handover::{CommissioningHandover, HandoverRegulatory};
+use crate::failsafe::{FailSafe, FailSafeError, FailSafeErrorCode, DEFAULT_FAILSAFE_EXPIRY_SECS};
+use crate::handover::{CommissioningHandover, HandoverError, HandoverRegulatory};
 use crate::icd::IcdAdvertisement;
 use crate::im::EventPriority;
 use crate::networks::{load_networks, Networks};
 use crate::pairing::qr::{
     no_optional_data, CommFlowType, NoOptionalData, Qr, QrPayload, QrTextType,
 };
-use crate::pairing::DiscoveryCapabilities;
+use crate::pairing::{DiscoveryCapabilities, PairingError, PairingErrorCode};
 use crate::persist::{
-    KvBlobStore, KvBlobStoreAccess, MatterKvBlobStoreAccess, Persist, OPERATIONAL_HOURS_KEY,
-    REBOOT_COUNT_KEY,
+    KvBlobStore, KvBlobStoreAccess, MatterKvBlobStoreAccess, Persist, PersistError,
+    OPERATIONAL_HOURS_KEY, REBOOT_COUNT_KEY,
 };
 use crate::rtc::Rtc;
 use crate::sc::case::CaseSetups;
 #[cfg(feature = "case-resumption")]
 use crate::sc::case::ResumableSessions;
 use crate::sc::pase::spake2p::SPAKE2P_VERIFIER_SALT_ZEROED;
-use crate::sc::pase::{CommWindowState, Pase};
+use crate::sc::pase::{CommWindowError, CommWindowErrorCode, CommWindowState, Pase};
 use crate::sc::{ScHost, ScState};
 use crate::transport::network::MatterLocalService;
 use crate::transport::network::{NetworkError, NetworkMulticast, NetworkReceive, NetworkSend};
 use crate::transport::session::Sessions;
 use crate::transport::{
-    PacketBufferExternalAccess, Transport, TransportHost, TransportRunner, MAX_RX_BUF_SIZE,
-    MAX_TX_BUF_SIZE,
+    PacketBufferExternalAccess, Transport, TransportError, TransportHost, TransportRunner,
+    MAX_RX_BUF_SIZE, MAX_TX_BUF_SIZE,
 };
 use crate::utils::init::{init, Init, UnsafeCellInit};
 use crate::utils::storage::pooled::Buffers;
@@ -93,7 +94,6 @@ use rs_matter_sc as sc;
 #[cfg(test)]
 use rs_matter_tlv as tlv;
 use rs_matter_utils as utils;
-use rs_matter_utils::error;
 
 pub use rs_matter_node_core::{BasicCommData, DevCommData, VerifierCommData, MATTER_PORT};
 pub use transaction::Transaction;
@@ -294,7 +294,7 @@ impl<'a> Matter<'a> {
     ///
     /// A device that never calls this reports a plausible count for the current
     /// boot but never advances across reboots.
-    pub fn persist_reboot_count<K: KvBlobStoreAccess>(&self, kv: K) -> Result<(), Error> {
+    pub fn persist_reboot_count<K: KvBlobStoreAccess>(&self, kv: K) -> Result<(), PersistError> {
         let reboot_count = self.with_state(|state| *state.reboot_count);
 
         let mut persist = Persist::new(kv);
@@ -305,7 +305,7 @@ impl<'a> Matter<'a> {
             persist.store_tlv(REBOOT_COUNT_KEY, reboot_count)?;
         }
 
-        Ok(persist.run()?)
+        persist.run()
     }
 
     /// The node's reboot count, as reported by
@@ -325,7 +325,10 @@ impl<'a> Matter<'a> {
     /// the spec's "best-effort" wording allows.
     ///
     /// A device that never calls this reports the hours of the current boot only.
-    pub fn persist_operational_hours<K: KvBlobStoreAccess>(&self, kv: K) -> Result<(), Error> {
+    pub fn persist_operational_hours<K: KvBlobStoreAccess>(
+        &self,
+        kv: K,
+    ) -> Result<(), PersistError> {
         let hours = self.total_operational_hours();
 
         let mut persist = Persist::new(kv);
@@ -334,7 +337,7 @@ impl<'a> Matter<'a> {
             persist.store_tlv(OPERATIONAL_HOURS_KEY, hours)?;
         }
 
-        Ok(persist.run()?)
+        persist.run()
     }
 
     /// The node's operational hours, as reported by
@@ -450,7 +453,10 @@ impl<'a> Matter<'a> {
     ///
     /// A device with a verifier rather than its passcode has no QR code: only a
     /// note saying so is logged.
-    pub fn print_standard_qr_text(&self, disc_caps: DiscoveryCapabilities) -> Result<(), Error> {
+    pub fn print_standard_qr_text(
+        &self,
+        disc_caps: DiscoveryCapabilities,
+    ) -> Result<(), PairingError> {
         let Some(comm_data) = self.dev_comm.passcode() else {
             info!("No QR code or pairing code: the device has a verifier, not its passcode");
             return Ok(());
@@ -458,7 +464,10 @@ impl<'a> Matter<'a> {
 
         let rx_buf = self.transport().rx_buffer();
 
-        let mut buf = rx_buf.get_immediate().ok_or(ErrorCode::NoMemory)?;
+        // In use while the transport runs
+        let mut buf = rx_buf
+            .get_immediate()
+            .ok_or(PairingErrorCode::BufferTooSmall)?;
         let buf = &mut *buf;
 
         let payload = self.standard_qr_payload(comm_data, disc_caps);
@@ -478,14 +487,20 @@ impl<'a> Matter<'a> {
     /// - `disc_caps`: The discovery capabilities to be used in the QR code payload
     ///
     /// Does nothing for a device with a verifier rather than its passcode.
-    pub fn print_standard_nfc_ndef(&self, disc_caps: DiscoveryCapabilities) -> Result<(), Error> {
+    pub fn print_standard_nfc_ndef(
+        &self,
+        disc_caps: DiscoveryCapabilities,
+    ) -> Result<(), PairingError> {
         let Some(comm_data) = self.dev_comm.passcode() else {
             return Ok(());
         };
 
         let rx_buf = self.transport().rx_buffer();
 
-        let mut buf = rx_buf.get_immediate().ok_or(ErrorCode::NoMemory)?;
+        // In use while the transport runs
+        let mut buf = rx_buf
+            .get_immediate()
+            .ok_or(PairingErrorCode::BufferTooSmall)?;
         let buf = &mut *buf;
 
         let payload = self.standard_qr_payload(comm_data, disc_caps);
@@ -501,7 +516,7 @@ impl<'a> Matter<'a> {
 
         let hex_len = ndef.len() * 2;
         if remaining.len() < hex_len {
-            Err(ErrorCode::BufferTooSmall)?;
+            Err(PairingErrorCode::BufferTooSmall)?;
         }
 
         for (index, byte) in ndef.iter().enumerate() {
@@ -510,9 +525,7 @@ impl<'a> Matter<'a> {
         }
 
         // Cannot fail: every byte written above is an ASCII hex digit.
-        let hex = unwrap!(
-            core::str::from_utf8(&remaining[..hex_len]).map_err(|_| ErrorCode::InvalidData)
-        );
+        let hex = unwrap!(core::str::from_utf8(&remaining[..hex_len]).ok());
 
         info!("SetupNFCTagNDEF: [{}]", hex);
 
@@ -536,7 +549,7 @@ impl<'a> Matter<'a> {
         &self,
         text_type: QrTextType,
         disc_caps: DiscoveryCapabilities,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PairingError> {
         let Some(comm_data) = self.dev_comm.passcode() else {
             return Ok(());
         };
@@ -546,7 +559,10 @@ impl<'a> Matter<'a> {
 
         let rx_buf = self.transport().rx_buffer();
 
-        let mut buf = rx_buf.get_immediate().ok_or(ErrorCode::NoMemory)?;
+        // In use while the transport runs
+        let mut buf = rx_buf
+            .get_immediate()
+            .ok_or(PairingErrorCode::BufferTooSmall)?;
         let buf = &mut *buf;
 
         let payload = self.standard_qr_payload(comm_data, disc_caps);
@@ -634,19 +650,21 @@ impl<'a> Matter<'a> {
         timeout_secs: u16,
         crypto: C,
         notify: &dyn AttrChangeNotifier,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CommWindowError> {
         let notify_mdns = || self.transport().notify_comm_window_changed();
         let notify_change = |endpt_id, clust_id| notify.notify_cluster_changed(endpt_id, clust_id);
 
         self.with_state(|state| {
-            let mut rand = crypto.rand()?;
+            let mut rand = crypto
+                .rand()
+                .map_err(|err| err.convert(CommWindowErrorCode::Crypto))?;
 
             let mdns_id = rand.next_u64();
 
             let mut salt = SPAKE2P_VERIFIER_SALT_ZEROED;
             rand.fill_bytes(salt.access_mut());
 
-            Ok(state.pase.open_basic_comm_window(
+            state.pase.open_basic_comm_window(
                 mdns_id,
                 &self.dev_comm,
                 salt.access(),
@@ -654,24 +672,24 @@ impl<'a> Matter<'a> {
                 None,
                 notify_mdns,
                 notify_change,
-            )?)
+            )
         })
     }
 
     /// Close the commissioning window (basic or other)
     ///
-    /// The method will return Ok(false) if there is no active PASE commissioning window to close.
+    /// Return `false` if there is no commissioning window to close.
     ///
     /// **Note:** As with [`Matter::open_basic_comm_window`], this does
     /// not bump the per-cluster `Dataver` of
     /// `AdministratorCommissioning`. Prefer
     /// [`crate::im::InteractionModel::close_comm_window`] when a `InteractionModel`
     /// is available.
-    pub fn close_comm_window(&self, notify: &dyn AttrChangeNotifier) -> Result<bool, Error> {
+    pub fn close_comm_window(&self, notify: &dyn AttrChangeNotifier) -> bool {
         let notify_mdns = || self.transport().notify_comm_window_changed();
         let notify_change = |endpt_id, clust_id| notify.notify_cluster_changed(endpt_id, clust_id);
 
-        self.with_state(|state| Ok(state.pase.close_comm_window(notify_mdns, notify_change)))
+        self.with_state(|state| state.pase.close_comm_window(notify_mdns, notify_change))
     }
 
     /// Bump `BasicInformation::ConfigurationVersion` by one, persist
@@ -699,7 +717,7 @@ impl<'a> Matter<'a> {
         &self,
         kv: S,
         notify: &dyn AttrChangeNotifier,
-    ) -> Result<u32, Error> {
+    ) -> Result<u32, PersistError> {
         let mut persist = Persist::new(kv);
 
         let new_version = self.with_state(|state| {
@@ -713,7 +731,7 @@ impl<'a> Matter<'a> {
                 CONFIGURATION_VERSION_ATTR_ID,
             );
 
-            Ok::<_, Error>(new_version)
+            Ok::<_, PersistError>(new_version)
         })?;
 
         persist.run()?;
@@ -743,7 +761,7 @@ impl<'a> Matter<'a> {
         kv: S,
         notify: &dyn AttrChangeNotifier,
         events: &E,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, PersistError> {
         // The removal is reported as failed if the fabric stays in storage
         let mut persist = FabricPersist::strict(kv);
 
@@ -794,8 +812,7 @@ impl<'a> Matter<'a> {
             // The next fabric index is saved too, so that the removed one is not reused
             let mut persisted = persist
                 .store_next_fab_idx(state.fabrics.next_fab_idx())
-                .and(persist.remove(fab_idx))
-                .map_err(|err| -> Error { err.into() });
+                .and(persist.remove(fab_idx));
 
             // Matter Core spec: if the removed fabric is the
             // one that installed the TrustedTimeSource, the device SHALL
@@ -882,7 +899,7 @@ impl<'a> Matter<'a> {
         send: S,
         recv: R,
         multicast: M,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         C: Crypto,
         S: NetworkSend,
@@ -891,7 +908,7 @@ impl<'a> Matter<'a> {
     {
         let mut transport_runner = self.transport_runner(crypto);
 
-        Ok(transport_runner.run(send, recv, multicast).await?)
+        transport_runner.run(send, recv, multicast).await
     }
 
     /// Access the Matter state by invoking a closure with mutable references to the state.
@@ -938,11 +955,11 @@ impl<'a> Matter<'a> {
 
     /// Reset the transport layer by clearing all sessions, exchanges, the RX buffer and the TX buffer
     /// NOTE: User should be careful _not_ to call this method while the transport layer and/or the built-in mDNS is running.
-    pub fn reset_transport(&self) -> Result<(), Error> {
+    pub fn reset_transport(&self) -> Result<(), TransportError> {
         self.with_state(|state| {
             state.sessions.reset();
 
-            Ok(self.transport().reset()?)
+            self.transport().reset()
         })
     }
 
@@ -959,18 +976,19 @@ impl<'a> Matter<'a> {
     /// under `networks_key`), PASE sessions are dropped, the fail-safe is
     /// disarmed. If `f` fails, nothing changes.
     ///
-    /// Returns what `f` returned.
-    pub fn suspend_commissioning<N, K, F, R>(
+    /// Returns what `f` returned, or its error.
+    pub fn suspend_commissioning<N, K, F, R, E>(
         &self,
         mut networks: N,
         networks_key: u16,
         kv: K,
         f: F,
-    ) -> Result<R, Error>
+    ) -> Result<R, E>
     where
         N: Networks,
         K: KvBlobStoreAccess,
-        F: FnOnce(&CommissioningHandover<'_>) -> Result<R, Error>,
+        F: FnOnce(&CommissioningHandover<'_>) -> Result<R, E>,
+        E: From<HandoverError>,
     {
         let notify_mdns = || self.transport().notify_comm_window_changed();
 
@@ -978,9 +996,10 @@ impl<'a> Matter<'a> {
             let (fab_idx, remaining_secs) = state
                 .failsafe
                 .pending_add_noc()
-                .ok_or(ErrorCode::FailSafeRequired)?;
+                .ok_or_else(|| FailSafeError::new(FailSafeErrorCode::FailSafeRequired))
+                .map_err(HandoverError::from)?;
 
-            let fabric = state.fabrics.fabric(fab_idx)?;
+            let fabric = state.fabrics.fabric(fab_idx).map_err(HandoverError::from)?;
 
             let regulatory = state
                 .basic_info_settings
@@ -1004,18 +1023,21 @@ impl<'a> Matter<'a> {
             info!("Commissioning of fabric {} suspended", fab_idx);
 
             // The identity now lives in the envelope: stand down
-            state.failsafe.expire(
-                state.fabrics,
-                || {
-                    state.sessions.remove_pase(None);
-                },
-                &kv,
-                notify_mdns,
-                |_, _| {},
-            )?;
+            state
+                .failsafe
+                .expire(
+                    state.fabrics,
+                    || {
+                        state.sessions.remove_pase(None);
+                    },
+                    &kv,
+                    notify_mdns,
+                    |_, _| {},
+                )
+                .map_err(HandoverError::from)?;
             self.transport().notify_session_removed();
 
-            load_networks(&mut networks, networks_key, &kv)?;
+            load_networks(&mut networks, networks_key, &kv).map_err(HandoverError::from)?;
 
             Ok(result)
         })
@@ -1036,8 +1058,8 @@ impl<'a> Matter<'a> {
     /// handler commits or rolls back the staged networks.
     ///
     /// Call at startup, before serving traffic: no attribute-change
-    /// notifications are emitted. Fails with `Busy` if the fail-safe is armed
-    /// and `InvalidData` if the envelope does not validate, leaving the node
+    /// notifications are emitted. Fails with the fail-safe's `Busy` if it is armed
+    /// and with `Invalid` if the envelope does not validate, leaving the node
     /// untouched.
     ///
     /// Returns the local index of the resumed fabric.
@@ -1048,7 +1070,7 @@ impl<'a> Matter<'a> {
         networks_key: u16,
         kv: K,
         handover: &CommissioningHandover<'_>,
-    ) -> Result<NonZeroU8, Error>
+    ) -> Result<NonZeroU8, HandoverError>
     where
         C: Crypto,
         N: Networks,
@@ -1061,7 +1083,7 @@ impl<'a> Matter<'a> {
         let (fab_idx, regulatory) = self.with_state(|state| {
             if state.failsafe.is_armed() {
                 error!("Cannot resume a commissioning while the fail-safe is armed");
-                Err(ErrorCode::Busy)?;
+                Err(FailSafeError::new(FailSafeErrorCode::Busy))?;
             }
 
             let time = state.rtc.utc_time();
@@ -1115,7 +1137,7 @@ impl<'a> Matter<'a> {
                     state.basic_info_settings.location_type = Some(regulatory.location_type);
                 }
 
-                Ok::<_, Error>(())
+                Ok::<_, HandoverError>(())
             })();
 
             if let Err(err) = result {
@@ -1173,7 +1195,7 @@ impl<'a> Matter<'a> {
     /// Arguments:
     /// - `kv`: The key-value store access (obtained via [`Matter::kv`]) to remove the fabrics
     ///   and basic info settings from. Provides both the store and the scratch buffer.
-    pub fn factory_reset<K: KvBlobStoreAccess>(&self, kv: K) -> Result<(), Error> {
+    pub fn factory_reset<K: KvBlobStoreAccess>(&self, kv: K) -> Result<(), PersistError> {
         let result = self.with_state(|state| {
             // The KV ops are sync, so do them all inside a single `access` closure.
             kv.access(|mut store, buf| {
@@ -1198,7 +1220,7 @@ impl<'a> Matter<'a> {
 
         self.transport().notify_mdns_changed();
 
-        Ok(result?)
+        result
     }
 
     /// Re-hydrate the `Matter` persistable state - the fabrics, the basic info
@@ -1212,7 +1234,7 @@ impl<'a> Matter<'a> {
     /// Arguments:
     /// - `kv`: The key-value store access (obtained via [`Matter::kv`]) to load the fabrics
     ///   and basic info settings from. Provides both the store and the scratch buffer.
-    pub fn startup<K: KvBlobStoreAccess>(&self, kv: K) -> Result<(), Error> {
+    pub fn startup<K: KvBlobStoreAccess>(&self, kv: K) -> Result<(), PersistError> {
         self.with_state(|state| {
             kv.access(|store, buf| state.fabrics.load_persist(store, buf))?;
             state.basic_info_settings.load_persist(&kv)?;
@@ -1247,7 +1269,7 @@ impl<'a> Matter<'a> {
             // count on top of it.
             *state.operational_hours = persist.load_tlv(OPERATIONAL_HOURS_KEY)?.unwrap_or(0);
 
-            Ok::<_, Error>(persist.run()?)
+            persist.run()
         })?;
 
         self.transport().notify_mdns_changed();
@@ -1297,7 +1319,7 @@ impl<'a> Matter<'a> {
         &self,
         kv: K,
         min_interval: Duration,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         loop {
             self.transport().wait_resumption_dirty().await;
             Timer::after(min_interval).await;
@@ -1337,7 +1359,7 @@ impl GroupMembership for Matter<'_> {
         fab_idx: NonZeroU8,
         group_id: u16,
         endpoint_id: EndptId,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, DmError> {
         #[cfg(feature = "groups")]
         {
             self.with_state(|state| {
@@ -1578,7 +1600,6 @@ impl NodeState {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 pub mod test {
-    use crate::error::Error;
     #[cfg(feature = "groups")]
     use crate::persist::{KvBlobStore, PersistError, PersistErrorCode};
     use crate::persist::{KvBlobStoreAccess, OPERATIONAL_HOURS_KEY, REBOOT_COUNT_KEY};
@@ -1703,14 +1724,12 @@ pub mod test {
         // The hours a previous boot recorded.
         kv.access(|store, buf| {
             let mut wb = WriteBuf::new(buf);
-            41_u32.to_tlv(&TLVTag::Anonymous, &mut wb)?;
+            41_u32.to_tlv(&TLVTag::Anonymous, &mut wb).unwrap();
 
             let len = wb.get_tail();
             let (data, buf) = buf.split_at_mut(len);
 
-            store
-                .store(OPERATIONAL_HOURS_KEY, data, buf)
-                .map_err(|err| -> Error { err.into() })
+            store.store(OPERATIONAL_HOURS_KEY, data, buf)
         })
         .unwrap();
 

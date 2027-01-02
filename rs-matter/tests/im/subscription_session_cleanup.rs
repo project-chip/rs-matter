@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -165,7 +165,7 @@ fn session_cleanup(failure: Failure) {
             let state: InteractionModelState<3, E2E_EVENTS_BUF_SIZE> = InteractionModelState::new();
             run_device_controller(
                 im.run_with_setup(im.handler(), &state, kv.clone(), true, || match failure {
-                    Failure::Resolve => im.matter.reset_transport(),
+                    Failure::Resolve => Ok(im.matter.reset_transport()?),
                     Failure::BadResponse => Ok(()),
                     Failure::Unacknowledged => {
                         im.lose_remote_tx(true);

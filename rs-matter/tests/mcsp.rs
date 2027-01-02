@@ -118,7 +118,11 @@ fn run_mcsp_responder(privacy: bool) {
 
         let device_fut = async {
             select(
-                device_matter.run(&crypto, &device_socket, &device_socket, NoNetwork),
+                async {
+                    Ok(device_matter
+                        .run(&crypto, &device_socket, &device_socket, NoNetwork)
+                        .await?)
+                },
                 responder.run::<4>(),
             )
             .coalesce()

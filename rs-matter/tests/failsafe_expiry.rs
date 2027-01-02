@@ -31,12 +31,13 @@
 //!   back once the new deadline passes;
 //! - cancelling the commissioning rolls the device back at once, and ends the
 //!   PASE session;
-//! - the commissioner reports its steps as it goes.
+//! - the commissioner reports its steps as it goes, and why a commissioning failed.
 
 #![cfg(all(feature = "std", feature = "async-io", target_os = "linux"))]
 
 use core::cell::Cell;
 use core::future::Future;
+use core::num::NonZeroU8;
 use core::pin::pin;
 use std::net::UdpSocket;
 
@@ -55,21 +56,25 @@ use rs_matter::dm::clusters::app::on_off::{
 };
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
 use rs_matter::dm::clusters::gen_comm::{CommissioningErrorEnum, GeneralCommissioningClient};
+use rs_matter::dm::clusters::noc::NodeOperationalCertStatusEnum;
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node};
-use rs_matter::error::{Error, ErrorCode};
+use rs_matter::error::Error;
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::onboard::cac::{IcacGenerator, RcacGenerator};
 use rs_matter::onboard::noc::NocGenerator;
-use rs_matter::onboard::{CommissionHooks, CommissionOptions, CommissionStep, Commissioner};
+use rs_matter::onboard::{
+    CommissionErrorCode, CommissionHooks, CommissionOptions, CommissionResult, CommissionStep,
+    Commissioner,
+};
 use rs_matter::persist::FABRIC_KEYS_START;
 use rs_matter::respond::DefaultResponder;
 use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
-use rs_matter::sc::ExchangeInitiator as _;
+use rs_matter::sc::{ExchangeInitiator as _, ScErrorCode};
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::transport::network::{
     Address, NetworkError, NetworkSend, NoNetwork, SocketAddr, SocketAddrV6,
@@ -102,8 +107,8 @@ const ADMIN_VENDOR_ID: u16 = 0xFFF1;
 const FAILSAFE_SECS: u16 = 3;
 /// `ExpiryLengthSeconds` of the re-arm over CASE.
 const REARM_SECS: u16 = 6;
-/// `ExpiryLengthSeconds` when the commissioning is cancelled: too long to expire
-/// during the test, so that only the cancel can roll the device back.
+/// `ExpiryLengthSeconds` when the commissioning is cancelled or fails: too long to expire
+/// during the test, so that only the commissioner can roll the device back.
 const CANCEL_FAILSAFE_SECS: u16 = 120;
 /// How long the device may take to notice an expired fail-safe: its
 /// Interaction Model polls the timer once a second.
@@ -155,6 +160,8 @@ enum Scenario {
     RearmViaCase,
     /// Cancel the commissioning as phase 2 starts.
     Cancel,
+    /// Make the commissioning fail for different reasons.
+    Fail,
 }
 
 /// A UDP sender which counts the packets the device puts on the wire.
@@ -238,6 +245,12 @@ fn test_cancel_rolls_back_at_once() {
     run(Scenario::Cancel);
 }
 
+/// The commissioner tells why a commissioning failed.
+#[test]
+fn test_commissioner_reports_the_failure() {
+    run(Scenario::Fail);
+}
+
 fn run(scenario: Scenario) {
     // A device plus a controller in one future need more than the default
     // 2 MiB stack.
@@ -293,15 +306,19 @@ async fn run_scenario(scenario: Scenario) -> Result<(), Error> {
 
     let device_fut = async {
         select3(
-            device_matter.run(
-                &crypto,
-                CountingSend {
-                    socket: &device_socket,
-                    sent: &device_sent,
-                },
-                &device_socket,
-                NoNetwork,
-            ),
+            async {
+                Ok(device_matter
+                    .run(
+                        &crypto,
+                        CountingSend {
+                            socket: &device_socket,
+                            sent: &device_sent,
+                        },
+                        &device_socket,
+                        NoNetwork,
+                    )
+                    .await?)
+            },
             responder.run::<4, 4>(),
             dm.run(),
         )
@@ -387,6 +404,17 @@ async fn controller_flow<C: Crypto>(
             .map(|f| f.fab_idx())
     })?;
 
+    if scenario == Scenario::Fail {
+        return failures_flow(
+            matter,
+            crypto,
+            controller_fab_idx,
+            &mut noc_generator,
+            &device,
+        )
+        .await;
+    }
+
     let mut commissioner_buf = [0u8; MAX_CERT_TLV_LEN];
     let mut commissioner = Commissioner::new(
         matter,
@@ -397,7 +425,7 @@ async fn controller_flow<C: Crypto>(
     );
 
     let fail_safe_secs = match scenario {
-        Scenario::Cancel => CANCEL_FAILSAFE_SECS,
+        Scenario::Cancel | Scenario::Fail => CANCEL_FAILSAFE_SECS,
         _ => FAILSAFE_SECS,
     };
 
@@ -472,7 +500,10 @@ async fn controller_flow<C: Crypto>(
             "cancelled complete_via_case()",
         )
         .await;
-        assert_eq!(outcome.map_err(|e| e.code()), Err(ErrorCode::Cancelled));
+        assert_eq!(
+            outcome.map_err(|e| e.code()),
+            Err(CommissionErrorCode::Cancelled)
+        );
 
         assert_eq!(
             hooks.steps()[PHASE1_STEPS.len()..],
@@ -495,7 +526,7 @@ async fn controller_flow<C: Crypto>(
     }
 
     let rolled_back_after = match scenario {
-        Scenario::Cancel => unreachable!("handled above"),
+        Scenario::Cancel | Scenario::Fail => unreachable!("handled above"),
         Scenario::Expire => armed_after,
         Scenario::RearmViaCase => {
             // ---- Re-arm over CASE ----
@@ -562,7 +593,7 @@ async fn controller_flow<C: Crypto>(
     // ---- Expiry ----
 
     let expiry_secs = match scenario {
-        Scenario::Cancel => unreachable!("handled above"),
+        Scenario::Cancel | Scenario::Fail => unreachable!("handled above"),
         Scenario::Expire => FAILSAFE_SECS,
         Scenario::RearmViaCase => REARM_SECS,
     } as u64;
@@ -611,6 +642,138 @@ async fn controller_flow<C: Crypto>(
     Ok(())
 }
 
+/// Commission the device several times, each time with something else wrong.
+async fn failures_flow<C: Crypto>(
+    matter: &Matter<'_>,
+    crypto: &C,
+    fab_idx: NonZeroU8,
+    noc_generator: &mut NocGenerator<'_>,
+    device: &Device<'_>,
+) -> Result<(), Error> {
+    const OPTS: CommissionOptions = CommissionOptions {
+        fail_safe_secs: CANCEL_FAILSAFE_SECS,
+        allow_test_attestation: true,
+    };
+
+    let mut buf = [0u8; MAX_CERT_TLV_LEN];
+
+    let missing_fab_idx = NonZeroU8::new(fab_idx.get() + 1).unwrap();
+
+    for (case, fab_idx, passcode, allow_test_attestation, expected) in [
+        (
+            "wrong passcode",
+            fab_idx,
+            TEST_PASSCODE + 1,
+            true,
+            CommissionErrorCode::Session(ScErrorCode::NotAuthenticated),
+        ),
+        (
+            "attestation not accepted",
+            fab_idx,
+            TEST_PASSCODE,
+            false,
+            CommissionErrorCode::Attestation,
+        ),
+        (
+            "fabric missing",
+            missing_fab_idx,
+            TEST_PASSCODE,
+            true,
+            CommissionErrorCode::NoFabric,
+        ),
+    ] {
+        let opts = CommissionOptions {
+            allow_test_attestation,
+            ..OPTS
+        };
+
+        let result = commission(
+            &mut Commissioner::new(matter, crypto, fab_idx, noc_generator, &mut buf),
+            device,
+            passcode,
+            &opts,
+        )
+        .await;
+
+        assert_eq!(result.map(|_| ()), Err(expected), "{case}");
+        assert!(!device.matter.has_fabrics(), "{case}");
+    }
+
+    let mut commissioner = Commissioner::new(matter, crypto, fab_idx, noc_generator, &mut buf);
+
+    let phase1 = commission(&mut commissioner, device, TEST_PASSCODE, &OPTS)
+        .await
+        .unwrap();
+
+    let mdns_table = [(DEVICE_NODE_ID, device.addr)];
+    let mut mdns = pin!(stub_mdns_resolver_txt(matter, &mdns_table, ""));
+
+    // The second time there is no fail-safe left to complete
+    for expected in [
+        Ok(()),
+        Err(CommissionErrorCode::Refused(
+            CommissioningErrorEnum::NoFailSafe,
+        )),
+    ] {
+        let result = with_timeout(
+            async {
+                match select(
+                    pin!(commissioner.complete_via_case(&phase1, &())),
+                    &mut mdns,
+                )
+                .await
+                {
+                    Either::First(result) => result,
+                    Either::Second(_) => unreachable!("the stub resolver never returns"),
+                }
+            },
+            IM_TIMEOUT_SECS,
+            "complete_via_case()",
+        )
+        .await;
+
+        assert_eq!(result.map_err(|err| err.code()), expected);
+    }
+
+    // The device is on the fabric already
+    device
+        .matter
+        .open_basic_comm_window(MAX_COMM_WINDOW_TIMEOUT_SECS, crypto, &())?;
+
+    let result = commission(&mut commissioner, device, TEST_PASSCODE, &OPTS).await;
+    assert_eq!(
+        result.map(|_| ()),
+        Err(CommissionErrorCode::NocRefused(
+            NodeOperationalCertStatusEnum::FabricConflict
+        ))
+    );
+
+    Ok(())
+}
+
+/// Phase 1 of the commissioning of `device`.
+async fn commission<C: Crypto>(
+    commissioner: &mut Commissioner<'_, '_, C>,
+    device: &Device<'_>,
+    passcode: u32,
+    opts: &CommissionOptions,
+) -> Result<CommissionResult, CommissionErrorCode> {
+    with_timeout(
+        commissioner.commission(
+            Address::Udp(SocketAddr::V6(device.addr)),
+            passcode,
+            opts,
+            DEVICE_NODE_ID,
+            VALID_FOREVER,
+            &(),
+        ),
+        COMMISSION_TIMEOUT_SECS,
+        "commission()",
+    )
+    .await
+    .map_err(|err| err.code())
+}
+
 /// Poll the device until its pending fabric is gone, returning when that
 /// happened. Panics if it does not happen within `ROLLBACK_TIMEOUT_SECS`.
 async fn wait_for_rollback(device: &Matter<'_>) -> Instant {
@@ -639,16 +802,15 @@ async fn read_onoff_over_pase<C: Crypto>(
     Ok(exchange.on_off().on_off_read(1).await?)
 }
 
-async fn with_timeout<T, E, F>(fut: F, secs: u64, what: &str) -> Result<T, Error>
+async fn with_timeout<T, E, F>(fut: F, secs: u64, what: &str) -> Result<T, E>
 where
     F: Future<Output = Result<T, E>>,
-    Error: From<E>,
 {
     let mut fut = pin!(fut);
     let mut timeout = pin!(Timer::after(Duration::from_secs(secs)));
 
     match select(&mut fut, &mut timeout).await {
-        Either::First(result) => Ok(result?),
+        Either::First(result) => result,
         Either::Second(_) => panic!("{what} timed out after {secs}s"),
     }
 }

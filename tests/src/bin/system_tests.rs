@@ -506,12 +506,20 @@ fn main() -> Result<(), Error> {
     let mut mdns = pin!(mdns::run_mdns(matter, &crypto));
     #[cfg(feature = "test-tcp")]
     let mut transport = pin!(select(
-        matter.run(&crypto, &mut net_send, &mut net_recv, &mut net_multicast),
+        async {
+            Ok(matter
+                .run(&crypto, &mut net_send, &mut net_recv, &mut net_multicast)
+                .await?)
+        },
         async { Ok(tcp.run().await?) },
     )
     .coalesce());
     #[cfg(not(feature = "test-tcp"))]
-    let mut transport = pin!(matter.run(&crypto, &mut net_send, &mut net_recv, &mut net_multicast));
+    let mut transport = pin!(async {
+        Ok(matter
+            .run(&crypto, &mut net_send, &mut net_recv, &mut net_multicast)
+            .await?)
+    });
 
     // We need to always print the QR text, because the test runner expects it to be printed
     // even if the device is already commissioned

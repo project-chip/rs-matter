@@ -452,8 +452,7 @@ where
             NoNetwork,
         ),
         responder,
-    )
-    .coalesce());
+    ));
 
     let mut client_flow = pin!(client_flow);
     let mut timeout = pin!(Timer::after(Duration::from_secs(SCENARIO_TIMEOUT_SECS)));

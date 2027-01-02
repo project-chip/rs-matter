@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -19,6 +19,7 @@ pub mod e2e;
 #[cfg(feature = "async-io")]
 pub mod mdns;
 
+use core::fmt::Debug;
 use core::future::Future;
 use core::pin::pin;
 
@@ -148,10 +149,11 @@ where
 /// flush any pending outbound messages (e.g. standalone ACKs), then returns
 /// the test result. Panics if the transport exits before the test.
 #[allow(unused)]
-pub async fn run_with_transport<T, F>(transport: T, test: F) -> Result<(), Error>
+pub async fn run_with_transport<T, F, E>(transport: T, test: F) -> Result<(), Error>
 where
-    T: Future<Output = Result<(), Error>>,
+    T: Future<Output = Result<(), E>>,
     F: Future<Output = Result<(), Error>>,
+    E: Debug,
 {
     let mut transport = pin!(transport);
     let mut test = pin!(test);

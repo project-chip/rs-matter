@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -43,9 +43,9 @@
 use core::fmt::Write;
 
 use crate::dm::Node;
-use crate::error::{Error, ErrorCode};
 use crate::transport::network::mdns::MdnsLocalService;
-use crate::transport::network::MatterLocalService;
+use crate::transport::network::{MatterLocalService, NetworkError};
+use crate::utils::error::{BufferError, BufferErrorCode};
 use crate::Matter;
 
 /// Version of the JSON schema emitted by [`Matter::write_pics_json`].
@@ -74,7 +74,7 @@ impl Matter<'_> {
         node: &Node<'_>,
         buf: &mut [u8],
         mut out: W,
-    ) -> Result<(), Error> {
+    ) -> Result<(), BufferError> {
         self.write_node_pics_json(node, &mut out)?;
         out.write_str(",\"mdns\":{").map_err(fmt_err)?;
 
@@ -84,7 +84,7 @@ impl Matter<'_> {
                 discriminator: self.dev_comm().discriminator(),
                 enhanced: false,
             };
-            let (svc, _) = svc.service(self, buf)?;
+            let (svc, _) = svc.service(self, buf).map_err(service_err)?;
 
             self.write_mdns_service_pics_json(&mut out, "commissionable", &svc)?;
         }
@@ -96,7 +96,7 @@ impl Matter<'_> {
                 compressed_fabric_id: 0,
                 node_id: 0,
             };
-            let (svc, _) = svc.service(self, buf)?;
+            let (svc, _) = svc.service(self, buf).map_err(service_err)?;
 
             self.write_mdns_service_pics_json(&mut out, "operational", &svc)?;
         }
@@ -110,7 +110,7 @@ impl Matter<'_> {
         mut out: W,
         label: &str,
         svc: &MdnsLocalService<'a, S, T>,
-    ) -> Result<(), Error>
+    ) -> Result<(), BufferError>
     where
         W: Write,
         S: Iterator<Item = &'a str> + Clone,
@@ -136,7 +136,7 @@ impl Matter<'_> {
     }
 
     /// Emit the endpoint / cluster tree.
-    fn write_node_pics_json<W: Write>(&self, node: &Node<'_>, out: W) -> Result<(), Error> {
+    fn write_node_pics_json<W: Write>(&self, node: &Node<'_>, out: W) -> Result<(), BufferError> {
         (move || -> core::fmt::Result {
             let mut f = out;
             write!(f, "{{\"schema\":{},\"endpoints\":[", SCHEMA_VERSION)?;
@@ -232,9 +232,15 @@ impl Matter<'_> {
     }
 }
 
-/// Map a `core::fmt` sink failure onto an `rs-matter` error.
-fn fmt_err(_: core::fmt::Error) -> Error {
-    Error::new(ErrorCode::BufferTooSmall)
+/// The JSON does not fit in the sink.
+fn fmt_err(_: core::fmt::Error) -> BufferError {
+    BufferError::new(BufferErrorCode::BufferTooSmall)
+}
+
+/// The mDNS records do not fit in the scratch buffer: describing them fails for no other
+/// reason.
+fn service_err(err: NetworkError) -> BufferError {
+    err.convert(BufferErrorCode::BufferTooSmall)
 }
 
 #[cfg(test)]

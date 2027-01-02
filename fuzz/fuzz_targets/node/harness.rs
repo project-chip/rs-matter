@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -669,12 +669,16 @@ pub fn drive<C: Crypto, T: DataModel>(
     let wire = Mutex::new(Wire::default());
 
     let node = select3(
-        matter.run(
-            &crypto,
-            WireSend(&wire, &crypto, observe),
-            WireReceive(&wire),
-            NoNetwork,
-        ),
+        async {
+            Ok(matter
+                .run(
+                    &crypto,
+                    WireSend(&wire, &crypto, observe),
+                    WireReceive(&wire),
+                    NoNetwork,
+                )
+                .await?)
+        },
         responder.run::<4>(),
         dm.run(),
     )

@@ -22,15 +22,14 @@ use core::fmt::Debug;
 use crate::basic_info::RegulatoryLocationType;
 use crate::clusters::basic_info::random_setting;
 use crate::dm::{
-    Cluster, Dataver, DmError, HandlerContext, InvokeContext, LifecycleOp, OperationContext,
-    ReadContext, WriteContext,
+    Cluster, Dataver, DmError, DmErrorCode, HandlerContext, InvokeContext, LifecycleOp,
+    OperationContext, ReadContext, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
 use crate::fabric::FabricPersist;
 use crate::failsafe::{FailSafe, FailSafeError, FailSafeErrorCode};
 use crate::im::ImStatusErrorCode;
 use crate::persist::{Persist, PersistError};
-use crate::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
+use crate::sc::pase::{CommWindowErrorCode, MAX_COMM_WINDOW_TIMEOUT_SECS};
 use crate::tlv::{Nullable, Octets, OctetsBuilder, TLVBuilderParent, TlvError};
 use crate::transport::session::SessionMode;
 use crate::utils::sync::MaybeSendSync;
@@ -77,15 +76,6 @@ impl<S> From<TlvError> for CmdError<S> {
 impl<S> From<PersistError> for CmdError<S> {
     rs_matter_utils::__error_track_caller! {
         fn from(err: PersistError) -> Self {
-            Self::Other(err.into())
-        }
-    }
-}
-
-// TODO: Remove together with the legacy `Error`
-impl<S> From<Error> for CmdError<S> {
-    rs_matter_utils::__error_track_caller! {
-        fn from(err: Error) -> Self {
             Self::Other(err.into())
         }
     }
@@ -337,14 +327,17 @@ impl ClusterHandler for GenCommHandler<'_> {
             && self.commissioning_policy.open_comm_window_on_last_fabric()
             && !self.matter.has_fabrics()
         {
-            match self.matter.open_basic_comm_window(
+            let opened = self.matter.open_basic_comm_window(
                 MAX_COMM_WINDOW_TIMEOUT_SECS,
                 ctx.crypto(),
                 &ctx,
-            ) {
+            );
+
+            match opened {
+                Ok(()) => (),
                 // A window that is open already is left as it is
-                Err(e) if e.code() == ErrorCode::Busy => (),
-                result => result?,
+                Err(err) if err.code() == CommWindowErrorCode::Busy => (),
+                Err(err) => Err(err.convert(DmErrorCode::Status(ImStatusErrorCode::Failure)))?,
             }
         }
 

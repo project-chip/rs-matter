@@ -88,6 +88,8 @@ pub enum CommWindowErrorCode {
     InvalidTimeout,
     /// The salt is too short or too long.
     InvalidSalt,
+    /// The random numbers for the window could not be generated.
+    Crypto,
 }
 
 // TODO: Remove this bridge once all dependent crates have been refactored to
@@ -98,6 +100,7 @@ impl From<CommWindowErrorCode> for ErrorCode {
             CommWindowErrorCode::Busy => ErrorCode::Busy,
             CommWindowErrorCode::InvalidTimeout => ErrorCode::InvalidCommand,
             CommWindowErrorCode::InvalidSalt => ErrorCode::ConstraintError,
+            CommWindowErrorCode::Crypto => ErrorCode::InvalidData,
         }
     }
 }

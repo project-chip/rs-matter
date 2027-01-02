@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -25,13 +25,12 @@
 use core::num::NonZeroU8;
 
 use rs_matter::cert::gen::{CertGenerator, CertType, IssuerDN, SubjectDN, VALID_FOREVER};
-use rs_matter::cert::{CertRef, MAX_CERT_TLV_AND_ASN1_LEN};
+use rs_matter::cert::{CertError, CertErrorCode, CertRef, MAX_CERT_TLV_AND_ASN1_LEN};
 use rs_matter::crypto::{
     test_only_crypto, CanonAeadKey, CanonPkcPublicKey, CanonPkcSecretKey, Crypto, PublicKey,
     SecretKey, SigningSecretKey, AEAD_CANON_KEY_LEN,
 };
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::onboard::cac::IcacGenerator;
 use rs_matter::onboard::noc::NocGenerator;
 use rs_matter::tlv::TLVElement;
@@ -380,10 +379,10 @@ fn malformed_chains<C: Crypto>(crypto: &C) -> Vec<(&'static str, Ca, Vec<u8>, Ve
     ]
 }
 
-fn assert_malformed<T>(result: Result<T, Error>, case: &str) {
+fn assert_malformed<T>(result: Result<T, CertError>, case: &str) {
     assert_eq!(
         result.err().map(|err| err.code()),
-        Some(ErrorCode::InvalidData),
+        Some(CertErrorCode::InvalidFormat),
         "{case}"
     );
 }

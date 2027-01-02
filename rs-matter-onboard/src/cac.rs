@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -48,12 +48,11 @@
 use crate::cert::gen::{
     encode_serial_asn1, CertGenerator, CertType, IssuerDN, SubjectDN, Validity,
 };
-use crate::cert::CertRef;
+use crate::cert::{CertError, CertRef};
 use crate::crypto::{
     CanonPkcPublicKey, CanonPkcSecretKey, CanonPkcSecretKeyRef, Crypto, PublicKey, Rng, SecretKey,
     SigningSecretKey,
 };
-use crate::error::Error;
 use crate::tlv::TLVElement;
 
 pub struct RcacGenerator<'a> {
@@ -85,7 +84,7 @@ impl<'a> RcacGenerator<'a> {
         crypto: C,
         fabric_id: u64,
         validity: Validity,
-    ) -> Result<(CanonPkcSecretKey, &[u8]), Error> {
+    ) -> Result<(CanonPkcSecretKey, &[u8]), CertError> {
         // Random 64-bit subject ID for this RCAC.
         let mut rcac_id_bytes = [0u8; 8];
         crypto.rand()?.fill_bytes(&mut rcac_id_bytes);
@@ -162,7 +161,7 @@ impl<'a> IcacGenerator<'a> {
         rcac_privkey: CanonPkcSecretKeyRef<'_>,
         rcac_bytes: &[u8],
         validity: Validity,
-    ) -> Result<(CanonPkcSecretKey, &[u8]), Error> {
+    ) -> Result<(CanonPkcSecretKey, &[u8]), CertError> {
         let rcac = CertRef::new(TLVElement::new(rcac_bytes));
         let rcac_pubkey = rcac.pubkey()?.try_into()?;
         let rcac_id = rcac.get_ca_id()?;

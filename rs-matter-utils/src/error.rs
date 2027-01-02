@@ -827,11 +827,6 @@ impl Error {
         self.locations.iter()
     }
 
-    /// Whether this error means the peer never answered.
-    pub const fn is_peer_unresponsive(&self) -> bool {
-        matches!(self.code, ErrorCode::TxTimeout | ErrorCode::RxTimeout)
-    }
-
     #[cfg(all(feature = "std", feature = "backtrace"))]
     pub const fn backtrace(&self) -> &std::backtrace::Backtrace {
         &self.backtrace
@@ -1146,18 +1141,6 @@ mod tests {
                 debug.starts_with(&format!("Error::{code_debug}")),
                 "{debug}"
             );
-        }
-    }
-
-    #[test]
-    fn is_peer_unresponsive_only_for_timeouts() {
-        assert!(Error::new(ErrorCode::TxTimeout).is_peer_unresponsive());
-        assert!(Error::new(ErrorCode::RxTimeout).is_peer_unresponsive());
-
-        for code in CODES {
-            if !matches!(code, ErrorCode::TxTimeout | ErrorCode::RxTimeout) {
-                assert!(!Error::new(*code).is_peer_unresponsive(), "{code:?}");
-            }
         }
     }
 

@@ -31,7 +31,7 @@ use rs_matter_sc::pase::CommWindowState;
 use rs_matter_transport::network::btp::{AdvData, Btp};
 use rs_matter_transport::network::NoNetwork;
 use rs_matter_utils::error::Error;
-use rs_matter_utils::futures::{select, select3, select4, Coalesce};
+use rs_matter_utils::futures::{select, select3, select4, Coalesce, Either4};
 use rs_matter_utils::sync::MaybeSend;
 use rs_matter_utils::timers::{Duration, Timer};
 
@@ -623,14 +623,17 @@ where
             Ok(())
         });
 
-        select4(
+        match select4(
             &mut btp_task,
             &mut net_task,
             &mut oper_net_act_task,
             &mut comm_window_task,
         )
-        .coalesce()
         .await
+        {
+            Either4::First(result) | Either4::Third(result) | Either4::Fourth(result) => result,
+            Either4::Second(result) => Ok(result?),
+        }
     }
 
     /// Run the GATT peripheral (and with it the BTP transport), but only for as long as the

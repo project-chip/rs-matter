@@ -128,7 +128,11 @@ async fn run() -> Result<(), Error> {
 
     let device_fut = async {
         select3(
-            device_matter.run(&crypto, &device_socket, &device_socket, NoNetwork),
+            async {
+                Ok(device_matter
+                    .run(&crypto, &device_socket, &device_socket, NoNetwork)
+                    .await?)
+            },
             responder.run::<4, 4>(),
             dm.run(),
         )

@@ -158,7 +158,7 @@ needs no throwaway conversion. Steps 10 and 11 do this:
 - `bdx` is tiny. Both it and `sc` depend on `transport`, and on nothing that
   comes later.
 - `onboard` is small, and depends on `node`. Converting `node` first, in the
-  same step, gives `onboard` the conversion it keeps.
+  same step, lets `onboard` use its new errors at once.
 
 A crate with nothing to convert, like `respond`, is not a step.
 
@@ -186,7 +186,7 @@ explains.
 | 8c | the cluster handlers (`codegen` + `rs-matter-dm`) | | | | | the handler and hook traits return `DmError`; mostly mechanical |
 | 9 | `transport` | 21 | 167 | 116 | 19 | four errors: `NetworkError` for the networks and mDNS, which never reaches an exchange, `PacketError` for the message headers, `TransportError` for the exchanges, and `ImClientError` for the IM client; see the record in Appendix B |
 | 10 | **`sc` + `bdx`** | 14 | 70 | 64 | 7 | both depend only on `transport`; three errors: `CommWindowError`, `ScError` and `BdxError`; see the record in Appendix B |
-| 11 | **`node` + `onboard`** | 9 | 25 | 26 | 4 | `onboard` depends on `node` |
+| 11 | **`node` + `onboard`** | 9 | 25 | 26 | 4 | `onboard` depends on `node`; `CommissionError` for the commissioner, and the errors of the crates below for `node`; see the record in Appendix B |
 | 12 | `im` | 7 | 23 | 19 | 7 | small in mentions, but the IM starts acting on `DmError` here |
 | 13 | `dm` | 31 | 624 | 58 | 4 | what step 8c left: the network controllers and the client code |
 | 14 | `stack` | 1 | 2 | 12 | 0 | **`StackError` is built here** — the collator |
@@ -322,6 +322,9 @@ test:
   `TransportError`, `ImError` and `TlvError` convert into `ImClientError`, as each of
   them ends the call. `TransportError`, `TlvError` and `CryptoError` convert into
   `ScError`, as each of them ends the handshake, and one place tells the peer.
+  `ScError`, `ImClientError`, `TransportError`, `TlvError` and `CertError` convert into
+  `CommissionError`, as each of them ends the commissioning, and one place rolls the
+  device back.
 - **The target is the answer to the peer**, and each code of the source has one
   status that is right for every handler. `TlvError` and `PersistError` convert into
   `DmError` for this reason.
@@ -431,6 +434,7 @@ and so on. List the shorter one.
 | `ScErrorCode` | `Transport(TransportErrorCode)` | the statuses of the peer, and its own |
 | `FailSafeErrorCode` | `Fabric(FabricErrorCode)` | its own |
 | `NetworksErrorCode` | `Persist(PersistErrorCode)` | its own |
+| `HandoverErrorCode` | `FailSafe(FailSafeErrorCode)` | its own |
 
 `ImStatusCode` and `ScStatusCode` have the same form, with `Error(..)`. Each of the error
 codes has a test, `code_is_one_byte`, as the language does not promise this layout.
@@ -438,9 +442,12 @@ codes has a test, `code_is_one_byte`, as the language does not promise this layo
 The conversion from the code inside is free as well, e.g. the one from
 `TransportErrorCode` into `ScErrorCode`: the byte stays the same.
 
-`BdxErrorCode` is an exception, and takes four bytes. It is used in a few places only, all
-of them in `rs-matter-bdx`. With one byte, a node with a BDX reader and a writer is about 120
-bytes smaller, and the code has to list more than 20 codes one by one.
+There are two exceptions. Both are used in a few places only, all of them in one crate:
+
+- `BdxErrorCode` takes four bytes. With one byte, a node with a BDX reader and a writer is
+  about 120 bytes smaller, and the code has to list more than 20 codes one by one.
+- `CommissionErrorCode` takes two bytes. Five of its variants hold a code, as what the
+  device answered is worth showing to the user. Only a commissioner has it.
 
 ### Free conversions
 
@@ -1690,8 +1697,8 @@ code that the bridges add is small, and goes with them:
   of `ImClient`. That does not work, as `KvBlobStoreAccess` passes a
   `&mut dyn KvBlobStore`; see the step 7d record, where it became
   `PersistError`.
-- `GroupMembership::is_member` (`groups.rs`) still returns the legacy `Error`.
-  It is implemented by `rs-matter-node`, from its group table: the `node` step.
+- Done in step 11: `GroupMembership::is_member` (`groups.rs`) returned the legacy
+  `Error`. It returns `DmError`, as the handlers are the ones who ask.
 - Done in step 8c: the `ClusterHandler` traits that `codegen` generates for each
   cluster, and the handlers in `rs-matter-dm` that implement them, return
   `DmError`, and `handle_test_enums_request` returns `FAILURE` itself (see
@@ -2041,6 +2048,8 @@ A test checks the size.
 | `Invalid` | `InvalidData` | the version is not supported, there is no ACL entry, or the country code is not two letters |
 | `Malformed` | `InvalidData` | a `TlvError`, e.g. reading the ACL |
 
+Step 11 adds three codes, for suspending and resuming a commissioning.
+
 The node imports a handover itself (`rs-matter-node`). A peer does not send
 it in a request. So these codes never become a status.
 
@@ -2134,9 +2143,9 @@ commissioning commands answer with a status code of their cluster become
   closure does not take the caller's error. If it did, every `|_| Ok(())`
   given to it would need a type annotation: about 12 of them, in 7 test files.
 - The legacy `Error`, for now:
-  - `Rtc::set_trusted_time_source` and `set_trusted_time_source_persist`.
-    They call `EventEmitter::emit_event`, whose error is decided in the `im`
-    step (12).
+  - `Rtc::set_trusted_time_source` and `set_trusted_time_source_persist`, until
+    step 11. They call `EventEmitter::emit_event`, whose error is decided in the
+    `im` step (12).
   - `FabricPersist::run`, as `Persist::run` (see "Left for later" in the step 7d
     record).
   - Everything around `Networks`, until step 8b.
@@ -2177,8 +2186,9 @@ The `Networks` trait was converted in a step of its own. See "`Networks` (step
 
 ### Left for later
 
-- The `im` step (12): `Rtc::set_trusted_time_source` and
-  `set_trusted_time_source_persist`, with `EventEmitter::emit_event`.
+- Done in step 11: `Rtc::set_trusted_time_source` and
+  `set_trusted_time_source_persist`. They no longer depend on the error of
+  `EventEmitter::emit_event`.
 - Done in step 8c: the maps in `noc.rs` and `gen_comm.rs`, and
   `GenCommHandler::check_armed`, match on `FailSafeErrorCode`. The handlers
   convert with the `From` impls into `DmError`.
@@ -2480,9 +2490,9 @@ What is left is spread over many functions. Part of it goes with the legacy
 - Done in step 9: what the handlers get from a session or an exchange came
   through `From<Error> for DmError`. Only `AddNOC` needs it, when it gives the session its
   fabric, and it maps the `TransportError` to `FAILURE` itself.
-- The `sc` step (10): the same for the commissioning window (`Pase`).
-  `map_open_window_err` in `adm_comm.rs` matches on the legacy `Busy`.
-- The `node` step (11): the same for `Matter` and `GroupMembership::is_member`.
+- Done in step 10: the same for the commissioning window (`Pase`).
+  `map_open_window_err` in `adm_comm.rs` matched on the legacy `Busy`.
+- Done in step 11: the same for `Matter` and `GroupMembership::is_member`.
 - The `im` step (12): the responders and `EventEmitter` still return the legacy
   `Error`. Then the IM also picks the status of a TLV error itself, and returns the
   error of `transport` for `NoTransaction`.
@@ -2706,7 +2716,7 @@ no status: the conversion is a small table.
 - `case_setup.rs` still uses the legacy `Error`. It shares one CASE handshake
   between several initiators, and passes on the error of the handshake. Only
   `rs-matter-sc` uses it: step 10 moved it there.
-- `Error::is_peer_unresponsive` stays until `sc` and `onboard` are converted.
+- Done in step 11: `Error::is_peer_unresponsive` is gone.
 - A status of the peer can come with a status code of the cluster, which `ImError`
   and `ImClientError` do not hold. The application finds it in the response, with
   the methods of `ImClient` that return it.
@@ -2765,10 +2775,11 @@ an exchange.
 | `Busy` | a window is open already | the cluster status `Busy` |
 | `InvalidTimeout` | the timeout is out of range | `INVALID_COMMAND` |
 | `InvalidSalt` | the salt does not have 16 to 32 bytes | `CONSTRAINT_ERROR` |
+| `Crypto` | the random numbers could not be generated (added in step 11) | `FAILURE` |
 
 It does not convert into `DmError`: a `?` would answer with the general status
 `BUSY`, where the spec asks for the one of the cluster. `map_open_window_err` maps
-all three, and the statuses stay as they were.
+them, and the statuses stay as they were.
 
 `check_comm_window_timeout`, `close_comm_window` and `record_pake_failure` never
 fail, so they no longer return a `Result`. Otherwise each of their 9 callers in
@@ -2955,5 +2966,121 @@ of an On/Off switch and of an OTA requestor, is about 1.2 KB smaller with it.
 - `ExchangeHandler` (`rs-matter-respond`) chains handlers with different errors, and
   its caller only logs them. Its error type is decided when `im` (12) is done.
 - `DiagLogsReceiver` and `OtaImages` keep the legacy `Error` until the `dm` step (13).
-- `Error::is_peer_unresponsive` stays until `onboard` (11) is converted.
+- Done in step 11: `Error::is_peer_unresponsive` is gone.
 - The report `BUSY` carries the time to wait. `ScError` does not hold it.
+
+## `rs-matter-node` and `rs-matter-onboard` (step 11)
+
+### What they raised
+
+Production code only.
+
+| Legacy code | `node` | `onboard` | Raised when | Now |
+|---|---|---|---|---|
+| `Failure` | | 6 | the device refused a request, its CSR or its attestation | `Refused`, `NocRefused`, `Request(InvalidResponse)`, `Attestation` |
+| `NoMemory` | 3 | | the RX buffer, which the QR code is printed from, is in use | `PairingErrorCode::BufferTooSmall` |
+| `BufferTooSmall` | 3 | 2 | a text or a certificate does not fit | the same code of `PairingError`, `BufferError` and `CommissionError` |
+| `InvalidData` | | 5 | a certificate of the fabric does not have the right IDs; the device assigned no fabric index | `CertErrorCode`, `Request(InvalidResponse)` |
+| `InvalidData` | 1 | | hex digits are not UTF-8 | `unwrap!`, as it cannot happen |
+| `Busy`, `FailSafeRequired` | 2 | | a commissioning cannot be resumed, or there is none to suspend | `HandoverErrorCode::FailSafe` |
+| `Cancelled` | | 1 | the caller cancelled | `Cancelled` |
+
+### `rs-matter-node`: no error of its own
+
+`Matter` mostly passes on what the crates below return. An error for the whole type
+would hide what each method can fail with, so each returns the error of the crate that
+does the work:
+
+| Error | Methods of `Matter` |
+|---|---|
+| `PersistError` | `startup`, `factory_reset`, `persist_reboot_count`, `persist_operational_hours`, `bump_configuration_version`, `remove_fabric`, `run_persist_resumption` |
+| `NetworkError` | `run` |
+| `TransportError` | `reset_transport` |
+| `PairingError` | `print_standard_qr_text`, `print_standard_qr_code`, `print_standard_nfc_ndef` |
+| `CommWindowError` | `open_basic_comm_window` |
+| `HandoverError` | `resume_commissioning` |
+| the one of the closure, with `E: From<HandoverError>` | `suspend_commissioning` |
+| `BufferError` | `write_pics_json` and the other methods of `pics.rs` |
+| `DmError` | `GroupMembership::is_member` |
+| none | `close_comm_window`, which returns whether there was a window |
+
+The methods of `InteractionModel` that only call these return the same.
+
+An application joins `Matter::run` with tasks that have other errors, such as the
+responder. It converts each of them into its own error:
+
+```rust
+select(async { Ok(matter.run(..).await?) }, responder.run::<4>()).coalesce()
+```
+
+### `HandoverError`
+
+`node-core` introduced it for the envelope only. Suspending and resuming a commissioning
+fails in more ways:
+
+| Code | Raised when |
+|---|---|
+| `FailSafe(FailSafeErrorCode)` | the fail-safe or the fabric table does not accept it: nothing to suspend, another commissioning in progress, or certificates that do not verify |
+| `Networks` | the networks cannot be staged, or restored |
+| `Persist` | the regulatory configuration cannot be stored |
+
+`FailSafeError`, `FabricError`, `NetworksError` and `PersistError` convert into it: each
+of them ends the handover, and no peer waits for an answer. It does not convert into
+`DmError`.
+
+### `Rtc::set_trusted_time_source`
+
+It returns nothing, and `set_trusted_time_source_persist` returns `PersistError`. A
+`MissingTrustedTimeSource` event that cannot be emitted is logged. Before, it ended the
+change half way: the time source was gone from memory, but not from storage, and
+`SetTrustedTimeSource` or `RemoveFabric` failed. The CHIP SDK logs it too.
+
+### `CommissionError`
+
+For `Commissioner`:
+
+| Code | Raised when | A caller can |
+|---|---|---|
+| `Session(ScErrorCode)` | the PASE or CASE session could not be established | ask for the passcode again on `NotAuthenticated`, try again later on `StatusBusy` |
+| `Request(ImClientErrorCode)` | a request failed, or its response is not valid | try again later |
+| `Refused(CommissioningErrorEnum)` | the device refused to arm the fail-safe, or to complete | try again later on `BusyWithOtherAdmin` |
+| `NocRefused(NodeOperationalCertStatusEnum)` | the device refused its certificate | tell the user on `TableFull` or `FabricConflict` |
+| `Attestation` | the attestation could not be verified | |
+| `Cert(CertErrorCode)` | the certificate of the device could not be issued | |
+| `Cancelled` | the caller cancelled | |
+| `NoFabric`, `BufferTooSmall`, `Crypto` | this node is not set up right | |
+
+Before, all that the device refused was `Failure`, and a wrong passcode was `Invalid`.
+
+`ScError`, `ImClientError`, `TransportError`, `TlvError` and `CertError` convert into it,
+by the test in "Conversions". A `TransportError` and a `TlvError` are about a request: the
+handshakes have `ScError`, and the requests are written by `ImClient`. `CryptoError` and
+`FabricError` do not convert. Each has one place, or two, where it can happen.
+
+`RcacGenerator`, `IcacGenerator` and `NocGenerator` return `CertError`, like
+`CertGenerator`, which they use. So they are of use without a `Commissioner`.
+
+### When phase 2 is tried again
+
+`phase2_worth_retrying` tries again when the device does not answer, is not found, is
+busy, or has closed the session, as before. It no longer does when:
+
+- the device answers `CommissioningComplete` with the status `NOT_FOUND`. The legacy
+  `NotFound` stood for this too, and for a node that mDNS does not find;
+- a field is missing in the response, which was the legacy `NotFound` as well.
+
+### Flash
+
+Against step 10 (e7cc729f), `bloat-check` is 28 bytes bigger on thumbv7em, and 184 bytes
+on riscv32imac (`.text`, `.rodata` and `.data` together).
+
+`bloat-check` does not commission. A node that does is 492 bytes bigger on thumbv7em, and
+898 bytes on riscv32imac. Most of that, 488 and 722 bytes, is the code that prints the
+error with `defmt`: it has to know the codes inside of `CommissionErrorCode`. The methods
+of `Commissioner` did not grow on thumbv7em. On riscv32imac, `add_to_fabric` is 428 bytes
+bigger, of 13.8 KB.
+
+### Left for later
+
+- `rs-matter-stack` converts these errors into the legacy `Error`: the `stack` step (14).
+- The attestation is not verified yet. Then `Attestation` may need to say why it failed.

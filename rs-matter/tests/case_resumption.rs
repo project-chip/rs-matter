@@ -220,7 +220,11 @@ fn test_case_resumption_round_trip() {
 
         let device_fut = async {
             select(
-                device_matter.run(&crypto, &device_socket, &device_socket, NoNetwork),
+                async {
+                    Ok(device_matter
+                        .run(&crypto, &device_socket, &device_socket, NoNetwork)
+                        .await?)
+                },
                 responder.run::<4>(),
             )
             .coalesce()

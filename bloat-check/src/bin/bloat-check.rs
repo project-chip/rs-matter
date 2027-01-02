@@ -563,7 +563,7 @@ fn transport_task_fut<'a>(
     crypto: &'a AppCrypto,
     transport_send: &'a mut AppTransport<'static>,
     transport_recv: &'a mut AppTransport<'static>,
-) -> impl Future<Output = Result<(), Error>> + 'a {
+) -> impl Future<Output = Result<(), NetworkError>> + 'a {
     matter.run(crypto, transport_send, transport_recv, NoNetwork)
 }
 

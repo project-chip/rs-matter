@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -40,9 +40,8 @@ use crate::cert::gen::{
     encode_serial_asn1, CertGenerator, CertType, IssuerDN, SubjectDN, Validity,
 };
 use crate::cert::x509::csr::CsrRef;
-use crate::cert::CertRef;
+use crate::cert::{CertError, CertErrorCode, CertRef};
 use crate::crypto::{CanonPkcPublicKey, CanonPkcSecretKeyRef, Crypto, PublicKey, SigningSecretKey};
-use crate::error::{Error, ErrorCode};
 use crate::tlv::TLVElement;
 use crate::Matter;
 
@@ -81,14 +80,16 @@ impl<'a> NocGenerator<'a> {
     ///
     /// Unlike [`Self::create`], this also takes a fabric whose CA certs do
     /// not carry the fabric ID.
+    ///
+    /// Fails with `NotFound` if there is no fabric `fab_idx`.
     pub fn new(
         matter: &Matter<'_>,
         signing_privkey: CanonPkcSecretKeyRef<'a>,
         fab_idx: NonZeroU8,
         buf: &'a mut [u8],
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, CertError> {
         matter.with_state(|state| {
-            let fabric = state.fabrics.fabric(fab_idx)?;
+            let fabric = state.fabrics.get(fab_idx).ok_or(CertErrorCode::NotFound)?;
 
             Self::create_for_fabric(
                 signing_privkey,
@@ -126,7 +127,7 @@ impl<'a> NocGenerator<'a> {
         rcac: &[u8],
         icac: &[u8],
         buf: &'a mut [u8],
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, CertError> {
         Self::create_for_fabric(signing_privkey, rcac, icac, None, buf)
     }
 
@@ -137,7 +138,7 @@ impl<'a> NocGenerator<'a> {
         icac: &[u8],
         fabric_id: Option<u64>,
         buf: &'a mut [u8],
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, CertError> {
         let rcac = CertRef::new(TLVElement::new(rcac));
         let icac = (!icac.is_empty()).then(|| CertRef::new(TLVElement::new(icac)));
 
@@ -150,7 +151,7 @@ impl<'a> NocGenerator<'a> {
         let fabric_id = fabric_id
             .or(rcac_fabric_id)
             .or(icac_fabric_id)
-            .ok_or(ErrorCode::InvalidData)?;
+            .ok_or(CertErrorCode::NotFound)?;
 
         // Where a CA cert does carry the fabric ID, it has to be the one of the NOC
         if [rcac_fabric_id, icac_fabric_id]
@@ -158,7 +159,7 @@ impl<'a> NocGenerator<'a> {
             .flatten()
             .any(|id| id != fabric_id)
         {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(CertErrorCode::InvalidFormat.into());
         }
 
         let rcac_id = rcac.get_ca_id()?;
@@ -198,15 +199,15 @@ impl<'a> NocGenerator<'a> {
         node_id: u64,
         cat_ids: &[u32],
         validity: Validity,
-    ) -> Result<&[u8], Error> {
+    ) -> Result<&[u8], CertError> {
         // Matter spec caps subject CAT IDs at three. Each CAT
         // ID must have a non-zero version (upper 16 bits), per the spec.
         if cat_ids.len() > 3 {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(CertErrorCode::InvalidFormat.into());
         }
         for &cat_id in cat_ids {
             if (cat_id >> 16) as u16 == 0 {
-                return Err(ErrorCode::InvalidData.into());
+                return Err(CertErrorCode::InvalidFormat.into());
             }
         }
 
@@ -307,12 +308,12 @@ mod tests {
         0x7a, 0xbf, 0x52, 0x05, 0x58, 0x68, 0xe0, 0xaa, 0xd2, 0x8e,
     ];
 
-    fn node_id_from(noc: &[u8]) -> Result<u64, Error> {
-        Ok(CertRef::new(TLVElement::new(noc)).get_node_id()?)
+    fn node_id_from(noc: &[u8]) -> Result<u64, CertError> {
+        CertRef::new(TLVElement::new(noc)).get_node_id()
     }
 
-    fn fabric_id_from(noc: &[u8]) -> Result<u64, Error> {
-        Ok(CertRef::new(TLVElement::new(noc)).get_fabric_id()?)
+    fn fabric_id_from(noc: &[u8]) -> Result<u64, CertError> {
+        CertRef::new(TLVElement::new(noc)).get_fabric_id()
     }
 
     #[test]
