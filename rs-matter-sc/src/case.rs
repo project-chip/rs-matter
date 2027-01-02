@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,12 +26,14 @@ pub use initiator::CaseInitiator;
 pub use responder::CaseResponder;
 #[cfg(feature = "case-resumption")]
 pub use resumption::{ResumableSession, ResumableSessions, MAX_RESUMPTION_RECORDS};
+pub use setup::CaseSetups;
 
 pub(crate) mod casep;
 mod initiator;
 mod responder;
 #[cfg(feature = "case-resumption")]
 pub mod resumption;
+pub(crate) mod setup;
 
 // Two certificates (NOC and ICAC), plus ECDSA etc -> approx 950b, doing 1024 to be safe
 const CASE_LARGE_BUF_SIZE: usize = MAX_CERT_TLV_LEN * 2 + 224;

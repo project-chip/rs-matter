@@ -43,9 +43,9 @@ use core::num::NonZeroU8;
 
 use rs_matter::crypto::test_only_crypto;
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
-use rs_matter::error::{Error, ErrorCode};
+use rs_matter::error::Error;
 use rs_matter::sc::ExchangeInitiator as _;
-use rs_matter::sc::OpCode;
+use rs_matter::sc::{OpCode, ScErrorCode};
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::transport::network::{
     Address, NetworkError, NetworkReceive, NetworkSend, NoNetwork,
@@ -168,7 +168,12 @@ fn test_exchange_slots_exhausted_and_released() {
     ));
     let outcome = over_cap.as_ref().map(|_| ()).map_err(|e| e.code());
     assert!(
-        matches!(outcome, Err(ErrorCode::ResourceExhausted)),
+        matches!(
+            outcome,
+            Err(ScErrorCode::Transport(
+                TransportErrorCode::ResourceExhausted
+            ))
+        ),
         "expected ResourceExhausted once all exchange slots are taken, got {outcome:?}"
     );
 

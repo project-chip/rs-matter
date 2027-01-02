@@ -23,12 +23,11 @@ use rand_core::Rng;
 
 use crate::crypto::Crypto;
 use crate::dm::{Cluster, Dataver, DmError, InvokeContext, ReadContext};
-use crate::error::{Error, ErrorCode};
 use crate::im::ImStatusErrorCode;
 use crate::sc::pase::spake2p::{
     SPAKE2P_ITERATIONS_MAX, SPAKE2P_ITERATIONS_MIN, SPAKE2P_VERIFIER_SALT_ZEROED,
 };
-use crate::sc::pase::{CommWindowOpener, CommWindowType};
+use crate::sc::pase::{CommWindowError, CommWindowErrorCode, CommWindowOpener, CommWindowType};
 use crate::tlv::Nullable;
 use crate::utils::timers::Instant;
 use crate::{Matter, MatterState};
@@ -133,7 +132,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         ctx.transaction_id().with_state(self.matter, |state| {
             state
                 .pase
-                .check_comm_window_timeout(notify_mdns, notify_change)?;
+                .check_comm_window_timeout(notify_mdns, notify_change);
 
             let comm_window = state.pase.comm_window();
 
@@ -154,7 +153,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         ctx.transaction_id().with_state(self.matter, |state| {
             state
                 .pase
-                .check_comm_window_timeout(notify_mdns, notify_change)?;
+                .check_comm_window_timeout(notify_mdns, notify_change);
 
             let comm_window = state.pase.comm_window();
 
@@ -177,7 +176,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         ctx.transaction_id().with_state(self.matter, |state| {
             state
                 .pase
-                .check_comm_window_timeout(notify_mdns, notify_change)?;
+                .check_comm_window_timeout(notify_mdns, notify_change);
 
             let comm_window = state.pase.comm_window();
 
@@ -221,7 +220,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
 
             state
                 .pase
-                .check_comm_window_timeout(notify_mdns, notify_change)?;
+                .check_comm_window_timeout(notify_mdns, notify_change);
 
             let opener = Self::current_window_opener(state, &ctx.transaction_id());
 
@@ -257,7 +256,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
 
             state
                 .pase
-                .check_comm_window_timeout(notify_mdns, notify_change)?;
+                .check_comm_window_timeout(notify_mdns, notify_change);
 
             let opener = Self::current_window_opener(state, &ctx.transaction_id());
             let dev_comm = self.matter.dev_comm();
@@ -342,7 +341,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         }
 
         let was_open = ctx.transaction_id().with_state(self.matter, |state| {
-            Ok::<_, DmError>(state.pase.close_comm_window(notify_mdns, notify_change)?)
+            Ok::<_, DmError>(state.pase.close_comm_window(notify_mdns, notify_change))
         })?;
 
         if was_open {
@@ -353,15 +352,14 @@ impl ClusterHandler for AdminCommHandler<'_> {
     }
 }
 
-/// Map errors returned by `Pase::open_*_comm_window` to
-/// `AdministratorCommissioning` cluster-specific status codes (Matter Core
-/// spec). `Busy` is the only cluster status the open paths
-/// surface today; other errors (e.g. invalid timeout) are answered with the
-/// IM status they stand for.
-fn map_open_window_err(ctx: &impl InvokeContext, err: Error) -> DmError {
-    if err.code() == ErrorCode::Busy {
-        cluster_status_err(ctx, StatusCode::Busy)
-    } else {
-        err.into()
+/// The answer to a command that could not open the commissioning window.
+///
+/// The cluster has a status of its own for `Busy`. The other errors are about a field of
+/// the command, and are answered with an IM status.
+fn map_open_window_err(ctx: &impl InvokeContext, err: CommWindowError) -> DmError {
+    match err.code() {
+        CommWindowErrorCode::Busy => cluster_status_err(ctx, StatusCode::Busy),
+        CommWindowErrorCode::InvalidTimeout => ImStatusErrorCode::InvalidCommand.into(),
+        CommWindowErrorCode::InvalidSalt => ImStatusErrorCode::ConstraintError.into(),
     }
 }

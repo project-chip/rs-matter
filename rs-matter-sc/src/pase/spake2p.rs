@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,12 +26,12 @@
 use subtle::ConstantTimeEq;
 
 use crate::crypto::{
-    canon, CanonEcPoint, CanonEcPointRef, CanonEcScalar, Crypto, CryptoSensitive, Digest, EcPoint,
-    EcScalar, Hash, HashRef, HmacHash, HmacHashRef, Kdf, PbKdf, AEAD_CANON_KEY_LEN,
-    EC_CANON_POINT_LEN, EC_CANON_SCALAR_LEN, EC_POINT_ZEROED, EC_SCALAR_ZEROED, HASH_LEN,
-    HASH_ZEROED, HMAC_HASH_LEN, HMAC_HASH_ZEROED, UINT320_CANON_LEN,
+    canon, CanonEcPoint, CanonEcPointRef, CanonEcScalar, Crypto, CryptoError, CryptoErrorCode,
+    CryptoSensitive, Digest, EcPoint, EcScalar, Hash, HashRef, HmacHash, HmacHashRef, Kdf, PbKdf,
+    AEAD_CANON_KEY_LEN, EC_CANON_POINT_LEN, EC_CANON_SCALAR_LEN, EC_POINT_ZEROED, EC_SCALAR_ZEROED,
+    HASH_LEN, HASH_ZEROED, HMAC_HASH_LEN, HMAC_HASH_ZEROED, UINT320_CANON_LEN,
 };
-use crate::error::{Error, ErrorCode};
+use crate::error::{ScError, ScErrorCode};
 use crate::pairing::DevCommData;
 pub use crate::pairing::{
     Spake2pVerifierPassword, Spake2pVerifierPasswordRef, Spake2pVerifierSalt,
@@ -41,7 +41,6 @@ pub use crate::pairing::{
     SPAKE2P_VERIFIER_STR_LEN, SPAKE2P_VERIFIER_STR_ZEROED,
 };
 use crate::utils::init::{init, Init};
-use crate::SCStatusCodes;
 
 pub const SPAKE2P_ITERATION_COUNT: u32 = 2000;
 
@@ -252,7 +251,7 @@ impl Spake2P {
         local_sessid: u16,
         peer_sessid: u16,
         request: &[u8],
-    ) -> Result<C::Hash<'a>, Error> {
+    ) -> Result<C::Hash<'a>, CryptoError> {
         self.local_sessid = local_sessid;
         self.peer_sessid = peer_sessid;
 
@@ -267,9 +266,9 @@ impl Spake2P {
         &mut self,
         mut context: C::Hash<'a>,
         response: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), CryptoError> {
         context.update(response)?;
-        Ok(context.finish(&mut self.context_hash)?)
+        context.finish(&mut self.context_hash)
     }
 
     /// Compute the verifier of a passcode (`w0`, then `L`), as a device with
@@ -283,11 +282,11 @@ impl Spake2P {
         iterations: u32,
         salt: &[u8],
         verifier: &mut Spake2pVerifierStr,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CryptoError> {
         if !(SPAKE2P_VERIFIER_SALT_MIN_LEN..=SPAKE2P_VERIFIER_SALT_LEN).contains(&salt.len())
             || !(SPAKE2P_ITERATIONS_MIN..=SPAKE2P_ITERATIONS_MAX).contains(&iterations)
         {
-            Err(ErrorCode::InvalidData)?;
+            Err(CryptoErrorCode::InvalidInput)?;
         }
 
         let mut w0s_w1s = Spake2pW::new();
@@ -322,14 +321,14 @@ impl Spake2P {
         a_pt: CanonEcPointRef<'_>,
         b_pt_out: &mut CanonEcPoint,
         cb_out: &mut HmacHash,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CryptoError> {
         // RFC 9383 §4: validate the prover's public share `X` before using it.
         // Reject any point that is off the curve or the identity (for cofactor-1
         // curves like P-256, `h*X == I` iff `X == I`); an unchecked identity/
         // invalid point would let the peer force the shared secret.
         if !crypto.ec_point(a_pt)?.is_valid_pubkey()? {
             warn!("SPAKE2+: invalid prover public share (pA)");
-            Err(ErrorCode::InvalidData)?;
+            Err(CryptoErrorCode::InvalidInput)?;
         }
 
         let (w0, l_pt) = if let Some(pw) = verifier.password.as_ref().map(|pw| pw.reference()) {
@@ -398,14 +397,12 @@ impl Spake2P {
 
     /// Verify the prover's confirmation code (cA) received in Pake3
     /// Used by the verifier to confirm the prover knows the password
-    pub fn verify(
-        &mut self,
-        ca: HmacHashRef<'_>,
-    ) -> Result<(u16, u16, Spake2pKeRef<'_>), SCStatusCodes> {
+    pub fn verify(&mut self, ca: HmacHashRef<'_>) -> Result<(u16, u16, Spake2pKeRef<'_>), ScError> {
         if ca.access().ct_eq(self.ca.access()).unwrap_u8() == 1 {
             Ok((self.local_sessid, self.peer_sessid, self.ke.reference()))
         } else {
-            Err(SCStatusCodes::InvalidParameter)
+            warn!("SPAKE2+: cA does not verify, the peer may have the wrong passcode");
+            Err(ScErrorCode::NotAuthenticated.into())
         }
     }
 
@@ -438,7 +435,7 @@ impl Spake2P {
         salt: &[u8],
         iterations: u32,
         a_pt_out: &mut CanonEcPoint,
-    ) -> Result<ProverContext, Error> {
+    ) -> Result<ProverContext, CryptoError> {
         // Derive w0s and w1s from password
         let mut w0s_w1s = Spake2pW::new();
         Self::compute_w0s_w1s(&crypto, password, iterations, salt, &mut w0s_w1s)?;
@@ -483,7 +480,7 @@ impl Spake2P {
     ///
     /// # Returns
     /// - `Ok(())` if cB verification succeeded
-    /// - `Err(SCStatusCodes::InvalidParameter)` if cB verification failed
+    /// - `Err` with `NotAuthenticated` if cB verification failed, or with `Crypto`
     pub fn complete_prover<C: Crypto>(
         &mut self,
         crypto: C,
@@ -492,20 +489,12 @@ impl Spake2P {
         b_pt: CanonEcPointRef<'_>,
         cb: HmacHashRef<'_>,
         ca_out: &mut HmacHash,
-    ) -> Result<(), SCStatusCodes> {
-        let w0 = crypto
-            .ec_scalar(ctx.w0.reference())
-            .map_err(|_| SCStatusCodes::InvalidParameter)?;
-        let w1 = crypto
-            .ec_scalar(ctx.w1.reference())
-            .map_err(|_| SCStatusCodes::InvalidParameter)?;
-        let xy = crypto
-            .ec_scalar(ctx.xy.reference())
-            .map_err(|_| SCStatusCodes::InvalidParameter)?;
+    ) -> Result<(), ScError> {
+        let w0 = crypto.ec_scalar(ctx.w0.reference())?;
+        let w1 = crypto.ec_scalar(ctx.w1.reference())?;
+        let xy = crypto.ec_scalar(ctx.xy.reference())?;
 
-        let n_pt = crypto
-            .ec_point(Self::MATTER_N_BIN)
-            .map_err(|_| SCStatusCodes::InvalidParameter)?;
+        let n_pt = crypto.ec_point(Self::MATTER_N_BIN)?;
 
         // Compute transcript hash
         let mut tt_hash = HASH_ZEROED;
@@ -519,23 +508,17 @@ impl Spake2P {
             b_pt,
             &xy,
             &mut tt_hash,
-        )
-        .map_err(|_| SCStatusCodes::InvalidParameter)?;
+        )?;
 
         // Compute Ke, cA, cB
-        let b_pt_ec = crypto
-            .ec_point(b_pt)
-            .map_err(|_| SCStatusCodes::InvalidParameter)?;
+        let b_pt_ec = crypto.ec_point(b_pt)?;
 
         // RFC 9383 §4: validate the verifier's public share `Y` before using it.
         // Reject off-curve or identity points (for cofactor-1 curves like P-256,
         // `h*Y == I` iff `Y == I`).
-        if !b_pt_ec
-            .is_valid_pubkey()
-            .map_err(|_| SCStatusCodes::InvalidParameter)?
-        {
-            debug!("SPAKE2+: invalid verifier public share (pB)");
-            return Err(SCStatusCodes::InvalidParameter);
+        if !b_pt_ec.is_valid_pubkey()? {
+            warn!("SPAKE2+: invalid verifier public share (pB)");
+            Err(CryptoError::new(CryptoErrorCode::InvalidInput))?;
         }
 
         Self::compute_ke_ca_cb(
@@ -546,12 +529,12 @@ impl Spake2P {
             &mut self.ke,
             &mut self.ca,
             &mut self.cb,
-        )
-        .map_err(|_| SCStatusCodes::InvalidParameter)?;
+        )?;
 
         // Verify cB matches what we computed
         if cb.access().ct_eq(self.cb.access()).unwrap_u8() != 1 {
-            return Err(SCStatusCodes::InvalidParameter);
+            warn!("SPAKE2+: cB does not verify, the passcode may be wrong");
+            return Err(ScErrorCode::NotAuthenticated.into());
         }
 
         // Copy cA to output
@@ -564,7 +547,7 @@ impl Spake2P {
         crypto: &'a C,
         n_pt: &C::EcPoint<'a>,
         w0: &C::EcScalar<'a>,
-    ) -> Result<(C::EcPoint<'a>, C::EcScalar<'a>), Error> {
+    ) -> Result<(C::EcPoint<'a>, C::EcScalar<'a>), CryptoError> {
         // From the SPAKE2+ spec (https://datatracker.ietf.org/doc/draft-bar-cfrg-spake2plus/)
         //   for y
         //   - select random y between 0 to p
@@ -580,7 +563,7 @@ impl Spake2P {
         crypto: &'a C,
         m_pt: &C::EcPoint<'a>,
         w0: &C::EcScalar<'a>,
-    ) -> Result<(C::EcPoint<'a>, C::EcScalar<'a>), Error> {
+    ) -> Result<(C::EcPoint<'a>, C::EcScalar<'a>), CryptoError> {
         // From the SPAKE2+ spec (https://datatracker.ietf.org/doc/draft-bar-cfrg-spake2plus/)
         //   for x (prover side)
         //   - select random x between 0 to p
@@ -603,7 +586,7 @@ impl Spake2P {
         b_pt_canon: CanonEcPointRef<'_>,
         xy: &C::EcScalar<'a>,
         tt_hash_out: &mut Hash,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CryptoError> {
         let mut tt = crypto.hash()?;
 
         let mut add_to_tt = |data: &[u8]| {
@@ -612,7 +595,7 @@ impl Spake2P {
                 tt.update(data)?;
             }
 
-            Ok::<_, Error>(())
+            Ok::<_, CryptoError>(())
         };
 
         let mut pt_out = EC_POINT_ZEROED;
@@ -668,7 +651,7 @@ impl Spake2P {
         b_pt_canon: CanonEcPointRef<'_>,
         xy: &C::EcScalar<'a>,
         tt_hash_out: &mut Hash,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CryptoError> {
         let mut tt = crypto.hash()?;
 
         let mut add_to_tt = |data: &[u8]| {
@@ -677,7 +660,7 @@ impl Spake2P {
                 tt.update(data)?;
             }
 
-            Ok::<_, Error>(())
+            Ok::<_, CryptoError>(())
         };
 
         let mut pt_out = EC_POINT_ZEROED;
@@ -730,7 +713,7 @@ impl Spake2P {
         ke_out: &mut Spake2pKe,
         ca_out: &mut HmacHash,
         cb_out: &mut HmacHash,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CryptoError> {
         // Step 1: Ka || Ke = Hash(TT)
         let ka_ke = tt_hash;
         let (ka, ke_internal) = ka_ke.split::<{ HASH_LEN / 2 }, { HASH_LEN / 2 }>();
@@ -767,7 +750,7 @@ impl Spake2P {
         m_pt: &C::EcPoint<'a>,
         x_pt: &C::EcPoint<'a>,
         y: &C::EcScalar<'a>,
-    ) -> Result<(C::EcPoint<'a>, C::EcPoint<'a>), Error> {
+    ) -> Result<(C::EcPoint<'a>, C::EcPoint<'a>), CryptoError> {
         // As per the RFC, the operation here is:
         //   Z = h*y*(X - w0*M) = h*y*X - h*y*w0*M
         //   V = h*y*L
@@ -796,7 +779,7 @@ impl Spake2P {
         n_pt: &C::EcPoint<'a>,
         y_pt: &C::EcPoint<'a>,
         x: &C::EcScalar<'a>,
-    ) -> Result<(C::EcPoint<'a>, C::EcPoint<'a>), Error> {
+    ) -> Result<(C::EcPoint<'a>, C::EcPoint<'a>), CryptoError> {
         // As per the RFC, the operation here is:
         //   Z = h*x*(Y - w0*N) = h*x*Y - h*x*w0*N
         //   V = h*w1*(Y - w0*N) = h*w1*Y - h*w1*w0*N
@@ -826,8 +809,8 @@ impl Spake2P {
         iter: u32,
         salt: &[u8],
         w0w1s: &mut Spake2pW,
-    ) -> Result<(), Error> {
-        Ok(crypto.pbkdf()?.derive(pw, iter as usize, salt, w0w1s)?)
+    ) -> Result<(), CryptoError> {
+        crypto.pbkdf()?.derive(pw, iter as usize, salt, w0w1s)
     }
 }
 
@@ -1345,7 +1328,7 @@ mod tests {
             result.is_err(),
             "complete_prover should fail with mismatched password"
         );
-        assert_eq!(result.unwrap_err(), SCStatusCodes::InvalidParameter);
+        assert_eq!(result.unwrap_err().code(), ScErrorCode::NotAuthenticated);
     }
 
     // Based on vectors used in the RFC

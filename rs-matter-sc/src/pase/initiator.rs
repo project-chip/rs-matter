@@ -22,11 +22,8 @@
 
 use rand_core::Rng;
 
-use crate::crypto::{
-    CanonEcPointRef, Crypto, HmacHash, HmacHashRef, Kdf, AEAD_CANON_KEY_LEN, EC_POINT_ZEROED,
-    HMAC_HASH_ZEROED,
-};
-use crate::error::{Error, ErrorCode};
+use crate::crypto::{Crypto, HmacHash, Kdf, AEAD_CANON_KEY_LEN, EC_POINT_ZEROED, HMAC_HASH_ZEROED};
+use crate::error::{fixed_len_field, ScError, ScErrorCode};
 use crate::host::ExchangeScExt as _;
 use crate::pase::spake2p::{
     ProverContext, Spake2P, Spake2pRandom, Spake2pSessionKeys, Spake2pVerifierPasswordRef,
@@ -35,11 +32,8 @@ use crate::pase::spake2p::{
 use crate::tlv::{FromTLV, OctetStr, TLVElement, TagType, ToTLV};
 use crate::transport::exchange::Exchange;
 use crate::transport::session::{PeerMrpParams, ReservedSession, SessionMode};
-use crate::utils::storage::ReadBuf;
 use crate::ScHost;
-use crate::{
-    acknowledge_and_flush, complete_with_status, GeneralCode, OpCode, SCStatusCodes, StatusReport,
-};
+use crate::{acknowledge_and_flush, check_established, check_opcode, report_failure, OpCode};
 
 use super::{PBKDFParamReq, PBKDFParamResp, Pake1, Pake2, Pake3, SPAKE2_SESSION_KEYS_INFO};
 
@@ -101,14 +95,14 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
     /// # Returns
     /// - `Ok(session_id)` with the ID of the new PASE session, for opening
     ///   exchanges on it with [`Exchange::initiate_for_session`]
-    /// - `Err(Error)` on failure
+    /// - `Err(ScError)` on failure, with `NotAuthenticated` if the passcode is wrong
     pub async fn perform(
         matter: &'a M,
         mut exchange: Exchange<'_>,
         crypto: &'a C,
         password: u32,
         peer_mrp: Option<&PeerMrpParams>,
-    ) -> Result<u32, Error> {
+    ) -> Result<u32, ScError> {
         let mut session = ReservedSession::reserve(exchange.transport(), crypto).await?;
         if let Some(peer_mrp) = peer_mrp {
             session.apply_peer_session_params(exchange.id(), &peer_mrp.into())?;
@@ -116,36 +110,38 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
 
         let mut initiator = Self::new(matter, crypto);
 
-        // Step 1: Send PBKDFParamRequest, receive PBKDFParamResponse
-        let (salt, salt_len, iterations) = match initiator
-            .exchange_pbkdf_params(&mut exchange, &mut session)
-            .await
-        {
-            Ok(result) => result,
-            Err(e) => {
-                // Send status report to notify responder of failure
-                let _ =
-                    complete_with_status(&mut exchange, SCStatusCodes::InvalidParameter, &[]).await;
-                return Err(e);
+        let result = initiator
+            .handshake(&mut exchange, &mut session, password)
+            .await;
+
+        if let Err(err) = result {
+            // Before its first message, the peer does not know of the handshake
+            if exchange.rx().is_ok() {
+                report_failure(&mut exchange, &err).await;
             }
-        };
 
-        // Step 2: Send Pake1, receive Pake2
-        if let Err(e) = initiator
-            .exchange_pake1_pake2(&mut exchange, password, &salt[..salt_len], iterations)
-            .await
-        {
-            // Send status report to notify responder of failure (e.g., wrong password)
-            let _ = complete_with_status(&mut exchange, SCStatusCodes::InvalidParameter, &[]).await;
-            return Err(e);
+            return Err(err);
         }
-
-        // Step 3: Send Pake3, receive StatusReport
-        // Note: No need to send status report here since we're just receiving one
-        initiator.exchange_pake3_status(&mut exchange).await?;
 
         // Step 4: Complete session establishment
         initiator.complete_session(&mut exchange, session).await
+    }
+
+    async fn handshake(
+        &mut self,
+        exchange: &mut Exchange<'_>,
+        session: &mut ReservedSession<'_>,
+        password: u32,
+    ) -> Result<(), ScError> {
+        // Step 1: Send PBKDFParamRequest, receive PBKDFParamResponse
+        let (salt, salt_len, iterations) = self.exchange_pbkdf_params(exchange, session).await?;
+
+        // Step 2: Send Pake1, receive Pake2
+        self.exchange_pake1_pake2(exchange, password, &salt[..salt_len], iterations)
+            .await?;
+
+        // Step 3: Send Pake3, receive StatusReport
+        self.exchange_pake3_status(exchange).await
     }
 
     /// Exchange PBKDFParamRequest/Response
@@ -155,7 +151,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         &mut self,
         exchange: &mut Exchange<'_>,
         session: &mut ReservedSession<'_>,
-    ) -> Result<([u8; SPAKE2P_VERIFIER_SALT_LEN], usize, u32), Error> {
+    ) -> Result<([u8; SPAKE2P_VERIFIER_SALT_LEN], usize, u32), ScError> {
         // Generate random and session ID
         let mut rand = self.crypto.rand()?;
         rand.fill_bytes(self.initiator_random.access_mut());
@@ -186,45 +182,26 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
                         wb.as_slice(),
                     )?);
 
-                    Ok::<_, Error>(Some(OpCode::PBKDFParamRequest.into()))
+                    Ok::<_, ScError>(Some(OpCode::PBKDFParamRequest.into()))
                 })
                 .await?;
-            context.ok_or(ErrorCode::Invalid)?
+            // Set when the message was written
+            unwrap!(context)
         };
 
         // Receive response
         exchange.recv_fetch().await?;
 
-        let rx = exchange.rx()?;
-        let meta = rx.meta();
-
-        // Check for StatusReport (error case)
-        if meta.proto_opcode == OpCode::StatusReport as u8 {
-            let mut rb = ReadBuf::new(rx.payload());
-            let status = StatusReport::read(&mut rb)?;
-            debug!(
-                "PASE failed: general={:?}, proto_code={}",
-                status.general_code, status.proto_code
-            );
-            return Err(ErrorCode::Invalid.into());
-        }
-
-        // Verify opcode
-        if meta.proto_opcode != OpCode::PBKDFParamResponse as u8 {
-            debug!(
-                "Unexpected opcode: expected PBKDFParamResponse, got {}",
-                meta.proto_opcode
-            );
-            return Err(ErrorCode::InvalidOpcode.into());
-        }
+        check_opcode(exchange, OpCode::PBKDFParamResponse)?;
 
         // Parse response
+        let rx = exchange.rx()?;
         let resp = PBKDFParamResp::from_tlv(&TLVElement::new(rx.payload()))?;
 
         // Verify echoed random matches
         if resp.initiator_random.0 != self.initiator_random.access() {
-            debug!("PBKDFParamResponse: initiator_random mismatch");
-            return Err(ErrorCode::Invalid.into());
+            warn!("PBKDFParamResponse: initiator_random mismatch");
+            return Err(ScErrorCode::InvalidMessage.into());
         }
 
         // Extract peer session ID
@@ -240,15 +217,15 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
 
         // Extract PBKDF parameters
         let params = resp.params.ok_or_else(|| {
-            debug!("PBKDFParamResponse: missing PBKDF params");
-            ErrorCode::Invalid
+            warn!("PBKDFParamResponse: missing PBKDF params");
+            ScErrorCode::InvalidMessage
         })?;
 
         let mut salt = [0u8; SPAKE2P_VERIFIER_SALT_LEN];
         let salt_len = params.salt.0.len();
         if !(SPAKE2P_VERIFIER_SALT_MIN_LEN..=SPAKE2P_VERIFIER_SALT_LEN).contains(&salt_len) {
-            debug!("PBKDFParamResponse: invalid salt length {}", salt_len);
-            return Err(ErrorCode::Invalid.into());
+            warn!("PBKDFParamResponse: invalid salt length {}", salt_len);
+            return Err(ScErrorCode::InvalidMessage.into());
         }
         salt[..salt_len].copy_from_slice(params.salt.0);
 
@@ -265,7 +242,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         password: u32,
         salt: &[u8],
         iterations: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), ScError> {
         // Acknowledge the PBKDFParamResponse before the PBKDF2 below
         acknowledge_and_flush(exchange).await?;
 
@@ -286,35 +263,14 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         exchange
             .send_with(|_, wb| {
                 pake1.to_tlv(&TagType::Anonymous, wb)?;
-                Ok::<_, Error>(Some(OpCode::PASEPake1.into()))
+                Ok::<_, ScError>(Some(OpCode::PASEPake1.into()))
             })
             .await?;
 
         // Receive Pake2
         exchange.recv_fetch().await?;
 
-        let rx = exchange.rx()?;
-        let meta = rx.meta();
-
-        // Check for StatusReport (error case)
-        if meta.proto_opcode == OpCode::StatusReport as u8 {
-            let mut rb = ReadBuf::new(rx.payload());
-            let status = StatusReport::read(&mut rb)?;
-            debug!(
-                "PASE Pake1 failed: general={:?}, proto_code={}",
-                status.general_code, status.proto_code
-            );
-            return Err(ErrorCode::Invalid.into());
-        }
-
-        // Verify opcode
-        if meta.proto_opcode != OpCode::PASEPake2 as u8 {
-            debug!(
-                "Unexpected opcode: expected PASEPake2, got {}",
-                meta.proto_opcode
-            );
-            return Err(ErrorCode::InvalidOpcode.into());
-        }
+        check_opcode(exchange, OpCode::PASEPake2)?;
 
         acknowledge_and_flush(exchange).await?;
 
@@ -323,17 +279,13 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         let pake2 = Pake2::from_tlv(&TLVElement::new(rx.payload()))?;
 
         // Extract pB and cB
-        let pb: CanonEcPointRef<'_> = pake2.pb.0.try_into()?;
-        let cb: HmacHashRef<'_> = pake2.cb.0.try_into()?;
+        let pb = fixed_len_field(pake2.pb.0)?;
+        let cb = fixed_len_field(pake2.cb.0)?;
 
         // Complete prover - this verifies cB and computes cA
         let mut ca = HMAC_HASH_ZEROED;
         self.spake2p
-            .complete_prover(self.crypto, &prover_ctx, pa.reference(), pb, cb, &mut ca)
-            .map_err(|_| {
-                debug!("PASE: cB verification failed (wrong password?)");
-                ErrorCode::Invalid
-            })?;
+            .complete_prover(self.crypto, &prover_ctx, pa.reference(), pb, cb, &mut ca)?;
 
         // Store cA for Pake3
         self.ca = ca;
@@ -343,7 +295,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
     }
 
     /// Exchange Pake3/StatusReport
-    async fn exchange_pake3_status(&mut self, exchange: &mut Exchange<'_>) -> Result<(), Error> {
+    async fn exchange_pake3_status(&mut self, exchange: &mut Exchange<'_>) -> Result<(), ScError> {
         // Send Pake3
         let pake3 = Pake3 {
             ca: OctetStr::new(self.ca.access()),
@@ -352,41 +304,14 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         exchange
             .send_with(|_, wb| {
                 pake3.to_tlv(&TagType::Anonymous, wb)?;
-                Ok::<_, Error>(Some(OpCode::PASEPake3.into()))
+                Ok::<_, ScError>(Some(OpCode::PASEPake3.into()))
             })
             .await?;
 
         // Receive StatusReport
         exchange.recv_fetch().await?;
 
-        let rx = exchange.rx()?;
-        let meta = rx.meta();
-
-        // Verify opcode
-        if meta.proto_opcode != OpCode::StatusReport as u8 {
-            debug!(
-                "Unexpected opcode: expected StatusReport, got {}",
-                meta.proto_opcode
-            );
-            return Err(ErrorCode::InvalidOpcode.into());
-        }
-
-        // Parse StatusReport
-        let mut rb = ReadBuf::new(rx.payload());
-        let status = StatusReport::read(&mut rb)?;
-
-        // Check for success
-        if status.general_code != GeneralCode::Success
-            || status.proto_code != SCStatusCodes::SessionEstablishmentSuccess as u16
-        {
-            debug!(
-                "PASE failed: general={:?}, proto_code={}",
-                status.general_code, status.proto_code
-            );
-            return Err(ErrorCode::Invalid.into());
-        }
-
-        Ok(())
+        check_established(exchange)
     }
 
     /// Complete session establishment, returning the ID of the new session
@@ -394,15 +319,14 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         &mut self,
         exchange: &mut Exchange<'_>,
         mut session: ReservedSession<'_>,
-    ) -> Result<u32, Error> {
+    ) -> Result<u32, ScError> {
         // Derive session keys from Ke
         let ke = self.spake2p.ke();
 
         let mut session_keys = Spake2pSessionKeys::new();
         self.crypto
             .kdf()?
-            .expand(&[], ke, SPAKE2_SESSION_KEYS_INFO, &mut session_keys)
-            .map_err(|_| ErrorCode::InvalidData)?;
+            .expand(&[], ke, SPAKE2_SESSION_KEYS_INFO, &mut session_keys)?;
 
         // Get peer address
         let peer_addr = exchange.with_state(self.matter, |state| {

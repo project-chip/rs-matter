@@ -47,6 +47,8 @@ pub struct BdxWriter<'a, 'b> {
     /// counter of the next `BlockQuery`.
     counter: u32,
     block_len: usize,
+    /// The error that ended the transfer, if any.
+    failed: Option<BdxErrorCode>,
 }
 
 impl<'a, 'b> BdxWriter<'a, 'b> {
@@ -67,15 +69,19 @@ impl<'a, 'b> BdxWriter<'a, 'b> {
             max_block_size,
             counter: 0,
             block_len: 0,
+            failed: None,
         }
     }
 
     /// Stage and send `data`, returning the number of bytes accepted (`< data.len()`
     /// only when the current block fills; call again with the remainder).
     ///
+    /// An error ends the transfer. If there is no more data to send because it cannot be
+    /// read, end it with [`abort`](Self::abort).
+    ///
     /// This is also the [`io::Write`] implementation; the inherent
     /// method is kept so callers need not import the trait.
-    pub async fn write(&mut self, data: &[u8]) -> Result<usize, Error> {
+    pub async fn write(&mut self, data: &[u8]) -> Result<usize, BdxError> {
         if data.is_empty() {
             return Ok(0);
         }
@@ -111,11 +117,11 @@ impl<'a, 'b> BdxWriter<'a, 'b> {
 
     /// Send `len` bytes - previously written into [`block_buf`](Self::block_buf) -
     /// as one block. `len` must not exceed [`max_block_size`](Self::max_block_size).
-    pub async fn commit(&mut self, len: usize) -> Result<(), Error> {
+    pub async fn commit(&mut self, len: usize) -> Result<(), BdxError> {
         if len > self.max_block_size {
             // Truncating here would silently drop the tail of the caller's block;
             // surface the contract violation instead.
-            return Err(ErrorCode::Invalid.into());
+            return Err(BdxErrorCode::BufferTooSmall.into());
         }
         self.block_len = len;
 
@@ -123,7 +129,7 @@ impl<'a, 'b> BdxWriter<'a, 'b> {
     }
 
     /// Flush the final (possibly empty) block and complete the transfer.
-    pub async fn finish(mut self) -> Result<(), Error> {
+    pub async fn finish(mut self) -> Result<(), BdxError> {
         self.send_block(true).await?;
 
         self.exchange.acknowledge().await?;
@@ -131,9 +137,38 @@ impl<'a, 'b> BdxWriter<'a, 'b> {
         Ok(())
     }
 
+    /// End the transfer before all of it is written, telling the peer why with `status`.
+    ///
+    /// Returns the error of the transfer: `Aborted(status)`, or the one that ended it
+    /// before. Nothing is sent when the transfer is already over.
+    pub async fn abort(&mut self, status: BdxStatusErrorCode) -> BdxError {
+        if let Some(code) = self.failed {
+            return code.into();
+        }
+
+        let err = fail(&mut self.exchange, BdxErrorCode::Aborted(status)).await;
+        self.failed = Some(err.code());
+
+        err
+    }
+
+    /// Send the staged bytes as one block, see [`exchange_block`](Self::exchange_block).
+    async fn send_block(&mut self, is_eof: bool) -> Result<(), BdxError> {
+        if let Some(code) = self.failed {
+            return Err(code.into());
+        }
+
+        let result = self.exchange_block(is_eof).await;
+        if let Err(err) = &result {
+            self.failed = Some(err.code());
+        }
+
+        result
+    }
+
     /// Send the staged bytes as one block, driving/awaiting acknowledgement per
     /// the negotiated drive mode.
-    async fn send_block(&mut self, is_eof: bool) -> Result<(), Error> {
+    async fn exchange_block(&mut self, is_eof: bool) -> Result<(), BdxError> {
         let counter = self.counter;
 
         if matches!(self.drive, Drive::Follower) {
@@ -146,20 +181,11 @@ impl<'a, 'b> BdxWriter<'a, 'b> {
         } else {
             OpCode::Block
         };
-        let len = self.block_len;
-        {
-            let data = &self.buf[..len];
-            self.exchange
-                .send_with(|_, wb| {
-                    Block {
-                        block_counter: counter,
-                        data,
-                    }
-                    .write(wb)?;
-                    Ok::<_, Error>(Some(opcode.into()))
-                })
-                .await?;
-        }
+        let block = Block {
+            block_counter: counter,
+            data: &self.buf[..self.block_len],
+        };
+        send(&mut self.exchange, opcode, |wb| block.write(wb)).await?;
         self.block_len = 0;
 
         if matches!(self.drive, Drive::Driver) {
@@ -180,44 +206,30 @@ impl<'a, 'b> BdxWriter<'a, 'b> {
     }
 
     /// Await a specific counter-only control message and validate its counter.
-    async fn recv_control(&mut self, expected: OpCode, expected_counter: u32) -> Result<(), Error> {
-        enum Outcome {
-            Ok,
-            BadCounter,
-            Unexpected,
-            Aborted(Error),
-        }
+    async fn recv_control(
+        &mut self,
+        expected: OpCode,
+        expected_counter: u32,
+    ) -> Result<(), BdxError> {
+        recv_hold(&mut self.exchange, |opcode, payload| {
+            expect(opcode, expected)?;
 
-        self.exchange.recv_fetch().await?;
-        let meta = self.exchange.rx()?.meta();
-        let outcome = {
-            let payload = self.exchange.rx()?.payload();
-            match classify(&meta, payload) {
-                Ok(op) if op == expected => {
-                    if BlockQuery::parse(payload)?.block_counter == expected_counter {
-                        Outcome::Ok
-                    } else {
-                        Outcome::BadCounter
-                    }
-                }
-                Ok(_) => Outcome::Unexpected,
-                Err(e) => Outcome::Aborted(e),
+            if BlockQuery::parse(payload).map_err(malformed)?.block_counter != expected_counter {
+                return Err(BdxErrorCode::Aborted(BdxStatusErrorCode::BadBlockCounter));
             }
-        };
+
+            Ok(())
+        })
+        .await?;
 
         self.exchange.rx_done()?;
 
-        match outcome {
-            Outcome::Ok => Ok(()),
-            Outcome::BadCounter => abort(&mut self.exchange, BdxStatus::BadBlockCounter).await,
-            Outcome::Unexpected => abort(&mut self.exchange, BdxStatus::UnexpectedMessage).await,
-            Outcome::Aborted(e) => Err(e),
-        }
+        Ok(())
     }
 }
 
 impl io::ErrorType for BdxWriter<'_, '_> {
-    type Error = Error;
+    type Error = BdxError;
 }
 
 impl io::Write for BdxWriter<'_, '_> {
@@ -245,14 +257,14 @@ pub trait BdxUploadInitiator<'a> {
     /// `offset` (when `Some` and non-zero) declares that the data written to the
     /// returned writer begins at that byte offset of the file - e.g. to resume an
     /// interrupted upload. The receiver may refuse with
-    /// [`StartOffsetNotSupported`](BdxStatus::StartOffsetNotSupported); otherwise
+    /// [`StartOffsetNotSupported`](BdxStatusErrorCode::StartOffsetNotSupported); otherwise
     /// the caller is responsible for feeding only the bytes from `offset` onward.
     async fn upload<'b>(
         self,
         buf: &'b mut [u8],
         file_designator: &[u8],
         offset: Option<u64>,
-    ) -> Result<BdxWriter<'a, 'b>, Error>;
+    ) -> Result<BdxWriter<'a, 'b>, BdxError>;
 }
 
 impl<'a> BdxUploadInitiator<'a> for Exchange<'a> {
@@ -261,30 +273,28 @@ impl<'a> BdxUploadInitiator<'a> for Exchange<'a> {
         buf: &'b mut [u8],
         file_designator: &[u8],
         offset: Option<u64>,
-    ) -> Result<BdxWriter<'a, 'b>, Error> {
+    ) -> Result<BdxWriter<'a, 'b>, BdxError> {
         if buf.is_empty() {
             // An empty staging buffer would propose a max block size of 0 and yield
             // a writer that can never make progress; reject it up front.
-            return Err(ErrorCode::Invalid.into());
+            return Err(BdxErrorCode::BufferTooSmall.into());
         }
 
         // We can never send a block larger than our staging buffer or one message.
         let pmbs = buf.len().min(max_tx_block_size(&self)? as usize) as u16;
         send_init(&mut self, OpCode::SendInit, pmbs, offset, file_designator).await?;
 
-        match recv_accept(&mut self, false).await? {
-            // We are the sender: we drive iff sender-drive was selected.
-            Some((tc, mbs, _length)) => {
-                let drive = if tc.sender_drive {
-                    Drive::Driver
-                } else {
-                    Drive::Follower
-                };
-                // The receiver may only lower the block size we proposed.
-                Ok(BdxWriter::new(self, drive, buf, mbs.min(pmbs)))
-            }
-            None => abort(&mut self, BdxStatus::TransferMethodNotSupported).await,
-        }
+        let (tc, mbs, _length) = recv_accept(&mut self, false).await?;
+
+        // We are the sender: we drive iff sender-drive was selected.
+        let drive = if tc.sender_drive {
+            Drive::Driver
+        } else {
+            Drive::Follower
+        };
+
+        // The receiver may only lower the block size we proposed.
+        Ok(BdxWriter::new(self, drive, buf, mbs.min(pmbs)))
     }
 }
 
@@ -302,7 +312,7 @@ pub struct BdxDownloadResponder<'a> {
 impl<'a> BdxDownloadResponder<'a> {
     /// Receive the incoming `ReceiveInit` on `exchange`, holding it until
     /// [`reply`](Self::reply)/[`reject`](Self::reject).
-    pub async fn accept(mut exchange: Exchange<'a>) -> Result<Self, Error> {
+    pub async fn accept(mut exchange: Exchange<'a>) -> Result<Self, BdxError> {
         let (transfer_control, max_block_size, _length, start_offset) =
             recv_init_hold(&mut exchange, OpCode::ReceiveInit).await?;
 
@@ -322,7 +332,7 @@ impl<'a> BdxDownloadResponder<'a> {
     /// The byte offset of the file from which the initiator asked the transfer to
     /// begin (`0` for a transfer from the start): the sender should start sending
     /// from here, and advertise the *remaining* length in [`reply`](Self::reply).
-    /// Reject with [`StartOffsetNotSupported`](BdxStatus::StartOffsetNotSupported)
+    /// Reject with [`StartOffsetNotSupported`](BdxStatusErrorCode::StartOffsetNotSupported)
     /// if the offset cannot be honored.
     pub fn start_offset(&self) -> u64 {
         self.start_offset
@@ -331,7 +341,7 @@ impl<'a> BdxDownloadResponder<'a> {
     /// The largest block of this transfer: the one the receiver asked for, bounded by
     /// what one message of the exchange carries. A [`reply`](Self::reply) staging
     /// buffer of this length holds every block.
-    pub fn max_block_size(&self) -> Result<usize, Error> {
+    pub fn max_block_size(&self) -> Result<usize, TransportError> {
         Ok(self
             .max_block_size
             .clamp(1, max_tx_block_size(&self.exchange)?.max(1)) as usize)
@@ -345,12 +355,13 @@ impl<'a> BdxDownloadResponder<'a> {
         mut self,
         buf: &'b mut [u8],
         length: Option<u64>,
-    ) -> Result<BdxWriter<'a, 'b>, Error> {
+    ) -> Result<BdxWriter<'a, 'b>, BdxError> {
         if buf.is_empty() {
             // Our staging buffer is unusable, so we can never serve a block. Reject
             // the peer gracefully rather than panicking on the block-size clamp below.
-            self.exchange.rx_done()?;
-            return abort(&mut self.exchange, BdxStatus::TransferFailedUnknownError).await;
+            self.reject(BdxStatusErrorCode::TransferFailedUnknownError)
+                .await?;
+            return Err(BdxErrorCode::BufferTooSmall.into());
         }
 
         // Prefer to let the initiating receiver drive (its `BdxReader` is the
@@ -361,8 +372,8 @@ impl<'a> BdxDownloadResponder<'a> {
         } else if tc.sender_drive {
             Drive::Driver
         } else {
-            self.exchange.rx_done()?;
-            return abort(&mut self.exchange, BdxStatus::TransferMethodNotSupported).await;
+            let code = BdxErrorCode::Aborted(BdxStatusErrorCode::TransferMethodNotSupported);
+            return Err(fail(&mut self.exchange, code).await);
         };
 
         // Cap the receiver's proposed block size by our staging buffer and one message.
@@ -384,7 +395,7 @@ impl<'a> BdxDownloadResponder<'a> {
     }
 
     /// Reject the transfer with the given status (e.g. `FileDesignatorUnknown`).
-    pub async fn reject(mut self, status: BdxStatus) -> Result<(), Error> {
+    pub async fn reject(mut self, status: BdxStatusErrorCode) -> Result<(), BdxError> {
         self.exchange.rx_done()?;
         send_status_report(&mut self.exchange, status).await
     }

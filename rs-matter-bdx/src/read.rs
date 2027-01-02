@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -53,6 +53,8 @@ pub struct BdxReader<'a> {
     holding: bool,
     /// Whether the transfer has completed.
     finished: bool,
+    /// The error that ended the transfer, if any.
+    failed: Option<BdxErrorCode>,
 }
 
 impl<'a> BdxReader<'a> {
@@ -67,6 +69,7 @@ impl<'a> BdxReader<'a> {
             block_pos: 0,
             holding: false,
             finished: false,
+            failed: None,
         }
     }
 
@@ -80,108 +83,110 @@ impl<'a> BdxReader<'a> {
     /// Read the next bytes of the transfer into `buf`, returning the number of
     /// bytes read. Returns `0` once the whole transfer has been received.
     ///
+    /// An error ends the transfer. If the data cannot be stored or is not wanted, end
+    /// it with [`abort`](Self::abort).
+    ///
     /// This is also the [`io::Read`] implementation; the inherent
     /// method is kept so callers need not import the trait.
-    pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+    pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, BdxError> {
         if buf.is_empty() {
             return Ok(0);
         }
 
         loop {
+            if let Some(code) = self.failed {
+                return Err(code.into());
+            }
+
             if self.finished {
                 return Ok(0);
             }
 
             if self.holding {
                 // Serve from the block held in the exchange RX buffer.
-                let n = {
-                    let payload = self.exchange.rx()?.payload();
-                    let data = &payload[BLOCK_HEADER_LEN..];
-                    if self.block_pos < data.len() {
-                        let remaining = &data[self.block_pos..];
-                        let n = remaining.len().min(buf.len());
-                        buf[..n].copy_from_slice(&remaining[..n]);
-                        Some(n)
-                    } else {
-                        None
-                    }
-                };
+                let data = &self.exchange.rx()?.payload()[BLOCK_HEADER_LEN..];
 
-                if let Some(n) = n {
+                if self.block_pos < data.len() {
+                    let remaining = &data[self.block_pos..];
+                    let n = remaining.len().min(buf.len());
+                    buf[..n].copy_from_slice(&remaining[..n]);
+
                     self.block_pos += n;
                     return Ok(n);
                 }
-
-                // The held block is fully consumed - acknowledge / advance.
-                self.release_block().await?;
-                continue;
             }
 
-            // Nothing held and not finished: fetch the next block.
-            self.receive_block().await?;
+            let result = if self.holding {
+                // The held block is fully consumed - acknowledge / advance.
+                self.release_block().await
+            } else {
+                // Nothing held and not finished: fetch the next block.
+                self.receive_block().await
+            };
+
+            if let Err(err) = result {
+                self.failed = Some(err.code());
+                return Err(err);
+            }
         }
     }
 
-    /// Obtain the next block, holding it in the exchange RX buffer.
-    async fn receive_block(&mut self) -> Result<(), Error> {
-        enum Outcome {
-            Ok(bool),
-            BadCounter,
-            Unexpected,
-            Aborted(Error),
+    /// End the transfer before all of it is read, telling the peer why with `status`.
+    ///
+    /// Returns the error of the transfer: `Aborted(status)`, or the one that ended it
+    /// before. Nothing is sent when the transfer is already over.
+    pub async fn abort(&mut self, status: BdxStatusErrorCode) -> BdxError {
+        if let Some(code) = self.failed {
+            return code.into();
         }
+
+        let code = BdxErrorCode::Aborted(status);
+
+        if self.finished {
+            return code.into();
+        }
+
+        let err = fail(&mut self.exchange, code).await;
+        self.failed = Some(err.code());
+
+        err
+    }
+
+    /// Obtain the next block, holding it in the exchange RX buffer.
+    async fn receive_block(&mut self) -> Result<(), BdxError> {
+        let counter = self.counter;
 
         if matches!(self.drive, Drive::Driver) {
             // Request the next block (this also acknowledges the previous one).
-            self.send_control(OpCode::BlockQuery, self.counter).await?;
+            self.send_control(OpCode::BlockQuery, counter).await?;
         }
 
-        self.exchange.recv_fetch().await?;
-        let meta = self.exchange.rx()?.meta();
-        let outcome = {
-            let payload = self.exchange.rx()?.payload();
-            match classify(&meta, payload) {
-                Ok(op) if matches!(op, OpCode::Block | OpCode::BlockEof) => {
-                    let block = Block::parse(payload)?;
-                    if block.block_counter != self.counter {
-                        Outcome::BadCounter
-                    } else {
-                        Outcome::Ok(op == OpCode::BlockEof)
-                    }
-                }
-                Ok(_) => Outcome::Unexpected,
-                Err(e) => Outcome::Aborted(e),
+        // Keep the block held; `read` serves its data directly from RX.
+        self.held_eof = recv_hold(&mut self.exchange, |opcode, payload| {
+            let eof = opcode == OpCode::BlockEof;
+            if !eof {
+                expect(opcode, OpCode::Block)?;
             }
-        };
 
-        match outcome {
-            Outcome::Ok(is_eof) => {
-                // Keep the block held; `read` serves its data directly from RX.
-                self.held_counter = self.counter;
-                self.held_eof = is_eof;
-                self.counter = self.counter.wrapping_add(1);
-                self.block_pos = 0;
-                self.holding = true;
-                Ok(())
+            if Block::parse(payload).map_err(malformed)?.block_counter != counter {
+                return Err(BdxErrorCode::Aborted(BdxStatusErrorCode::BadBlockCounter));
             }
-            Outcome::BadCounter => {
-                self.exchange.rx_done()?;
-                abort(&mut self.exchange, BdxStatus::BadBlockCounter).await
-            }
-            Outcome::Unexpected => {
-                self.exchange.rx_done()?;
-                abort(&mut self.exchange, BdxStatus::UnexpectedMessage).await
-            }
-            Outcome::Aborted(e) => {
-                self.exchange.rx_done()?;
-                Err(e)
-            }
-        }
+
+            Ok(eof)
+        })
+        .await?;
+
+        self.held_counter = counter;
+        self.counter = counter.wrapping_add(1);
+        self.block_pos = 0;
+        self.holding = true;
+
+        Ok(())
     }
 
     /// Acknowledge the consumed block and release the RX buffer, finalizing the
     /// transfer if it was the last block.
-    async fn release_block(&mut self) -> Result<(), Error> {
+    async fn release_block(&mut self) -> Result<(), BdxError> {
         let counter = self.held_counter;
 
         if self.held_eof {
@@ -204,21 +209,17 @@ impl<'a> BdxReader<'a> {
     }
 
     /// Send a counter-only control message (`BlockQuery`/`BlockAck`/`BlockAckEof`).
-    async fn send_control(&mut self, opcode: OpCode, counter: u32) -> Result<(), Error> {
-        self.exchange
-            .send_with(|_, wb| {
-                BlockQuery {
-                    block_counter: counter,
-                }
-                .write(wb)?;
-                Ok(Some(opcode.into()))
-            })
-            .await
+    async fn send_control(&mut self, opcode: OpCode, counter: u32) -> Result<(), BdxError> {
+        let message = BlockQuery {
+            block_counter: counter,
+        };
+
+        send(&mut self.exchange, opcode, |wb| message.write(wb)).await
     }
 }
 
 impl io::ErrorType for BdxReader<'_> {
-    type Error = Error;
+    type Error = BdxError;
 }
 
 impl io::Read for BdxReader<'_> {
@@ -235,7 +236,8 @@ pub trait BdxDownloadInitiator<'a> {
     ///
     /// `offset` (when `Some` and non-zero) requests the download to resume from
     /// that byte offset of the file - e.g. to continue an interrupted download.
-    /// The sender may refuse with [`StartOffsetNotSupported`](BdxStatus::StartOffsetNotSupported);
+    /// The sender may refuse with
+    /// [`StartOffsetNotSupported`](BdxStatusErrorCode::StartOffsetNotSupported);
     /// the returned reader's [`len`](BdxReader::len), if known, is the number of
     /// bytes *remaining* from the offset.
     ///
@@ -251,7 +253,7 @@ pub trait BdxDownloadInitiator<'a> {
         file_designator: &[u8],
         offset: Option<u64>,
         max_block_size: u16,
-    ) -> impl Future<Output = Result<BdxReader<'a>, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<BdxReader<'a>, BdxError>> + MaybeSend;
 }
 
 impl<'a> BdxDownloadInitiator<'a> for Exchange<'a> {
@@ -260,7 +262,7 @@ impl<'a> BdxDownloadInitiator<'a> for Exchange<'a> {
         file_designator: &[u8],
         offset: Option<u64>,
         max_block_size: u16,
-    ) -> Result<BdxReader<'a>, Error> {
+    ) -> Result<BdxReader<'a>, BdxError> {
         send_init(
             &mut self,
             OpCode::ReceiveInit,
@@ -270,18 +272,16 @@ impl<'a> BdxDownloadInitiator<'a> for Exchange<'a> {
         )
         .await?;
 
-        match recv_accept(&mut self, true).await? {
-            // We are the receiver: we drive iff receiver-drive was selected.
-            Some((tc, _mbs, length)) => {
-                let drive = if tc.receiver_drive {
-                    Drive::Driver
-                } else {
-                    Drive::Follower
-                };
-                Ok(BdxReader::new(self, drive, length))
-            }
-            None => abort(&mut self, BdxStatus::TransferMethodNotSupported).await,
-        }
+        let (tc, _mbs, length) = recv_accept(&mut self, true).await?;
+
+        // We are the receiver: we drive iff receiver-drive was selected.
+        let drive = if tc.receiver_drive {
+            Drive::Driver
+        } else {
+            Drive::Follower
+        };
+
+        Ok(BdxReader::new(self, drive, length))
     }
 }
 
@@ -300,7 +300,7 @@ pub struct BdxUploadResponder<'a> {
 impl<'a> BdxUploadResponder<'a> {
     /// Receive the incoming `SendInit` on `exchange`, holding it until
     /// [`reply`](Self::reply)/[`reject`](Self::reject).
-    pub async fn accept(mut exchange: Exchange<'a>) -> Result<Self, Error> {
+    pub async fn accept(mut exchange: Exchange<'a>) -> Result<Self, BdxError> {
         let (transfer_control, max_block_size, length, start_offset) =
             recv_init_hold(&mut exchange, OpCode::SendInit).await?;
 
@@ -333,7 +333,7 @@ impl<'a> BdxUploadResponder<'a> {
     }
 
     /// Accept the transfer and start receiving, returning a [`BdxReader`].
-    pub async fn reply(mut self) -> Result<BdxReader<'a>, Error> {
+    pub async fn reply(mut self) -> Result<BdxReader<'a>, BdxError> {
         // Prefer to let the initiating sender drive (its `BdxWriter` is the
         // "driving sender"); otherwise drive ourselves.
         let tc = self.transfer_control;
@@ -342,8 +342,8 @@ impl<'a> BdxUploadResponder<'a> {
         } else if tc.receiver_drive {
             Drive::Driver
         } else {
-            self.exchange.rx_done()?;
-            return abort(&mut self.exchange, BdxStatus::TransferMethodNotSupported).await;
+            let code = BdxErrorCode::Aborted(BdxStatusErrorCode::TransferMethodNotSupported);
+            return Err(fail(&mut self.exchange, code).await);
         };
 
         // Cap the sender's proposed block size by what our RX buffer can hold.
@@ -366,7 +366,7 @@ impl<'a> BdxUploadResponder<'a> {
     }
 
     /// Reject the transfer with the given status.
-    pub async fn reject(mut self, status: BdxStatus) -> Result<(), Error> {
+    pub async fn reject(mut self, status: BdxStatusErrorCode) -> Result<(), BdxError> {
         self.exchange.rx_done()?;
         send_status_report(&mut self.exchange, status).await
     }

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -373,7 +373,7 @@ async fn run_case_handshake<C: Crypto>(
     let mut timeout = pin!(Timer::after(Duration::from_secs(30)));
 
     match select(&mut case_fut, &mut timeout).await {
-        Either::First(result) => result,
+        Either::First(result) => Ok(result?),
         Either::Second(_) => panic!("CASE handshake timed out after 30 seconds"),
     }
 }

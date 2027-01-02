@@ -859,13 +859,14 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
 }
 
 /// `fut`, unless `hooks` cancels it first.
-async fn cancellable<T, F, H>(fut: F, hooks: H) -> Result<T, Error>
+async fn cancellable<T, E, F, H>(fut: F, hooks: H) -> Result<T, Error>
 where
-    F: Future<Output = Result<T, Error>>,
+    E: Into<Error>,
+    F: Future<Output = Result<T, E>>,
     H: CommissionHooks,
 {
     match select(fut, hooks.cancelled()).await {
-        Either::First(result) => result,
+        Either::First(result) => result.map_err(Into::into),
         Either::Second(()) => Err(ErrorCode::Cancelled.into()),
     }
 }

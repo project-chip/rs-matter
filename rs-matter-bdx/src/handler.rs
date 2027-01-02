@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -31,7 +31,7 @@ use core::future::Future;
 
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 
-use super::nego::abort;
+use super::nego::fail;
 use super::*;
 
 /// An accepted, not-yet-answered BDX transfer, in one of the two directions:
@@ -54,7 +54,7 @@ impl BdxResponder<'_> {
     }
 
     /// Reject the transfer with the given status.
-    pub async fn reject(self, status: BdxStatus) -> Result<(), Error> {
+    pub async fn reject(self, status: BdxStatusErrorCode) -> Result<(), BdxError> {
         match self {
             Self::Download(responder) => responder.reject(status).await,
             Self::Upload(responder) => responder.reject(status).await,
@@ -82,8 +82,8 @@ pub trait BdxHandler: MaybeSendSync {
     fn handle(
         &self,
         responder: BdxResponder<'_>,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend {
-        responder.reject(BdxStatus::FileDesignatorUnknown)
+    ) -> impl Future<Output = Result<(), BdxError>> + MaybeSend {
+        responder.reject(BdxStatusErrorCode::FileDesignatorUnknown)
     }
 }
 
@@ -98,7 +98,7 @@ where
         T::handles(self, responder).await
     }
 
-    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), Error> {
+    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), BdxError> {
         T::handle(self, responder).await
     }
 }
@@ -136,7 +136,7 @@ where
         self.handler.handles(responder).await || self.next.handles(responder).await
     }
 
-    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), Error> {
+    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), BdxError> {
         if self.handler.handles(&responder).await {
             self.handler.handle(responder).await
         } else {
@@ -184,7 +184,7 @@ impl<T> Bdx<T> {
 
 impl<T: BdxHandler> Bdx<T> {
     /// Handle an exchange opened with a `*Init` message.
-    pub async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+    pub async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), BdxError> {
         // Peek the opening `*Init` to learn the transfer's direction, then accept
         // it into the matching responder (which keeps the `*Init` held).
         exchange.recv_fetch().await?;
@@ -201,16 +201,18 @@ impl<T: BdxHandler> Bdx<T> {
             }
             // Any other opcode cannot open a transfer.
             _ => {
-                exchange.rx_done()?;
+                let code = BdxErrorCode::Aborted(BdxStatusErrorCode::UnexpectedMessage);
 
-                return abort(&mut exchange, BdxStatus::UnexpectedMessage).await;
+                return Err(fail(&mut exchange, code).await);
             }
         };
 
         if self.0.handles(&responder).await {
             self.0.handle(responder).await
         } else {
-            responder.reject(BdxStatus::FileDesignatorUnknown).await
+            responder
+                .reject(BdxStatusErrorCode::FileDesignatorUnknown)
+                .await
         }
     }
 }

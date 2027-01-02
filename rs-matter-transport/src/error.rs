@@ -84,10 +84,14 @@ impl TransportError {
     /// It is then worth trying another address of the peer. Any other error is about
     /// this node, or about what the peer did answer.
     pub fn is_peer_unresponsive(&self) -> bool {
-        matches!(
-            self.code(),
-            TransportErrorCode::TxTimeout | TransportErrorCode::RxTimeout
-        )
+        self.code().is_peer_unresponsive()
+    }
+}
+
+impl TransportErrorCode {
+    /// See [`TransportError::is_peer_unresponsive`].
+    pub const fn is_peer_unresponsive(self) -> bool {
+        matches!(self, Self::TxTimeout | Self::RxTimeout)
     }
 }
 
@@ -123,10 +127,12 @@ rs_matter_utils::error_type!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum PacketErrorCode {
-    /// The packet cannot be decoded: it is too short, or its header is not valid.
-    Invalid,
+    // The first two are in the order of `BufferErrorCode`, so that `From<BufferError>`
+    // keeps their values, and compiles to nothing.
     /// The packet does not fit in its buffer.
     BufferTooSmall,
+    /// The packet cannot be decoded: it is too short, or its header is not valid.
+    Invalid,
     /// The packet cannot be encrypted or decrypted.
     Crypto,
 }
@@ -149,8 +155,8 @@ impl From<BufferError> for PacketError {
 impl From<PacketErrorCode> for ErrorCode {
     fn from(code: PacketErrorCode) -> Self {
         match code {
-            PacketErrorCode::Invalid | PacketErrorCode::Crypto => ErrorCode::InvalidData,
             PacketErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
+            PacketErrorCode::Invalid | PacketErrorCode::Crypto => ErrorCode::InvalidData,
         }
     }
 }
@@ -207,6 +213,21 @@ impl From<CryptoError> for RxError {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use super::*;
+
+    /// With other values, `From<BufferError>` is still correct, but takes more flash.
+    #[test]
+    fn buffer_codes_keep_their_values() {
+        for (code, expected) in [
+            (
+                BufferErrorCode::BufferTooSmall,
+                PacketErrorCode::BufferTooSmall,
+            ),
+            (BufferErrorCode::UnexpectedEof, PacketErrorCode::Invalid),
+        ] {
+            assert_eq!(PacketError::from(BufferError::new(code)).code(), expected);
+            assert_eq!(code as u8, expected as u8, "{code:?}");
+        }
+    }
 
     #[test]
     fn is_peer_unresponsive_only_for_timeouts() {

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,7 +26,7 @@
 
 use core::future::Future;
 
-use crate::bdx::{BdxHandler, BdxReader, BdxResponder, BdxStatus};
+use crate::bdx::{BdxError, BdxHandler, BdxReader, BdxResponder, BdxStatusErrorCode};
 use crate::error::Error;
 use crate::utils::storage::Vec;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
@@ -43,8 +43,10 @@ use super::MAX_FILE_DESIGNATOR;
 pub trait DiagLogsReceiver: MaybeSendSync {
     /// Receive one diagnostic-log transfer. `file_designator` is the one the
     /// client named in its `RetrieveLogsRequest` (use it to correlate the
-    /// transfer with that request). Read from `reader` until it returns `0`; the
-    /// transfer is abandoned if the reader is dropped before end-of-stream.
+    /// transfer with that request). Read from `reader` until it returns `0`.
+    ///
+    /// On an error, the device is told that the transfer failed. To give it another
+    /// status, call [`BdxReader::abort`] first.
     fn receive(
         &self,
         file_designator: &[u8],
@@ -92,20 +94,34 @@ impl<R: DiagLogsReceiver> BdxHandler for DiagLogsBdxHandler<R> {
         matches!(responder, BdxResponder::Upload(_))
     }
 
-    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), Error> {
+    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), BdxError> {
         let responder = match responder {
             BdxResponder::Upload(responder) => responder,
-            other => return other.reject(BdxStatus::TransferMethodNotSupported).await,
+            other => {
+                return other
+                    .reject(BdxStatusErrorCode::TransferMethodNotSupported)
+                    .await
+            }
         };
 
         // Copy the file designator out before `reply` releases the held init.
         let mut fd = Vec::<u8, MAX_FILE_DESIGNATOR>::new();
         if fd.extend_from_slice(responder.fd()).is_err() {
-            return responder.reject(BdxStatus::FileDesignatorUnknown).await;
+            return responder
+                .reject(BdxStatusErrorCode::FileDesignatorUnknown)
+                .await;
         }
 
         let mut reader = responder.reply().await?;
 
-        self.receiver.receive(&fd, &mut reader).await
+        if let Err(err) = self.receiver.receive(&fd, &mut reader).await {
+            error!("Cannot receive the log: {:?}", err);
+
+            return Err(reader
+                .abort(BdxStatusErrorCode::TransferFailedUnknownError)
+                .await);
+        }
+
+        Ok(())
     }
 }

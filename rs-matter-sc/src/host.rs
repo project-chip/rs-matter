@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -17,15 +17,16 @@
 
 //! What the Secure Channel protocol needs from the node it runs in.
 
+use crate::case::CaseSetups;
 #[cfg(feature = "case-resumption")]
 use crate::case::ResumableSessions;
-use crate::error::{Error, ErrorCode};
+use crate::error::{ScError, ScErrorCode};
 use crate::fabric::Fabrics;
 use crate::failsafe::FailSafe;
 use crate::pase::Pase;
 use crate::transport::exchange::Exchange;
 use crate::transport::session::Sessions;
-use crate::transport::TransportHost;
+use crate::transport::{TransportErrorCode, TransportHost};
 use rs_matter_node_core::rtc::Rtc;
 
 /// The state of the node that the Secure Channel protocol works on, locked together.
@@ -52,23 +53,27 @@ pub trait ScHost: TransportHost {
     fn with_sc_state<F, R>(&self, f: F) -> R
     where
         F: FnOnce(&mut ScState) -> R;
+
+    /// The CASE sessions being established, so that the initiators of a session to the
+    /// same node share one handshake.
+    fn case_setups(&self) -> &CaseSetups;
 }
 
 /// Resolves an [`Exchange`] against the state of the node.
 pub(crate) trait ExchangeScExt {
-    /// Run `f` with the state of `host`, or fail with [`ErrorCode::NoSession`]
-    /// if the session of the exchange no longer exists.
-    fn with_state<H, F, T>(&self, host: &H, f: F) -> Result<T, Error>
+    /// Run `f` with the state of `host`, or fail with
+    /// `Transport(NoSession)` if the session of the exchange no longer exists.
+    fn with_state<H, F, T>(&self, host: &H, f: F) -> Result<T, ScError>
     where
         H: ScHost,
-        F: FnOnce(&mut ScState) -> Result<T, Error>;
+        F: FnOnce(&mut ScState) -> Result<T, ScError>;
 }
 
 impl ExchangeScExt for Exchange<'_> {
-    fn with_state<H, F, T>(&self, host: &H, f: F) -> Result<T, Error>
+    fn with_state<H, F, T>(&self, host: &H, f: F) -> Result<T, ScError>
     where
         H: ScHost,
-        F: FnOnce(&mut ScState) -> Result<T, Error>,
+        F: FnOnce(&mut ScState) -> Result<T, ScError>,
     {
         let id = self.id();
 
@@ -77,7 +82,7 @@ impl ExchangeScExt for Exchange<'_> {
                 f(state)
             } else {
                 warn!("Exchange {}: No session", id);
-                Err(ErrorCode::NoSession.into())
+                Err(ScErrorCode::Transport(TransportErrorCode::NoSession).into())
             }
         })
     }

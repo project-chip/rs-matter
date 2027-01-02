@@ -34,11 +34,12 @@
 //! group data messages nor track per-peer sync state.
 
 use crate::crypto::Crypto;
-use crate::error::{Error, ErrorCode};
+use crate::error::{no_room, ScError, ScErrorCode};
 use crate::fmt::Bytes;
 use crate::host::ExchangeScExt as _;
 use crate::transport::exchange::Exchange;
 use crate::transport::session::SessionMode;
+use crate::utils::error::BufferError;
 use crate::utils::storage::WriteBuf;
 use crate::ScHost;
 use crate::{check_opcode, OpCode};
@@ -64,9 +65,9 @@ pub struct MsgCounterSyncReq {
 impl MsgCounterSyncReq {
     /// Parse a `MsgCounterSyncReq` payload. Rejects any length other
     /// than [`MCSP_SYNC_REQ_LEN`].
-    pub fn read(payload: &[u8]) -> Result<Self, Error> {
+    pub fn read(payload: &[u8]) -> Result<Self, ScError> {
         if payload.len() != MCSP_SYNC_REQ_LEN {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(ScErrorCode::InvalidMessage.into());
         }
         let mut challenge = [0u8; MCSP_CHALLENGE_LEN];
         challenge.copy_from_slice(&payload[..MCSP_CHALLENGE_LEN]);
@@ -74,9 +75,8 @@ impl MsgCounterSyncReq {
     }
 
     /// Encode the request into the provided [`WriteBuf`].
-    pub fn write(&self, wb: &mut WriteBuf<'_>) -> Result<(), Error> {
-        wb.copy_from_slice(&self.challenge)?;
-        Ok(())
+    pub fn write(&self, wb: &mut WriteBuf<'_>) -> Result<(), BufferError> {
+        wb.copy_from_slice(&self.challenge)
     }
 }
 
@@ -97,9 +97,9 @@ impl MsgCounterSyncRsp {
     /// A `synchronized_counter` of `0` is semantically invalid (the
     /// initiator must silently ignore such a reply) but is not checked
     /// here — this decoder is purely syntactic.
-    pub fn read(payload: &[u8]) -> Result<Self, Error> {
+    pub fn read(payload: &[u8]) -> Result<Self, ScError> {
         if payload.len() != MCSP_SYNC_RSP_LEN {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(ScErrorCode::InvalidMessage.into());
         }
         let synchronized_counter =
             u32::from_le_bytes([payload[0], payload[1], payload[2], payload[3]]);
@@ -112,10 +112,9 @@ impl MsgCounterSyncRsp {
     }
 
     /// Encode the response into the provided [`WriteBuf`].
-    pub fn write(&self, wb: &mut WriteBuf<'_>) -> Result<(), Error> {
+    pub fn write(&self, wb: &mut WriteBuf<'_>) -> Result<(), BufferError> {
         wb.le_u32(self.synchronized_counter)?;
-        wb.copy_from_slice(&self.response)?;
-        Ok(())
+        wb.copy_from_slice(&self.response)
     }
 }
 
@@ -132,7 +131,7 @@ pub async fn respond<M: ScHost, C: Crypto>(
     matter: &M,
     crypto: C,
     mut exchange: Exchange<'_>,
-) -> Result<(), Error> {
+) -> Result<(), ScError> {
     check_opcode(&exchange, OpCode::MsgCounterSyncReq)?;
 
     let session_mode = exchange.with_state(matter, |state| {
@@ -145,7 +144,7 @@ pub async fn respond<M: ScHost, C: Crypto>(
 
     if !matches!(session_mode, SessionMode::Group { .. }) {
         error!("MCSP: MsgCounterSyncReq received on non-group session; dropping");
-        return Err(ErrorCode::Invalid.into());
+        return Err(ScErrorCode::InvalidMessage.into());
     }
 
     let req = {
@@ -175,12 +174,10 @@ pub async fn respond<M: ScHost, C: Crypto>(
 
     exchange
         .send_with(|_, wb| {
-            rsp.write(wb)?;
-            Ok::<_, Error>(Some(OpCode::MsgCounterSyncResp.meta()))
+            rsp.write(wb).map_err(no_room)?;
+            Ok::<_, ScError>(Some(OpCode::MsgCounterSyncResp.meta()))
         })
-        .await?;
-
-    Ok(())
+        .await
 }
 
 #[cfg(test)]

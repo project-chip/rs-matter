@@ -30,15 +30,19 @@ use core::future::Future;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
 use rs_matter::bdx::{
-    self, Bdx, BdxDownloadInitiator, BdxDownloadResponder, BdxHandler, BdxReader, BdxResponder,
-    BdxUploadInitiator, BdxUploadResponder, BdxWriter, ChainedBdxHandler, EmptyBdxHandler,
+    self, Bdx, BdxDownloadInitiator, BdxDownloadResponder, BdxError, BdxErrorCode, BdxHandler,
+    BdxReader, BdxResponder, BdxStatusErrorCode, BdxUploadInitiator, BdxUploadResponder, BdxWriter,
+    ChainedBdxHandler, EmptyBdxHandler,
 };
-use rs_matter::error::Error;
+use rs_matter::dm::clusters::ota_prov::{OtaBdxHandler, OtaImages};
+use rs_matter::error::{Error, ErrorCode};
 use rs_matter::respond::ExchangeHandler;
-use rs_matter::sc::OpCode as ScOpCode;
-use rs_matter::transport::exchange::Exchange;
+use rs_matter::sc::{OpCode as ScOpCode, StatusReport};
+use rs_matter::transport::exchange::{Exchange, MessageMeta};
 use rs_matter::transport::MAX_TX_UDP_PAYLOAD_SIZE;
 use rs_matter::utils::futures::{select, Coalesce, Either};
+use rs_matter::utils::storage::pooled::PooledBuffers;
+use rs_matter::utils::storage::ReadBuf;
 use rs_matter::utils::timers::{Duration, Timer};
 
 use crate::common::e2e::new_default_runner;
@@ -49,9 +53,9 @@ const FILE_DESIGNATOR: &[u8] = b"firmware.ota";
 // ---- Streaming API (`BdxReader` / `BdxWriter`) ----
 
 /// Fail (rather than hang) if a streaming operation doesn't make progress.
-async fn with_timeout<F, T>(fut: F) -> Result<T, Error>
+async fn with_timeout<F, T>(fut: F) -> T
 where
-    F: Future<Output = Result<T, Error>>,
+    F: Future<Output = T>,
 {
     match select(
         core::pin::pin!(fut),
@@ -66,7 +70,7 @@ where
 
 /// Read a whole transfer via `BdxReader`, using a deliberately non-block-aligned
 /// buffer to exercise partial-block and cross-block reads.
-async fn read_all(reader: &mut BdxReader<'_>) -> Result<Vec<u8>, Error> {
+async fn read_all(reader: &mut BdxReader<'_>) -> Result<Vec<u8>, BdxError> {
     let mut out = Vec::new();
     let mut buf = [0u8; 300];
     loop {
@@ -81,7 +85,7 @@ async fn read_all(reader: &mut BdxReader<'_>) -> Result<Vec<u8>, Error> {
 
 /// Write a whole buffer via `BdxWriter`, in non-block-aligned chunks (and
 /// honoring the partial-accept return of `write`).
-async fn write_all(writer: &mut BdxWriter<'_, '_>, mut data: &[u8]) -> Result<(), Error> {
+async fn write_all(writer: &mut BdxWriter<'_, '_>, mut data: &[u8]) -> Result<(), BdxError> {
     while !data.is_empty() {
         let n = writer.write(data).await?;
         assert!(n > 0);
@@ -117,7 +121,7 @@ impl ExchangeHandler for DownloadResponder<'_> {
         let mut wbuf = [0u8; 1024];
         let mut writer = responder.reply(&mut wbuf, Some(image.len() as u64)).await?;
         write_all(&mut writer, image).await?;
-        writer.finish().await
+        Ok(writer.finish().await?)
     }
 }
 
@@ -169,7 +173,7 @@ impl ExchangeHandler for BlockSizeResponder<'_> {
         self.block_size
             .store(writer.max_block_size(), Ordering::Relaxed);
         write_all(&mut writer, self.image).await?;
-        writer.finish().await
+        Ok(writer.finish().await?)
     }
 }
 
@@ -281,7 +285,7 @@ impl ExchangeHandler for OffsetDownloadResponder<'_> {
         let mut wbuf = [0u8; 1024];
         let mut writer = responder.reply(&mut wbuf, Some(tail.len() as u64)).await?;
         write_all(&mut writer, tail).await?;
-        writer.finish().await
+        Ok(writer.finish().await?)
     }
 }
 
@@ -431,10 +435,14 @@ impl BdxHandler for ImageServer {
         matches!(responder, BdxResponder::Download(_)) && responder.fd() == SERVE_FD
     }
 
-    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), Error> {
+    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), BdxError> {
         let responder = match responder {
             BdxResponder::Download(responder) => responder,
-            other => return other.reject(bdx::BdxStatus::FileDesignatorUnknown).await,
+            other => {
+                return other
+                    .reject(BdxStatusErrorCode::FileDesignatorUnknown)
+                    .await
+            }
         };
 
         let mut wbuf = [0u8; 512];
@@ -457,10 +465,14 @@ impl BdxHandler for LogSink {
         matches!(responder, BdxResponder::Upload(_)) && responder.fd() == PROCESS_FD
     }
 
-    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), Error> {
+    async fn handle(&self, responder: BdxResponder<'_>) -> Result<(), BdxError> {
         let responder = match responder {
             BdxResponder::Upload(responder) => responder,
-            other => return other.reject(bdx::BdxStatus::FileDesignatorUnknown).await,
+            other => {
+                return other
+                    .reject(BdxStatusErrorCode::FileDesignatorUnknown)
+                    .await
+            }
         };
 
         let mut reader = responder.reply().await?;
@@ -524,7 +536,10 @@ fn test_bdx_server_routing() {
                     .map(|_| ())
             })
             .await;
-            assert!(result.is_err(), "unknown file designator must be rejected");
+            assert_eq!(
+                result.unwrap_err().code(),
+                BdxErrorCode::Status(BdxStatusErrorCode::FileDesignatorUnknown)
+            );
 
             Ok::<_, Error>(())
         })
@@ -538,7 +553,10 @@ fn test_bdx_server_routing() {
 
 /// Send a BDX failure `StatusReport` (a Secure Channel `StatusReport` whose
 /// payload names the BDX protocol).
-async fn send_bdx_status(exchange: &mut Exchange<'_>, status: bdx::BdxStatus) -> Result<(), Error> {
+async fn send_bdx_status(
+    exchange: &mut Exchange<'_>,
+    status: BdxStatusErrorCode,
+) -> Result<(), Error> {
     exchange
         .send_with(|_, wb| {
             status.as_report().write(wb)?;
@@ -555,7 +573,7 @@ impl ExchangeHandler for RejectInitHandler {
     async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
         exchange.recv_fetch().await?;
         exchange.rx_done()?;
-        send_bdx_status(&mut exchange, bdx::BdxStatus::FileDesignatorUnknown).await
+        send_bdx_status(&mut exchange, BdxStatusErrorCode::FileDesignatorUnknown).await
     }
 }
 
@@ -577,9 +595,9 @@ fn test_bdx_download_rejected_at_negotiation() {
                     .map(|_| ())
             })
             .await;
-            assert!(
-                result.is_err(),
-                "download must fail when the peer rejects it"
+            assert_eq!(
+                result.unwrap_err().code(),
+                BdxErrorCode::Status(BdxStatusErrorCode::FileDesignatorUnknown)
             );
             Ok::<_, Error>(())
         })
@@ -633,7 +651,11 @@ impl ExchangeHandler for AbortMidStreamHandler {
         // ...consume its BlockAck, then abort instead of sending the next block.
         exchange.recv_fetch().await?;
         exchange.rx_done()?;
-        send_bdx_status(&mut exchange, bdx::BdxStatus::TransferFailedUnknownError).await
+        send_bdx_status(
+            &mut exchange,
+            BdxStatusErrorCode::TransferFailedUnknownError,
+        )
+        .await
     }
 }
 
@@ -657,15 +679,292 @@ fn test_bdx_read_aborted_mid_stream() {
                 let n = reader.read(&mut buf).await?;
                 assert_eq!(&buf[..n], b"abcd");
 
-                // The next read acknowledges block 0, then hits the abort.
-                assert!(
-                    reader.read(&mut buf).await.is_err(),
-                    "read must fail after a mid-stream abort"
+                // The next read acknowledges block 0, then hits the abort. The transfer
+                // is over then.
+                let aborted = BdxErrorCode::Status(BdxStatusErrorCode::TransferFailedUnknownError);
+                for _ in 0..2 {
+                    assert_eq!(reader.read(&mut buf).await.unwrap_err().code(), aborted);
+                }
+                assert_eq!(
+                    reader
+                        .abort(BdxStatusErrorCode::LengthTooLarge)
+                        .await
+                        .code(),
+                    aborted
                 );
 
                 Ok::<_, Error>(())
             })
             .await
+        })
+        .coalesce()
+        .await
+        .unwrap();
+    });
+}
+
+// ---- What the peer is told when a transfer ends early ----
+
+/// Send `payload` as it is.
+async fn send_raw(
+    exchange: &mut Exchange<'_>,
+    meta: MessageMeta,
+    payload: &[u8],
+) -> Result<(), Error> {
+    exchange
+        .send_with(|_, wb| {
+            wb.append(payload)?;
+            Ok(Some(meta))
+        })
+        .await
+}
+
+/// Receive the code of the BDX status that the peer ends the transfer with.
+async fn recv_bdx_status(exchange: &mut Exchange<'_>) -> Result<u16, Error> {
+    exchange.recv_fetch().await?;
+
+    let rx = exchange.rx()?;
+    assert_eq!(rx.meta(), ScOpCode::StatusReport.meta());
+
+    let mut rb = ReadBuf::new(rx.payload());
+    let report = StatusReport::read(&mut rb)?;
+    assert_eq!(report.proto_id, bdx::PROTO_ID_BDX as u32);
+
+    let status = report.proto_code;
+    exchange.rx_done()?;
+    exchange.acknowledge().await?;
+
+    Ok(status)
+}
+
+/// The messages that end a transfer whatever its state, and what the peer is told.
+fn wrong_messages() -> [(MessageMeta, BdxStatusErrorCode); 3] {
+    [
+        // A BDX message that is never valid after the negotiation
+        (
+            bdx::OpCode::SendInit.meta(),
+            BdxStatusErrorCode::UnexpectedMessage,
+        ),
+        // An unknown BDX opcode
+        (
+            MessageMeta::new(bdx::PROTO_ID_BDX, 0x7f, true),
+            BdxStatusErrorCode::UnexpectedMessage,
+        ),
+        // Another protocol
+        (
+            MessageMeta::new(0x99, 0x01, true),
+            BdxStatusErrorCode::UnexpectedMessage,
+        ),
+    ]
+}
+
+/// The responder tells the peer why it ends a transfer: at the negotiation, and while
+/// it waits for a `BlockQuery`.
+#[test]
+fn test_bdx_responder_answers_wrong_messages() {
+    init_env_logger();
+
+    let runner = new_default_runner();
+    let bdx = Bdx::new(ImageServer {
+        image: image_of(2500),
+    });
+
+    futures_lite::future::block_on(async {
+        select(runner.run_responder(bdx), async {
+            let mut exchange = runner.initiate_exchange().await?;
+            send_raw(&mut exchange, bdx::OpCode::ReceiveInit.meta(), &[0x20]).await?;
+            assert_eq!(
+                with_timeout(recv_bdx_status(&mut exchange)).await?,
+                BdxStatusErrorCode::BadMessageContents as u16
+            );
+
+            let malformed = (
+                bdx::OpCode::BlockQuery.meta(),
+                BdxStatusErrorCode::BadMessageContents,
+            );
+
+            for (meta, status) in wrong_messages().into_iter().chain([malformed]) {
+                let mut exchange = runner.initiate_exchange().await?;
+                exchange
+                    .send_with(|_, wb| {
+                        bdx::TransferInit {
+                            transfer_control: bdx::TransferControl {
+                                version: bdx::BDX_VERSION,
+                                receiver_drive: true,
+                                ..Default::default()
+                            },
+                            range_control: bdx::RangeControl::default(),
+                            max_block_size: 256,
+                            start_offset: 0,
+                            length: 0,
+                            file_designator: SERVE_FD,
+                            metadata: &[],
+                        }
+                        .write(wb)?;
+                        Ok::<_, Error>(Some(bdx::OpCode::ReceiveInit.into()))
+                    })
+                    .await?;
+
+                with_timeout(exchange.recv_fetch()).await?;
+                assert_eq!(exchange.rx()?.meta(), bdx::OpCode::ReceiveAccept.meta());
+
+                send_raw(&mut exchange, meta, &[1, 2]).await?;
+                assert_eq!(
+                    with_timeout(recv_bdx_status(&mut exchange)).await?,
+                    status as u16,
+                    "{meta:?}"
+                );
+            }
+
+            Ok::<_, Error>(())
+        })
+        .coalesce()
+        .await
+        .unwrap();
+    });
+}
+
+/// A responder that answers a `ReceiveInit` with a wrong message, or - if `accept` is
+/// set - a `BlockQuery`, and keeps the status it gets for that.
+struct WrongMessageHandler {
+    accept: bool,
+    meta: MessageMeta,
+    status: AtomicUsize,
+}
+
+impl ExchangeHandler for WrongMessageHandler {
+    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+        exchange.recv_fetch().await?;
+
+        if self.accept {
+            // `ReceiveAccept`: receiver drive, no range control, blocks of 256 bytes
+            let accept = bdx::OpCode::ReceiveAccept.meta();
+            send_raw(&mut exchange, accept, &[0x20, 0, 0, 1]).await?;
+
+            exchange.recv_fetch().await?;
+            assert_eq!(exchange.rx()?.meta(), bdx::OpCode::BlockQuery.meta());
+        }
+
+        send_raw(&mut exchange, self.meta, &[1, 2]).await?;
+
+        let status = recv_bdx_status(&mut exchange).await?;
+        self.status.store(status as usize, Ordering::Relaxed);
+
+        Ok(())
+    }
+}
+
+/// The initiator tells the peer why it ends a transfer: at the negotiation, and while
+/// it waits for a `Block`.
+#[test]
+fn test_bdx_initiator_answers_wrong_messages() {
+    init_env_logger();
+
+    for accept in [false, true] {
+        let malformed = if accept {
+            bdx::OpCode::Block
+        } else {
+            bdx::OpCode::ReceiveAccept
+        };
+
+        for (meta, status) in wrong_messages()
+            .into_iter()
+            .chain([(malformed.meta(), BdxStatusErrorCode::BadMessageContents)])
+        {
+            let runner = new_default_runner();
+            let handler = WrongMessageHandler {
+                accept,
+                meta,
+                status: AtomicUsize::new(0),
+            };
+
+            futures_lite::future::block_on(async {
+                select(runner.run_responder(&handler), async {
+                    let exchange = runner.initiate_exchange().await?;
+
+                    let result = with_timeout(async {
+                        let mut reader =
+                            exchange.download(FILE_DESIGNATOR, None, BLOCK_SIZE).await?;
+                        read_all(&mut reader).await
+                    })
+                    .await;
+                    assert_eq!(
+                        result.unwrap_err().code(),
+                        BdxErrorCode::Aborted(status),
+                        "{meta:?}"
+                    );
+
+                    with_timeout(async {
+                        while handler.status.load(Ordering::Relaxed) == 0 {
+                            Timer::after(Duration::from_millis(10)).await;
+                        }
+                    })
+                    .await;
+
+                    Ok::<_, Error>(())
+                })
+                .coalesce()
+                .await
+                .unwrap();
+            });
+
+            assert_eq!(
+                handler.status.load(Ordering::Relaxed),
+                status as usize,
+                "{meta:?}"
+            );
+        }
+    }
+}
+
+/// An image that cannot be read past its first 1500 bytes.
+struct BrokenImage;
+
+impl OtaImages for BrokenImage {
+    async fn size(&self, _file_designator: &[u8]) -> Option<u64> {
+        Some(5000)
+    }
+
+    async fn read(
+        &self,
+        _file_designator: &[u8],
+        offset: u64,
+        buf: &mut [u8],
+    ) -> Result<usize, Error> {
+        let n = buf.len().min(1500_usize.saturating_sub(offset as usize));
+        if n == 0 {
+            return Err(ErrorCode::StdIoError.into());
+        }
+
+        buf[..n].fill(0);
+
+        Ok(n)
+    }
+}
+
+/// The peer is told when the OTA image can no longer be read.
+#[test]
+fn test_bdx_ota_image_cannot_be_read() {
+    init_env_logger();
+
+    let runner = new_default_runner();
+    let buffers = PooledBuffers::<bdx::BdxBuffer, 1>::new();
+    let bdx = Bdx::new(OtaBdxHandler::new(&buffers, BrokenImage));
+
+    futures_lite::future::block_on(async {
+        select(runner.run_responder(bdx), async {
+            let exchange = runner.initiate_exchange().await?;
+            let mut reader = exchange.download(FILE_DESIGNATOR, None, BLOCK_SIZE).await?;
+
+            assert_eq!(
+                with_timeout(read_all(&mut reader))
+                    .await
+                    .unwrap_err()
+                    .code(),
+                BdxErrorCode::Status(BdxStatusErrorCode::TransferFailedUnknownError)
+            );
+
+            Ok::<_, Error>(())
         })
         .coalesce()
         .await

@@ -24,11 +24,11 @@
 use core::num::NonZeroU8;
 
 use crate::crypto::{
-    Aead, AeadNonce, CanonAeadKeyRef, Crypto, Digest, HmacHash, AEAD_CANON_KEY_LEN, AEAD_NONCE_LEN,
-    AEAD_TAG_LEN,
+    Aead, AeadNonce, CanonAeadKeyRef, Crypto, CryptoError, CryptoErrorCode, Digest, HmacHash,
+    AEAD_CANON_KEY_LEN, AEAD_NONCE_LEN, AEAD_TAG_LEN,
 };
 use crate::dm::NodeId;
-use crate::error::{Error, ErrorCode};
+use crate::error::{ScError, ScErrorCode};
 use crate::transport::exchange::Exchange;
 use crate::transport::{TransportErrorCode, TransportHost};
 use crate::OpCode;
@@ -79,17 +79,18 @@ impl<'k> CheckIn<'k> {
     /// (`app_data.len()`) bytes long.
     ///
     /// On success returns the sub-slice of `payload` holding the complete
-    /// message (`nonce || ciphertext || MIC`).
+    /// message (`nonce || ciphertext || MIC`). Fails with `BufferTooSmall` if
+    /// `payload` is too short.
     pub fn generate<'p, C: Crypto>(
         &self,
         crypto: C,
         counter: Counter,
         app_data: &[u8],
         payload: &'p mut [u8],
-    ) -> Result<&'p [u8], Error> {
+    ) -> Result<&'p [u8], CryptoError> {
         let total = Self::payload_len(app_data.len());
         if payload.len() < total {
-            Err(ErrorCode::BufferTooSmall)?;
+            Err(CryptoErrorCode::BufferTooSmall)?;
         }
 
         let nonce = self.generate_nonce(&crypto, counter)?;
@@ -120,14 +121,15 @@ impl<'k> CheckIn<'k> {
     /// the caller's responsibility and are not done here.
     ///
     /// `payload` is decrypted in place; on success [`CheckInPayload::app_data`]
-    /// borrows from it.
+    /// borrows from it. Fails with `InvalidInput` if the message does not decrypt with the
+    /// key, or is not a Check-In.
     pub fn parse<'p, C: Crypto>(
         &self,
         crypto: C,
         payload: &'p mut [u8],
-    ) -> Result<CheckInPayload<'p>, Error> {
+    ) -> Result<CheckInPayload<'p>, CryptoError> {
         if payload.len() < MIN_PAYLOAD_LEN {
-            Err(ErrorCode::Invalid)?;
+            Err(CryptoErrorCode::InvalidInput)?;
         }
 
         let (nonce_bytes, ciphertext) = payload.split_at_mut(AEAD_NONCE_LEN);
@@ -147,7 +149,7 @@ impl<'k> CheckIn<'k> {
         // to agree with the nonce that was sent.
         let expected_nonce = self.generate_nonce(&crypto, counter)?;
         if expected_nonce.access() != nonce_bytes {
-            Err(ErrorCode::Invalid)?;
+            Err(CryptoErrorCode::InvalidInput)?;
         }
 
         Ok(CheckInPayload {
@@ -163,7 +165,11 @@ impl<'k> CheckIn<'k> {
     }
 
     /// Derive the per-message nonce: the leading bytes of `HMAC(key, counter)`.
-    fn generate_nonce<C: Crypto>(&self, crypto: C, counter: Counter) -> Result<AeadNonce, Error> {
+    fn generate_nonce<C: Crypto>(
+        &self,
+        crypto: C,
+        counter: Counter,
+    ) -> Result<AeadNonce, CryptoError> {
         let mut mac = crypto.hmac::<AEAD_CANON_KEY_LEN>(self.key)?;
         mac.update(&counter.to_le_bytes())?;
 
@@ -204,7 +210,7 @@ impl<'k> CheckIn<'k> {
         counter: u32,
         app_data: &[u8],
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), ScError> {
         let payload = self.generate(&crypto, counter, app_data, buf)?;
         let len = payload.len();
 
@@ -214,11 +220,12 @@ impl<'k> CheckIn<'k> {
         let mut last_err = None;
 
         for addr in addrs {
-            let result = match Exchange::initiate_plaintext(matter.transport(), &crypto, addr).await
-            {
-                Ok(mut exchange) => exchange.send(OpCode::CheckIn, &buf[..len]).await,
-                Err(err) => Err(err),
-            };
+            let result =
+                match Exchange::initiate_plaintext(matter.transport(), &crypto, addr).await {
+                    Ok(mut exchange) => exchange.send(OpCode::CheckIn, &buf[..len]).await,
+                    Err(err) => Err(err),
+                }
+                .map_err(ScError::from);
 
             match result {
                 Ok(()) => {
@@ -245,8 +252,7 @@ impl<'k> CheckIn<'k> {
             Ok(())
         } else {
             Err(last_err
-                .unwrap_or_else(|| TransportErrorCode::NotFound.into())
-                .into())
+                .unwrap_or_else(|| ScErrorCode::Transport(TransportErrorCode::NotFound).into()))
         }
     }
 }

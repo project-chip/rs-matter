@@ -61,6 +61,7 @@ use crate::persist::{
     REBOOT_COUNT_KEY,
 };
 use crate::rtc::Rtc;
+use crate::sc::case::CaseSetups;
 #[cfg(feature = "case-resumption")]
 use crate::sc::case::ResumableSessions;
 use crate::sc::pase::spake2p::SPAKE2P_VERIFIER_SALT_ZEROED;
@@ -142,6 +143,8 @@ pub enum BootReason {
 pub struct Matter<'a> {
     /// The transport state of the Matter Object
     pub(crate) transport: Transport,
+    /// The CASE sessions being established
+    case_setups: CaseSetups,
     /// The device attestation data fetcher for this Matter device
     dev_att: &'a dyn DeviceAttestation,
     /// The internal state of the Matter Object, protected by a mutex for concurrent access from different threads and async tasks.
@@ -189,6 +192,7 @@ impl<'a> Matter<'a> {
         Self {
             state: LockedBySessions::new(NodeState::new()),
             transport: Transport::new(dev_det.sai),
+            case_setups: CaseSetups::new(),
             dev_det,
             dev_comm,
             dev_att,
@@ -224,6 +228,7 @@ impl<'a> Matter<'a> {
                 Self {
                     state <- LockedBySessions::init(NodeState::init()),
                     transport <- Transport::init(dev_det.sai),
+                    case_setups <- CaseSetups::init(),
                     dev_det,
                     dev_comm,
                     dev_att,
@@ -241,6 +246,7 @@ impl<'a> Matter<'a> {
                 Self {
                     state <- LockedBySessions::init(NodeState::init()),
                     transport <- Transport::init(dev_det.sai),
+                    case_setups <- CaseSetups::init(),
                     dev_det,
                     dev_comm,
                     dev_att,
@@ -640,7 +646,7 @@ impl<'a> Matter<'a> {
             let mut salt = SPAKE2P_VERIFIER_SALT_ZEROED;
             rand.fill_bytes(salt.access_mut());
 
-            state.pase.open_basic_comm_window(
+            Ok(state.pase.open_basic_comm_window(
                 mdns_id,
                 &self.dev_comm,
                 salt.access(),
@@ -648,7 +654,7 @@ impl<'a> Matter<'a> {
                 None,
                 notify_mdns,
                 notify_change,
-            )
+            )?)
         })
     }
 
@@ -665,7 +671,7 @@ impl<'a> Matter<'a> {
         let notify_mdns = || self.transport().notify_comm_window_changed();
         let notify_change = |endpt_id, clust_id| notify.notify_cluster_changed(endpt_id, clust_id);
 
-        self.with_state(|state| state.pase.close_comm_window(notify_mdns, notify_change))
+        self.with_state(|state| Ok(state.pase.close_comm_window(notify_mdns, notify_change)))
     }
 
     /// Bump `BasicInformation::ConfigurationVersion` by one, persist
@@ -1175,33 +1181,24 @@ impl<'a> Matter<'a> {
                     .fabrics
                     .reset_persist(&mut store, buf)
                     .and(state.basic_info_settings.reset_persist(&mut store, buf))
-                    .and(state.rtc.reset_persist(&mut store, buf))
-                    .map_err(|err| -> Error { err.into() });
+                    .and(state.rtc.reset_persist(&mut store, buf));
                 #[cfg(feature = "case-resumption")]
                 let result = result.and(state.resumption.reset_persist(&mut store, buf));
                 #[cfg(feature = "groups")]
-                let result = result.and(
-                    state
-                        .sessions
-                        .reset_persist(&mut store, buf)
-                        .map_err(|err| err.into()),
-                );
+                let result = result.and(state.sessions.reset_persist(&mut store, buf));
 
                 *state.reboot_count = 0;
                 *state.operational_hours = 0;
 
-                result.and(
-                    store
-                        .remove(REBOOT_COUNT_KEY, buf)
-                        .and(store.remove(OPERATIONAL_HOURS_KEY, buf))
-                        .map_err(|err| -> Error { err.into() }),
-                )
+                result
+                    .and(store.remove(REBOOT_COUNT_KEY, buf))
+                    .and(store.remove(OPERATIONAL_HOURS_KEY, buf))
             })
         });
 
         self.transport().notify_mdns_changed();
 
-        result
+        Ok(result?)
     }
 
     /// Re-hydrate the `Matter` persistable state - the fabrics, the basic info
@@ -1379,6 +1376,10 @@ impl ScHost for Matter<'_> {
                 rtc: &mut *state.rtc,
             })
         })
+    }
+
+    fn case_setups(&self) -> &CaseSetups {
+        &self.case_setups
     }
 }
 

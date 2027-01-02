@@ -602,9 +602,9 @@ impl LitIcd {
 
         let app_data = self.icd.mode.active_mode_threshold_ms.to_le_bytes();
 
-        CheckIn::new(key.reference())
+        Ok(CheckIn::new(key.reference())
             .send_to(matter, crypto, fab_idx, node_id, counter, &app_data, buf)
-            .await
+            .await?)
     }
 }
 

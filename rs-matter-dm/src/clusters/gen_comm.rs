@@ -627,7 +627,7 @@ impl ClusterHandler for GenCommHandler<'_> {
                     },
                 )?;
 
-                state.pase.close_comm_window(notify_mdns, notify_change)?;
+                state.pase.close_comm_window(notify_mdns, notify_change);
                 state.sessions.remove_pase(pase_sess_id);
                 self.matter.transport().notify_session_removed();
 

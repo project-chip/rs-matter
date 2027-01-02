@@ -385,9 +385,10 @@ modules, which `rs-matter-sc` and `rs-matter-bdx` re-export. The paths through t
 change. A base crate of their own (like `im-core` for the Interaction Model) would contain only
 these, so there are none:
 
-- The Secure Channel message types (`OpCode`, `SCStatusCodes`, `GeneralCode`, `StatusReport`,
-  `SessionParameters`, `sc_write`). The transport sends and parses standalone acknowledgements and
-  the `Busy` and `CloseSession` status reports, and `SessionParameters` configures a session.
+- The Secure Channel message types (`OpCode`, `ScStatusCode`, `ScStatusErrorCode`, `GeneralCode`,
+  `StatusReport`, `SessionParameters`, `sc_write`). The transport sends and parses standalone
+  acknowledgements and the `Busy` and `CloseSession` status reports, and `SessionParameters`
+  configures a session.
 - The BDX protocol ID and opcodes, which the transport logs.
 
 ### What `sc` needs from the node, and `node` from `sc`

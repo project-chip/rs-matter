@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -40,10 +40,18 @@ pub enum CertErrorCode {
     // TODO: Drop the explicit values together with the bridge below. Until then
     // each code has the value of the legacy `ErrorCode` it maps to, so that the
     // bridge compiles to nothing.
+    //
+    // The first three are in the order of `CryptoErrorCode`, so that
+    // `From<CryptoErrorCode>` keeps their values, and compiles to nothing, also without
+    // the explicit ones.
     /// A certificate, a CSR or a certification declaration cannot be decoded, or
     /// breaks the format that Matter requires for it, e.g. the basic constraints
     /// or the key usage of a certificate for its place in the chain.
     InvalidFormat = ErrorCode::InvalidData as u8,
+    /// The crypto backend could not allocate memory.
+    NoMemory = ErrorCode::NoMemory as u8,
+    /// A buffer supplied by the caller is too small for the result.
+    BufferTooSmall = ErrorCode::BufferTooSmall as u8,
     /// The certificate was not issued by the one given as its issuer: their key
     /// identifiers differ.
     WrongIssuer = ErrorCode::InvalidAuthKey as u8,
@@ -61,10 +69,6 @@ pub enum CertErrorCode {
     ProductIdMismatch = ErrorCode::CdInvalidProductId as u8,
     /// The certification declaration does not authorize the PAA.
     PaaNotAuthorized = ErrorCode::CdInvalidPaa as u8,
-    /// A buffer supplied by the caller is too small for the result.
-    BufferTooSmall = ErrorCode::BufferTooSmall as u8,
-    /// The crypto backend could not allocate memory.
-    NoMemory = ErrorCode::NoMemory as u8,
 }
 
 impl From<TlvErrorCode> for CertErrorCode {
@@ -134,14 +138,18 @@ mod tests {
             CertErrorCode::InvalidFormat
         );
 
-        assert_eq!(
-            code(CryptoError::new(CryptoErrorCode::InvalidInput).into()),
-            CertErrorCode::InvalidFormat
-        );
-        assert_eq!(
-            code(CryptoError::new(CryptoErrorCode::NoMemory).into()),
-            CertErrorCode::NoMemory
-        );
+        for (crypto_code, expected) in [
+            (CryptoErrorCode::InvalidInput, CertErrorCode::InvalidFormat),
+            (CryptoErrorCode::NoMemory, CertErrorCode::NoMemory),
+            (
+                CryptoErrorCode::BufferTooSmall,
+                CertErrorCode::BufferTooSmall,
+            ),
+        ] {
+            assert_eq!(code(CryptoError::new(crypto_code).into()), expected);
+            // With other values, the conversion is still correct, but takes more flash
+            assert_eq!(crypto_code as u8, expected as u8, "{crypto_code:?}");
+        }
     }
 
     #[test]

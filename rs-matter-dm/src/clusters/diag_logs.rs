@@ -54,7 +54,7 @@
 use core::future::Future;
 use core::num::NonZeroU8;
 
-use crate::bdx::{max_tx_block_size, BdxUploadInitiator};
+use crate::bdx::{max_tx_block_size, BdxStatusErrorCode, BdxUploadInitiator};
 use crate::dm::{Cluster, Dataver, DmError, HandlerContext, InvokeContext, RunError};
 use crate::error::{Error, ErrorCode};
 use crate::im::ImStatusErrorCode;
@@ -293,7 +293,7 @@ where
                 Ok(exchange) => exchange,
                 Err(e) => {
                     self.handshake.signal(false);
-                    return Err(e);
+                    return Err(e.into());
                 }
             };
 
@@ -314,7 +314,7 @@ where
             // command handler turns this into `Denied`.
             Err(e) => {
                 self.handshake.signal(false);
-                return Err(e);
+                return Err(e.into());
             }
         };
 
@@ -324,17 +324,25 @@ where
         let mut offset = 0;
 
         loop {
-            let n = self.fill(job.intent, offset, writer.block_buf()).await?;
-            if n == 0 {
-                break;
-            }
+            let n = match self.fill(job.intent, offset, writer.block_buf()).await {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(err) => {
+                    error!("Cannot read the log: {:?}", err);
+
+                    return Err(writer
+                        .abort(BdxStatusErrorCode::TransferFailedUnknownError)
+                        .await
+                        .into());
+                }
+            };
 
             writer.commit(n).await?;
 
             offset += n as u64;
         }
 
-        writer.finish().await
+        Ok(writer.finish().await?)
     }
 }
 

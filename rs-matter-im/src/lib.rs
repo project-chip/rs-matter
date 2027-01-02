@@ -579,7 +579,7 @@ where
             // Close the commissioning window on timeout
             state
                 .pase
-                .check_comm_window_timeout(&mut notify_mdns, &mut notify_change)?;
+                .check_comm_window_timeout(&mut notify_mdns, &mut notify_change);
 
             Ok::<_, Error>(expiry)
         })?;

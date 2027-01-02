@@ -6,6 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: `rs-matter-sc` and `rs-matter-bdx` return errors of their own rather than the legacy `Error`. CASE, PASE and the other Secure Channel messages return `ScError`, opening a commissioning window returns `CommWindowError`, and a BDX transfer returns `BdxError`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles
+  * New: a PASE initiator can tell a wrong passcode (`ScErrorCode::NotAuthenticated`) from a peer that is busy (`StatusBusy`), and a BDX transfer that the peer ended has its status (`BdxErrorCode::Status`)
+  * Breaking: `ScStatusCode` replaces `SCStatusCodes`. It is `Success`, `CloseSession`, or `Error` with one of the new `ScStatusErrorCode`. `BdxStatus` is now `BdxStatusErrorCode`
+  * Breaking: the implementations of `AsyncScHandler` return `ScError`, and those of `BdxHandler` return `BdxError`
+  * Breaking: `Pase::check_comm_window_timeout`, `close_comm_window` and `record_pake_failure` no longer return a `Result`
+  * Breaking: `CaseSetups` moved from `rs-matter-transport` to `rs-matter-sc`, and the `case-responder-only` feature of `rs-matter-transport` is gone. That of `rs-matter` stays
+  * Fix: a malformed message during a CASE or PASE handshake, or a BDX transfer, is answered with a status, rather than leave the peer to time out
+  * Fix: a PASE initiator no longer answers the status report with which the peer ends the handshake
+  * Fix: commissioning tries again when the node answers `BUSY` to CASE
+  * Fix: a resumption ID of the wrong length in a Sigma2 no longer makes the initiator panic
+  * Fix: a success report of another protocol no longer completes a CASE or PASE handshake
+  * New: `BdxReader::abort` and `BdxWriter::abort` end a transfer with a status. OTA images and Diagnostic Logs use it when the application fails
 * New: `transport::network::paftp::Paftp`, the platform-neutral part of commissioning over Wi-Fi Public Action Frames (PAF), for both the commissioner and the commissionee (#756). `paftp::wpa_supp` is its driver for Linux, over the D-Bus API of a wpa-supplicant built with `CONFIG_NAN_USD`
   * Breaking: `Address` has a new variant, `Address::Paf`
 * Breaking: `rs-matter-transport` returns errors of its own rather than the legacy `Error`. The networks (UDP, TCP, BTP) and mDNS return `NetworkError`, the exchanges and the sessions return `TransportError`, the message headers return `PacketError`, and the IM client returns `ImClientError`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles (#760)
@@ -14,7 +26,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   * Breaking: `TransportErrorCode::ResourceExhausted` replaces `NoSpaceSessions` and `NoSpaceExchanges`
   * Breaking: a BLE scan that does not find the device fails with `NotFound`, rather than `NoNetworkInterface`
   * Breaking: the `bluer` feature of `rs-matter-utils` is gone. That of `rs-matter` stays
-  * New: the IM client reports the status of the peer as it is, as `ImClientErrorCode::Im(ImErrorCode::Status(..))`. Before, a status without a legacy code of its own became `Failure`
+  * New: the IM client reports the status of the peer as it is, as `ImClientErrorCode::Status(..)`. Before, a status without a legacy code of its own became `Failure`. An exchange that failed is one of the `ImClientErrorCode::Transport..` codes
   * Breaking: the errors of the IM, the TLV, the buffers, the crypto and the storage do not convert to `TransportError`, and neither `TransportError` nor `ImClientError` converts to `DmError`. The code that meets one decides whether to handle it, to answer with a status, or to end the exchange
   * Fix: a packet that cannot be encoded is dropped, rather than ending the transport
 * Breaking: the cluster handlers return `DmError` rather than the legacy `Error`: the handler traits that `codegen` generates, and the traits that a handler calls to answer a request, such as `ModeSelectHooks`, `GenDiag` and `WifiDiag`. A handler fails with a status: `Err(ImStatusErrorCode::ConstraintError.into())` (#754)

@@ -60,7 +60,7 @@ use rs_matter::error::Error;
 use rs_matter::fabric::FabricPersist;
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
 use rs_matter::im::{
-    ImClientErrorCode, ImErrorCode, ImStatusErrorCode, InteractionModel, InteractionModelState,
+    ImClientErrorCode, ImStatusErrorCode, InteractionModel, InteractionModelState,
 };
 use rs_matter::onboard::cac::RcacGenerator;
 use rs_matter::onboard::noc::NocGenerator;
@@ -532,9 +532,9 @@ async fn run_fabric_survives_reboot() {
             assert!(
                 matches!(
                     denied.as_ref().map_err(|e| e.code()),
-                    Err(ImClientErrorCode::Im(ImErrorCode::Status(
+                    Err(ImClientErrorCode::Status(
                         ImStatusErrorCode::UnsupportedAccess
-                    )))
+                    ))
                 ),
                 "a subject with no ACL entry must be denied, got {denied:?}"
             );

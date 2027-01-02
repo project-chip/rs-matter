@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -20,14 +20,19 @@
 //! `*Init`/`*Accept`/`StatusReport` messages, and awaiting them. The parent
 //! `bdx` module only declares this module; it does not use it directly.
 
+use crate::transport::TransportErrorCode;
+
 use super::*;
 
-/// Map the meta + payload of a freshly received transfer message to a BDX
-/// opcode. A Secure Channel `StatusReport` means the peer aborted the transfer
-/// (mapped to an error); anything else is a protocol violation.
-pub(super) fn classify(meta: &MessageMeta, payload: &[u8]) -> Result<OpCode, Error> {
+/// Map the meta + payload of a freshly received transfer message to a BDX opcode.
+///
+/// A Secure Channel `StatusReport` means that the peer ended the transfer. Anything
+/// else is a protocol violation, which ends it too.
+fn classify(meta: &MessageMeta, payload: &[u8]) -> Result<OpCode, BdxErrorCode> {
+    const UNEXPECTED: BdxErrorCode = BdxErrorCode::Aborted(BdxStatusErrorCode::UnexpectedMessage);
+
     if meta.proto_id == PROTO_ID_BDX {
-        return opcode(meta).ok_or_else(|| ErrorCode::InvalidOpcode.into());
+        return opcode(meta).ok_or(UNEXPECTED);
     }
 
     if meta.proto_id == sc::PROTO_ID_SECURE_CHANNEL
@@ -36,54 +41,125 @@ pub(super) fn classify(meta: &MessageMeta, payload: &[u8]) -> Result<OpCode, Err
         // A `StatusReport` ends the transfer. Its message header is always
         // Secure-Channel framed (Matter Core spec, Appendix D.2); a BDX-level
         // abort additionally names the BDX protocol in the report *body* (per the
-        // BDX spec). Inspect the body for diagnostics - the outcome (abort) is the
-        // same regardless of what it carries.
-        let mut rb = ReadBuf::new(payload);
-        match StatusReport::read(&mut rb) {
+        // BDX spec).
+        let status = match StatusReport::read(&mut ReadBuf::new(payload)) {
             Ok(report) if report.proto_id == PROTO_ID_BDX as u32 => {
                 error!(
                     "BDX: peer aborted the transfer (BDX status 0x{:04x})",
                     report.proto_code
                 );
+
+                BdxStatusErrorCode::from_u16(report.proto_code)
             }
             Ok(report) => {
                 error!(
                     "BDX: transfer ended by a non-BDX StatusReport (protocol 0x{:08x}, code 0x{:04x})",
                     report.proto_id, report.proto_code
                 );
+
+                None
             }
             Err(_) => {
                 error!("BDX: peer aborted the transfer with a malformed StatusReport");
-            }
-        }
 
-        return Err(ErrorCode::Invalid.into());
+                None
+            }
+        };
+
+        return Err(BdxErrorCode::Status(
+            status.unwrap_or(BdxStatusErrorCode::Unknown),
+        ));
     }
 
-    Err(ErrorCode::InvalidProto.into())
+    Err(UNEXPECTED)
+}
+
+/// Receive the next message of the transfer and check it with `f`, which gets its
+/// opcode and payload. The message stays held in the exchange RX buffer.
+///
+/// An error of `f` ends the transfer, see [`fail`].
+pub(super) async fn recv_hold<F, T>(exchange: &mut Exchange<'_>, f: F) -> Result<T, BdxError>
+where
+    F: FnOnce(OpCode, &[u8]) -> Result<T, BdxErrorCode>,
+{
+    exchange.recv_fetch().await?;
+
+    let result = {
+        let rx = exchange.rx()?;
+
+        classify(&rx.meta(), rx.payload()).and_then(|opcode| f(opcode, rx.payload()))
+    };
+
+    match result {
+        Ok(value) => Ok(value),
+        Err(code) => Err(fail(exchange, code).await),
+    }
+}
+
+/// Check that the message is the one expected at this point of the transfer.
+pub(super) fn expect(opcode: OpCode, expected: OpCode) -> Result<(), BdxErrorCode> {
+    if opcode == expected {
+        Ok(())
+    } else {
+        Err(BdxErrorCode::Aborted(BdxStatusErrorCode::UnexpectedMessage))
+    }
+}
+
+/// The error for a message of the peer that is too short.
+pub(super) fn malformed(_: BufferError) -> BdxErrorCode {
+    BdxErrorCode::Aborted(BdxStatusErrorCode::BadMessageContents)
+}
+
+/// Send a message of the transfer, written by `f`.
+pub(super) async fn send<F>(
+    exchange: &mut Exchange<'_>,
+    meta: impl Into<MessageMeta>,
+    f: F,
+) -> Result<(), BdxError>
+where
+    F: Fn(&mut WriteBuf) -> Result<(), BufferError>,
+{
+    let meta = meta.into();
+
+    exchange
+        .send_with(|_, wb| {
+            // Only the message of this node can be too long here, so there is nothing to
+            // tell the peer
+            f(wb).map_err(|err| {
+                err.convert(BdxErrorCode::Transport(TransportErrorCode::BufferTooSmall))
+            })?;
+
+            Ok(Some(meta))
+        })
+        .await
 }
 
 /// Send a BDX failure `StatusReport` (a Secure Channel `StatusReport` naming the
 /// BDX protocol).
 pub(super) async fn send_status_report(
     exchange: &mut Exchange<'_>,
-    status: BdxStatus,
-) -> Result<(), Error> {
-    exchange
-        .send_with(|_, wb| {
-            status.as_report().write(wb)?;
-            Ok(Some(sc::OpCode::StatusReport.meta()))
-        })
-        .await
+    status: BdxStatusErrorCode,
+) -> Result<(), BdxError> {
+    send(exchange, sc::OpCode::StatusReport.meta(), |wb| {
+        status.as_report().write(wb)
+    })
+    .await
 }
 
-/// Send a BDX failure `StatusReport` and return an error, aborting the transfer.
-pub(super) async fn abort<T>(exchange: &mut Exchange<'_>, status: BdxStatus) -> Result<T, Error> {
-    warn!("BDX: aborting the transfer ({:?})", status);
+/// End the transfer with an error, and return it.
+///
+/// The peer is told if this node is the one that ends the transfer (`Aborted`).
+pub(super) async fn fail(exchange: &mut Exchange<'_>, code: BdxErrorCode) -> BdxError {
+    if let BdxErrorCode::Aborted(status) = code {
+        warn!("BDX: aborting the transfer ({:?})", status);
 
-    send_status_report(exchange, status).await?;
+        // Sending releases a message that is still held
+        if let Err(err) = send_status_report(exchange, status).await {
+            return err;
+        }
+    }
 
-    Err(ErrorCode::Invalid.into())
+    code.into()
 }
 
 /// Build the streaming `*Init` proposal (both drive modes, indefinite length).
@@ -96,7 +172,7 @@ pub(super) async fn send_init(
     max_block_size: u16,
     start_offset: Option<u64>,
     file_designator: &[u8],
-) -> Result<(), Error> {
+) -> Result<(), BdxError> {
     // Offset 0 is the implicit default, so it needs no range-control bit.
     let start_offset = start_offset.filter(|&o| o > 0);
 
@@ -119,12 +195,7 @@ pub(super) async fn send_init(
         metadata: &[],
     };
 
-    exchange
-        .send_with(|_, wb| {
-            init.write(wb)?;
-            Ok(Some(opcode.into()))
-        })
-        .await
+    send(exchange, opcode, |wb| init.write(wb)).await
 }
 
 /// Send a streaming `*Accept` selecting the transfer control + block size, and
@@ -135,7 +206,7 @@ pub(super) async fn send_accept(
     transfer_control: TransferControl,
     max_block_size: u16,
     length: Option<u64>,
-) -> Result<(), Error> {
+) -> Result<(), BdxError> {
     let accept = TransferAccept {
         receive,
         transfer_control,
@@ -156,111 +227,67 @@ pub(super) async fn send_accept(
         OpCode::SendAccept
     };
 
-    exchange
-        .send_with(|_, wb| {
-            accept.write(wb)?;
-            Ok(Some(opcode.into()))
-        })
-        .await
+    send(exchange, opcode, |wb| accept.write(wb)).await
 }
 
 /// Await the `*Accept` and return the negotiated transfer control, block size,
-/// and definite length (if any), or `None` if no drive mode was selected.
+/// and definite length (if any).
 pub(super) async fn recv_accept(
     exchange: &mut Exchange<'_>,
     receive: bool,
-) -> Result<Option<(TransferControl, u16, Option<u64>)>, Error> {
+) -> Result<(TransferControl, u16, Option<u64>), BdxError> {
     let expected = if receive {
         OpCode::ReceiveAccept
     } else {
         OpCode::SendAccept
     };
 
-    enum Outcome {
-        Ok(TransferControl, u16, Option<u64>),
-        NoMethod,
-        Unexpected,
-        Aborted(Error),
-    }
+    let accepted = recv_hold(exchange, |opcode, payload| {
+        expect(opcode, expected)?;
 
-    exchange.recv_fetch().await?;
-    let meta = exchange.rx()?.meta();
-    let outcome = {
-        let payload = exchange.rx()?.payload();
-        match classify(&meta, payload) {
-            Ok(op) if op == expected => {
-                let accept = TransferAccept::parse(receive, payload)?;
-                let tc = accept.transfer_control;
-                if tc.sender_drive || tc.receiver_drive {
-                    let length = (accept.range_control.def_len && accept.length > 0)
-                        .then_some(accept.length);
-                    Outcome::Ok(tc, accept.max_block_size, length)
-                } else {
-                    Outcome::NoMethod
-                }
-            }
-            Ok(_) => Outcome::Unexpected,
-            Err(e) => Outcome::Aborted(e),
+        let accept = TransferAccept::parse(receive, payload).map_err(malformed)?;
+        let tc = accept.transfer_control;
+
+        if !tc.sender_drive && !tc.receiver_drive {
+            return Err(BdxErrorCode::Aborted(
+                BdxStatusErrorCode::TransferMethodNotSupported,
+            ));
         }
-    };
+
+        let length = (accept.range_control.def_len && accept.length > 0).then_some(accept.length);
+
+        Ok((tc, accept.max_block_size, length))
+    })
+    .await?;
 
     exchange.rx_done()?;
 
-    match outcome {
-        Outcome::Ok(tc, mbs, length) => Ok(Some((tc, mbs, length))),
-        Outcome::NoMethod => Ok(None),
-        Outcome::Unexpected => abort(exchange, BdxStatus::UnexpectedMessage).await,
-        Outcome::Aborted(e) => Err(e),
-    }
+    Ok(accepted)
 }
 
 /// Await the opening `*Init` and *keep it held* in the exchange RX buffer (so the
 /// file designator can be borrowed via [`held_fd`]). Returns the proposed
-/// transfer control, block size, and definite length (if any). The caller is
-/// responsible for eventually releasing the held message (`rx_done`).
+/// transfer control, block size, definite length (if any) and start offset. The
+/// caller is responsible for eventually releasing the held message (`rx_done`).
 pub(super) async fn recv_init_hold(
     exchange: &mut Exchange<'_>,
     expected: OpCode,
-) -> Result<(TransferControl, u16, Option<u64>, u64), Error> {
-    enum Outcome {
-        Ok(TransferControl, u16, Option<u64>, u64),
-        Unexpected,
-        Aborted(Error),
-    }
+) -> Result<(TransferControl, u16, Option<u64>, u64), BdxError> {
+    recv_hold(exchange, |opcode, payload| {
+        expect(opcode, expected)?;
 
-    exchange.recv_fetch().await?;
-    let meta = exchange.rx()?.meta();
-    let outcome = {
-        let payload = exchange.rx()?.payload();
-        match classify(&meta, payload) {
-            Ok(op) if op == expected => {
-                let init = TransferInit::parse(payload)?;
-                let length = (init.range_control.def_len && init.length > 0).then_some(init.length);
-                // `start_offset` is already 0 when the range-control bit is unset.
-                Outcome::Ok(
-                    init.transfer_control,
-                    init.max_block_size,
-                    length,
-                    init.start_offset,
-                )
-            }
-            Ok(_) => Outcome::Unexpected,
-            Err(e) => Outcome::Aborted(e),
-        }
-    };
+        let init = TransferInit::parse(payload).map_err(malformed)?;
+        let length = (init.range_control.def_len && init.length > 0).then_some(init.length);
 
-    match outcome {
-        // Leave the `*Init` held in RX; `held_fd` borrows its file designator.
-        Outcome::Ok(tc, pmbs, length, start_offset) => Ok((tc, pmbs, length, start_offset)),
-        Outcome::Unexpected => {
-            exchange.rx_done()?;
-            abort(exchange, BdxStatus::UnexpectedMessage).await
-        }
-        Outcome::Aborted(e) => {
-            exchange.rx_done()?;
-            Err(e)
-        }
-    }
+        // `start_offset` is already 0 when the range-control bit is unset.
+        Ok((
+            init.transfer_control,
+            init.max_block_size,
+            length,
+            init.start_offset,
+        ))
+    })
+    .await
 }
 
 /// Borrow the file designator of the `*Init` currently held in the exchange RX
@@ -298,26 +325,58 @@ mod tests {
             true,
         );
 
-        // A well-formed BDX-scoped status report body.
-        let mut buf = [0u8; 16];
-        let mut wb = WriteBuf::new(&mut buf);
-        BdxStatus::TransferFailedUnknownError
-            .as_report()
-            .write(&mut wb)
-            .unwrap();
-        assert!(classify(&meta, wb.as_slice()).is_err());
+        let classify_report = |proto_id, proto_code| {
+            let report = StatusReport {
+                general_code: GeneralCode::Failure,
+                proto_id,
+                proto_code,
+                proto_data: &[],
+            };
 
-        // A malformed/empty body still aborts the transfer.
-        assert!(classify(&meta, &[]).is_err());
+            let mut buf = [0u8; 16];
+            let mut wb = WriteBuf::new(&mut buf);
+            report.write(&mut wb).unwrap();
+
+            classify(&meta, wb.as_slice())
+        };
+
+        assert_eq!(
+            classify_report(
+                PROTO_ID_BDX as u32,
+                BdxStatusErrorCode::ResponderBusy as u16
+            ),
+            Err(BdxErrorCode::Status(BdxStatusErrorCode::ResponderBusy))
+        );
+
+        // An unknown code, another protocol and a malformed body end the transfer too.
+        for result in [
+            classify_report(PROTO_ID_BDX as u32, 0x7777),
+            classify_report(
+                sc::PROTO_ID_SECURE_CHANNEL as u32,
+                BdxStatusErrorCode::ResponderBusy as u16,
+            ),
+            classify(&meta, &[]),
+        ] {
+            assert_eq!(
+                result,
+                Err(BdxErrorCode::Status(BdxStatusErrorCode::Unknown))
+            );
+        }
     }
 
     #[test]
     fn classify_rejects_other_protocols() {
-        assert!(classify(&MessageMeta::new(0x99, 0x01, true), &[]).is_err());
+        assert_eq!(
+            classify(&MessageMeta::new(0x99, 0x01, true), &[]),
+            Err(BdxErrorCode::Aborted(BdxStatusErrorCode::UnexpectedMessage))
+        );
     }
 
     #[test]
     fn classify_rejects_unknown_bdx_opcode() {
-        assert!(classify(&MessageMeta::new(PROTO_ID_BDX, 0x7f, true), &[]).is_err());
+        assert_eq!(
+            classify(&MessageMeta::new(PROTO_ID_BDX, 0x7f, true), &[]),
+            Err(BdxErrorCode::Aborted(BdxStatusErrorCode::UnexpectedMessage))
+        );
     }
 }
