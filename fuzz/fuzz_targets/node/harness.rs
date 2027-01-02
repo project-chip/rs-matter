@@ -75,7 +75,6 @@ use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::{DEV_TYPE_ON_OFF_LIGHT, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::endpoints::EthSysHandlerBuilder;
 use rs_matter::dm::{Async, DataModel, Dataver, Endpoint, Node, Privilege};
-use rs_matter::error::Error;
 use rs_matter::im::{
     InteractionModel, InteractionModelState, InvokeResp, ReportDataResp, StatusResp, SubscribeResp,
     WriteResp,
@@ -85,7 +84,8 @@ use rs_matter::respond::Responder;
 use rs_matter::sc::case::ResumableSession;
 use rs_matter::tlv::{FromTLV, TLVArray, TLVElement, TLVSequence, TlvError};
 use rs_matter::transport::network::{
-    Address, NetworkReceive, NetworkSend, NoNetwork, MAX_RX_PACKET_SIZE, MAX_TX_PACKET_SIZE,
+    Address, NetworkError, NetworkReceive, NetworkSend, NoNetwork, MAX_RX_PACKET_SIZE,
+    MAX_TX_PACKET_SIZE,
 };
 use rs_matter::transport::packet::PacketHdr;
 use rs_matter::transport::session::{AttChallengeRef, NocCatIds, ReservedSession, SessionMode};
@@ -237,7 +237,7 @@ struct Wire {
 struct WireSend<'a, C, F>(&'a Mutex<Wire>, C, F);
 
 impl<C: Crypto, F: FnMut(u16, u8, &[u8])> NetworkSend for WireSend<'_, C, F> {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
         assert!(
             addr.is_tcp() || data.len() <= MAX_TX_PACKET_SIZE,
             "The node sent a datagram of {} bytes",
@@ -277,7 +277,7 @@ impl<C: Crypto, F: FnMut(u16, u8, &[u8])> NetworkSend for WireSend<'_, C, F> {
 struct WireReceive<'a>(&'a Mutex<Wire>);
 
 impl NetworkReceive for WireReceive<'_> {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         poll_fn(|_| {
             if self.0.lock(|wire| wire.to_node.is_empty()) {
                 Poll::Pending
@@ -288,7 +288,7 @@ impl NetworkReceive for WireReceive<'_> {
         .await
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         self.wait_available().await?;
 
         let datagram = self.0.lock(|wire| wire.to_node.pop_front());

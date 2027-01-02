@@ -27,7 +27,9 @@ use crate::cert::CertRef;
 use crate::crypto::{CanonPkcSignature, Crypto, SigningSecretKey, PKC_CANON_PUBLIC_KEY_LEN};
 use crate::dm::clusters::acl::{emit_acl_entry_changed, ChangeTypeEnum};
 use crate::dm::clusters::gen_comm::{CmdError, GenCommHandler};
-use crate::dm::{ArrayAttributeRead, Cluster, Dataver, DmError, InvokeContext, ReadContext};
+use crate::dm::{
+    ArrayAttributeRead, Cluster, Dataver, DmError, DmErrorCode, InvokeContext, ReadContext,
+};
 use crate::fabric::{Fabric, FabricError, FabricErrorCode, FabricPersist, MAX_FABRICS};
 use crate::failsafe::{FailSafeError, FailSafeErrorCode};
 use crate::im::ImStatusErrorCode;
@@ -560,7 +562,9 @@ impl ClusterHandler for NocHandler<'_> {
                 });
 
                 if matches!(sess.get_session_mode(), SessionMode::Pase { .. }) {
-                    sess.upgrade_fabric_idx(fab_idx)?;
+                    sess.upgrade_fabric_idx(fab_idx).map_err(|err| {
+                        DmError::from(err.convert(DmErrorCode::Status(ImStatusErrorCode::Failure)))
+                    })?;
                 }
 
                 succeeded.set(true);
@@ -980,8 +984,6 @@ const VID_VERIFY_CLIENT_CHALLENGE_LEN: usize = 32;
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use crate::dm::DmErrorCode;
-
     use super::*;
 
     #[test]

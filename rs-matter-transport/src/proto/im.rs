@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -33,7 +33,7 @@ use core::future::Future;
 
 use either::Either;
 
-use crate::error::{Error, ErrorCode};
+use crate::error::TransportError;
 #[cfg(feature = "groups")]
 use crate::exchange::MessageMeta;
 use crate::exchange::{Exchange, OwnedSender, OwnedSenderTx};
@@ -46,6 +46,10 @@ use crate::tlv::{
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::MaybeSend;
 
+pub use error::{ImClientError, ImClientErrorCode};
+
+mod error;
+
 /// The builder handed to the closure of [`Exchange::group_invoke_with`]: the
 /// `InvokeRequests` array of a `SuppressResponse` invoke, writing into the
 /// exchange's TX buffer.
@@ -55,7 +59,7 @@ pub type GroupInvokeRequestsBuilder<'x, 'y> = crate::im::CmdDataArrayBuilder<
 >;
 
 impl<'a> ImClient for Exchange<'a> {
-    type Error = Error;
+    type Error = ImClientError;
     type ReadSender = ReadSender<'a>;
     type WriteSender = WriteSender<'a>;
     type InvokeSender = InvokeSender<'a>;
@@ -68,7 +72,7 @@ impl<'a> ImClient for Exchange<'a> {
     fn read_with<B>(
         self,
         build: B,
-    ) -> impl Future<Output = Result<Self::ReadChunk, Error>> + MaybeSend
+    ) -> impl Future<Output = Result<Self::ReadChunk, ImClientError>> + MaybeSend
     where
         B: FnMut(ReadReqBuilder<Self::ReadSender>) -> Result<Self::ReadSender, TlvError>
             + MaybeSend,
@@ -76,7 +80,9 @@ impl<'a> ImClient for Exchange<'a> {
         read_with(self, build)
     }
 
-    fn read_sender(self) -> impl Future<Output = Result<Self::ReadSender, Error>> + MaybeSend {
+    fn read_sender(
+        self,
+    ) -> impl Future<Output = Result<Self::ReadSender, ImClientError>> + MaybeSend {
         read_sender(self)
     }
 
@@ -84,7 +90,7 @@ impl<'a> ImClient for Exchange<'a> {
         self,
         timed_timeout_ms: Option<u16>,
         build: B,
-    ) -> impl Future<Output = Result<Self::WriteHandle, Error>> + MaybeSend
+    ) -> impl Future<Output = Result<Self::WriteHandle, ImClientError>> + MaybeSend
     where
         B: FnMut(WriteReqBuilder<Self::WriteSender>) -> Result<Self::WriteSender, TlvError>
             + MaybeSend,
@@ -95,7 +101,7 @@ impl<'a> ImClient for Exchange<'a> {
     fn write_sender(
         self,
         timed_timeout_ms: Option<u16>,
-    ) -> impl Future<Output = Result<Self::WriteSender, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::WriteSender, ImClientError>> + MaybeSend {
         write_sender(self, timed_timeout_ms)
     }
 
@@ -103,7 +109,7 @@ impl<'a> ImClient for Exchange<'a> {
         self,
         timed_timeout_ms: Option<u16>,
         build: B,
-    ) -> impl Future<Output = Result<Self::InvokeChunk, Error>> + MaybeSend
+    ) -> impl Future<Output = Result<Self::InvokeChunk, ImClientError>> + MaybeSend
     where
         B: FnMut(InvReqBuilder<Self::InvokeSender>) -> Result<Self::InvokeSender, TlvError>
             + MaybeSend,
@@ -114,14 +120,14 @@ impl<'a> ImClient for Exchange<'a> {
     fn invoke_sender(
         self,
         timed_timeout_ms: Option<u16>,
-    ) -> impl Future<Output = Result<Self::InvokeSender, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::InvokeSender, ImClientError>> + MaybeSend {
         invoke_sender(self, timed_timeout_ms)
     }
 
     fn subscribe_with<B>(
         self,
         build: B,
-    ) -> impl Future<Output = Result<Self::SubscribeChunk, Error>> + MaybeSend
+    ) -> impl Future<Output = Result<Self::SubscribeChunk, ImClientError>> + MaybeSend
     where
         B: FnMut(
                 SubscribeReqBuilder<Self::SubscribeSender>,
@@ -133,7 +139,7 @@ impl<'a> ImClient for Exchange<'a> {
 
     fn subscribe_sender(
         self,
-    ) -> impl Future<Output = Result<Self::SubscribeSender, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::SubscribeSender, ImClientError>> + MaybeSend {
         subscribe_sender(self)
     }
 }
@@ -149,7 +155,7 @@ impl Exchange<'_> {
     /// command entries with endpoint-less paths ([`CmdDataBuilder::path_from`] with
     /// an endpoint-less [`CmdPath`]), as receivers apply them to their group-member
     /// endpoints.
-    pub async fn group_invoke_with<B>(mut self, mut build: B) -> Result<(), Error>
+    pub async fn group_invoke_with<B>(mut self, mut build: B) -> Result<(), ImClientError>
     where
         B: for<'x, 'y> FnMut(
             GroupInvokeRequestsBuilder<'x, 'y>,
@@ -176,33 +182,33 @@ impl Exchange<'_> {
 }
 
 impl ImReadChunk for ReadRespChunk<'_> {
-    type Error = Error;
+    type Error = ImClientError;
 
-    fn response(&self) -> Result<ReportDataResp<'_>, Error> {
+    fn response(&self) -> Result<ReportDataResp<'_>, ImClientError> {
         ReadRespChunk::response(self)
     }
 
-    fn complete(self) -> impl Future<Output = Result<Option<Self>, Error>> + MaybeSend {
+    fn complete(self) -> impl Future<Output = Result<Option<Self>, ImClientError>> + MaybeSend {
         ReadRespChunk::complete(self)
     }
 }
 
 impl ImInvokeChunk for InvokeRespChunk<'_> {
-    type Error = Error;
+    type Error = ImClientError;
 
-    fn response(&self) -> Result<Option<InvokeResp<'_>>, Error> {
+    fn response(&self) -> Result<Option<InvokeResp<'_>>, ImClientError> {
         InvokeRespChunk::response(self)
     }
 
-    fn complete(self) -> impl Future<Output = Result<Option<Self>, Error>> + MaybeSend {
+    fn complete(self) -> impl Future<Output = Result<Option<Self>, ImClientError>> + MaybeSend {
         InvokeRespChunk::complete(self)
     }
 }
 
 impl ImWriteHandle for WriteRespHandle<'_> {
-    type Error = Error;
+    type Error = ImClientError;
 
-    fn response(&self) -> Result<WriteResp<'_>, Error> {
+    fn response(&self) -> Result<WriteResp<'_>, ImClientError> {
         WriteRespHandle::response(self)
     }
 }
@@ -243,7 +249,7 @@ impl<'a> ReadSender<'a> {
     /// identical except the right arm holds a [`ReadRespChunk`].
     pub async fn tx(
         mut self,
-    ) -> Result<TxOutcome<ReadReqBuilder<ReadSender<'a>>, ReadRespChunk<'a>>, Error> {
+    ) -> Result<TxOutcome<ReadReqBuilder<ReadSender<'a>>, ReadRespChunk<'a>>, ImClientError> {
         let sender = match self.state {
             ReadSenderState::Slot(slot) => slot.commit()?,
             ReadSenderState::Ready(s) => s,
@@ -299,7 +305,7 @@ pub struct ReadSenderSlot<'a> {
 }
 
 impl<'a> ReadSenderSlot<'a> {
-    fn commit(self) -> Result<OwnedSender<'a>, Error> {
+    fn commit(self) -> Result<OwnedSender<'a>, TransportError> {
         self.tx.complete(0, self.cursor, OpCode::ReadRequest.into())
     }
 }
@@ -350,14 +356,14 @@ pub struct ReadRespChunk<'a> {
 }
 
 impl<'a> ReadRespChunk<'a> {
-    async fn receive(mut exchange: Exchange<'a>) -> Result<Self, Error> {
+    async fn receive(mut exchange: Exchange<'a>) -> Result<Self, ImClientError> {
         exchange.recv_fetch().await?;
         check_response(&mut exchange, OpCode::ReportData).await?;
         Ok(Self { exchange })
     }
 
     /// Borrowed access to the parsed `ReportDataResp` for this chunk.
-    pub fn response(&self) -> Result<ReportDataResp<'_>, Error> {
+    pub fn response(&self) -> Result<ReportDataResp<'_>, ImClientError> {
         let rx = self.exchange.rx()?;
         let element = TLVElement::new(rx.payload());
         Ok(ReportDataResp::from_tlv(&element)?)
@@ -366,7 +372,7 @@ impl<'a> ReadRespChunk<'a> {
     /// ACK the current chunk; if `more_chunks=true`, fetch + parse
     /// the next chunk and return it as `Some(next)`. Otherwise drop
     /// the exchange and return `None`.
-    pub async fn complete(mut self) -> Result<Option<Self>, Error> {
+    pub async fn complete(mut self) -> Result<Option<Self>, ImClientError> {
         let (more_chunks, suppress_response) = {
             let resp = self.response()?;
             (
@@ -380,7 +386,7 @@ impl<'a> ReadRespChunk<'a> {
             self.exchange
                 .send_with(|_, wb| {
                     StatusResp::write(wb, ImStatusCode::Success)?;
-                    Ok(Some(OpCode::StatusResponse.into()))
+                    Ok::<_, ImClientError>(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
 
@@ -393,7 +399,7 @@ impl<'a> ReadRespChunk<'a> {
                 self.exchange
                     .send_with(|_, wb| {
                         StatusResp::write(wb, ImStatusCode::Success)?;
-                        Ok(Some(OpCode::StatusResponse.into()))
+                        Ok::<_, ImClientError>(Some(OpCode::StatusResponse.into()))
                     })
                     .await?;
             } else {
@@ -430,7 +436,8 @@ impl<'a> WriteSender<'a> {
     /// returns a [`WriteRespHandle`] (no chunking on write).
     pub async fn tx(
         mut self,
-    ) -> Result<TxOutcome<WriteReqBuilder<WriteSender<'a>>, WriteRespHandle<'a>>, Error> {
+    ) -> Result<TxOutcome<WriteReqBuilder<WriteSender<'a>>, WriteRespHandle<'a>>, ImClientError>
+    {
         let sender = match self.state {
             WriteSenderState::Slot(slot) => slot.commit()?,
             WriteSenderState::Ready(s) => s,
@@ -484,7 +491,7 @@ pub struct WriteSenderSlot<'a> {
 }
 
 impl<'a> WriteSenderSlot<'a> {
-    fn commit(self) -> Result<OwnedSender<'a>, Error> {
+    fn commit(self) -> Result<OwnedSender<'a>, TransportError> {
         self.tx
             .complete(0, self.cursor, OpCode::WriteRequest.into())
     }
@@ -538,7 +545,7 @@ pub struct WriteRespHandle<'a> {
 }
 
 impl<'a> WriteRespHandle<'a> {
-    async fn receive(mut exchange: Exchange<'a>) -> Result<Self, Error> {
+    async fn receive(mut exchange: Exchange<'a>) -> Result<Self, ImClientError> {
         exchange.recv_fetch().await?;
         check_response(&mut exchange, OpCode::WriteResponse).await?;
         // ACK here (via standalone `acknowledge()`, not `send_with`)
@@ -551,7 +558,7 @@ impl<'a> WriteRespHandle<'a> {
     /// Borrowed access to the parsed `WriteResp`. The returned value
     /// points into the exchange's RX buffer, which stays valid until
     /// this handle is dropped.
-    pub fn response(&self) -> Result<WriteResp<'_>, Error> {
+    pub fn response(&self) -> Result<WriteResp<'_>, ImClientError> {
         let rx = self.exchange.rx()?;
         Ok(WriteResp::from_tlv(&TLVElement::new(rx.payload()))?)
     }
@@ -620,7 +627,8 @@ impl<'a> InvokeSender<'a> {
     /// to yield `TxOutcome::BuildRequest(builder)` because no message has been sent yet.
     pub async fn tx(
         mut self,
-    ) -> Result<TxOutcome<InvReqBuilder<InvokeSender<'a>>, InvokeRespChunk<'a>>, Error> {
+    ) -> Result<TxOutcome<InvReqBuilder<InvokeSender<'a>>, InvokeRespChunk<'a>>, ImClientError>
+    {
         // 1. If we're in Slot state, commit the bytes we just built.
         let sender = match self.state {
             InvokeSenderState::Slot(slot) => slot.commit()?,
@@ -701,7 +709,7 @@ impl<'a> InvokeSenderSlot<'a> {
     /// Consume the slot — commit the bytes accumulated in `cursor`
     /// via [`OwnedSenderTx::complete`] and return the
     /// [`OwnedSender`] for the next retransmit-loop iteration.
-    fn commit(self) -> Result<OwnedSender<'a>, Error> {
+    fn commit(self) -> Result<OwnedSender<'a>, TransportError> {
         self.tx
             .complete(0, self.cursor, OpCode::InvokeRequest.into())
     }
@@ -777,7 +785,7 @@ pub struct InvokeRespChunk<'a> {
 }
 
 impl<'a> InvokeRespChunk<'a> {
-    async fn receive(mut exchange: Exchange<'a>) -> Result<Self, Error> {
+    async fn receive(mut exchange: Exchange<'a>) -> Result<Self, ImClientError> {
         exchange.recv_fetch().await?;
         let opcode = exchange.rx()?.meta().proto_opcode;
 
@@ -802,11 +810,11 @@ impl<'a> InvokeRespChunk<'a> {
                 }),
                 Err(status) => {
                     error!("Invoke reply: StatusResponse({:?})", status);
-                    Err(status.to_error_code().into())
+                    Err(ImError::from(status).into())
                 }
             }
         } else {
-            Err(ErrorCode::InvalidOpcode.into())
+            Err(ImError::new(ImErrorCode::InvalidResponse).into())
         }
     }
 
@@ -821,7 +829,7 @@ impl<'a> InvokeRespChunk<'a> {
     /// `None` if the chunk is status-only (see [`is_status_only`]).
     /// The returned value points into the exchange's RX buffer, so
     /// its lifetime is the borrow of this `InvokeRespChunk`.
-    pub fn response(&self) -> Result<Option<InvokeResp<'_>>, Error> {
+    pub fn response(&self) -> Result<Option<InvokeResp<'_>>, ImClientError> {
         if self.status_only {
             return Ok(None);
         }
@@ -845,7 +853,7 @@ impl<'a> InvokeRespChunk<'a> {
     /// "does not support responses to InvokeResponse actions" at the
     /// action layer. So the terminal-chunk branch is MRP-ack only,
     /// regardless of the `SuppressResponse` value the server echoed.
-    pub async fn complete(mut self) -> Result<Option<Self>, Error> {
+    pub async fn complete(mut self) -> Result<Option<Self>, ImClientError> {
         if self.status_only {
             // Status-only chunks are terminal — no chunking, no
             // additional StatusResponse round-trip needed. Just ACK
@@ -870,14 +878,14 @@ impl<'a> InvokeRespChunk<'a> {
             // violates this is malformed — abort the chain.
             if suppress_response {
                 send_abort(&mut self.exchange).await?;
-                return Err(ErrorCode::InvalidData.into());
+                return Err(ImError::new(ImErrorCode::InvalidResponse).into());
             }
 
             // Per the spec — flow-control ACK between chunks.
             self.exchange
                 .send_with(|_, wb| {
                     StatusResp::write(wb, ImStatusCode::Success)?;
-                    Ok(Some(OpCode::StatusResponse.into()))
+                    Ok::<_, ImClientError>(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
 
@@ -935,8 +943,10 @@ impl<'a> SubscribeSender<'a> {
     /// [`SubscribePrimingChunk`] (the first priming `ReportData`).
     pub async fn tx(
         mut self,
-    ) -> Result<TxOutcome<SubscribeReqBuilder<SubscribeSender<'a>>, SubscribePrimingChunk<'a>>, Error>
-    {
+    ) -> Result<
+        TxOutcome<SubscribeReqBuilder<SubscribeSender<'a>>, SubscribePrimingChunk<'a>>,
+        ImClientError,
+    > {
         let sender = match self.state {
             SubscribeSenderState::Slot(slot) => slot.commit()?,
             SubscribeSenderState::Ready(s) => s,
@@ -991,7 +1001,7 @@ pub struct SubscribeSenderSlot<'a> {
 }
 
 impl<'a> SubscribeSenderSlot<'a> {
-    fn commit(self) -> Result<OwnedSender<'a>, Error> {
+    fn commit(self) -> Result<OwnedSender<'a>, TransportError> {
         self.tx
             .complete(0, self.cursor, OpCode::SubscribeRequest.into())
     }
@@ -1057,7 +1067,7 @@ impl<'a> defmt::Format for SubscribePrimingChunk<'a> {
 }
 
 impl<'a> SubscribePrimingChunk<'a> {
-    async fn receive(mut exchange: Exchange<'a>) -> Result<Self, Error> {
+    async fn receive(mut exchange: Exchange<'a>) -> Result<Self, ImClientError> {
         exchange.recv_fetch().await?;
         check_response(&mut exchange, OpCode::ReportData).await?;
         Ok(Self { exchange })
@@ -1066,7 +1076,7 @@ impl<'a> SubscribePrimingChunk<'a> {
     /// Borrowed access to the parsed `ReportDataResp` for this
     /// priming chunk. The returned value points into the exchange's
     /// RX buffer; its lifetime is the borrow of this chunk.
-    pub fn response(&self) -> Result<ReportDataResp<'_>, Error> {
+    pub fn response(&self) -> Result<ReportDataResp<'_>, ImClientError> {
         let rx = self.exchange.rx()?;
         let element = TLVElement::new(rx.payload());
         Ok(ReportDataResp::from_tlv(&element)?)
@@ -1084,7 +1094,7 @@ impl<'a> SubscribePrimingChunk<'a> {
     /// - If the priming stream is aborted (peer sends
     ///   `StatusResponse(non-Success)` instead of either `ReportData`
     ///   or `SubscribeResponse`), return `Err`.
-    pub async fn complete(mut self) -> Result<SubscribeOutcome<'a>, Error> {
+    pub async fn complete(mut self) -> Result<SubscribeOutcome<'a>, ImClientError> {
         let (more_chunks, suppress_response) = {
             let resp = self.response()?;
             (
@@ -1098,14 +1108,14 @@ impl<'a> SubscribePrimingChunk<'a> {
             // more_chunks=true (same constraint as ReadRespChunk).
             if suppress_response {
                 send_abort(&mut self.exchange).await?;
-                return Err(ErrorCode::InvalidData.into());
+                return Err(ImError::new(ImErrorCode::InvalidResponse).into());
             }
 
             // ACK with StatusResponse(Success), fetch next ReportData.
             self.exchange
                 .send_with(|_, wb| {
                     StatusResp::write(wb, ImStatusCode::Success)?;
-                    Ok(Some(OpCode::StatusResponse.into()))
+                    Ok::<_, ImClientError>(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
 
@@ -1122,7 +1132,7 @@ impl<'a> SubscribePrimingChunk<'a> {
                 self.exchange
                     .send_with(|_, wb| {
                         StatusResp::write(wb, ImStatusCode::Success)?;
-                        Ok(Some(OpCode::StatusResponse.into()))
+                        Ok::<_, ImClientError>(Some(OpCode::StatusResponse.into()))
                     })
                     .await?;
             }
@@ -1148,7 +1158,7 @@ impl<'a> SubscribePrimingChunk<'a> {
             } else if opcode == OpCode::StatusResponse as u8 {
                 // Peer aborted the establishment after the last
                 // priming chunk — e.g. ran out of subscription
-                // slots. Translate the status into an Error.
+                // slots. Translate the status into an error.
                 let status = {
                     let rx = self.exchange.rx()?;
                     StatusResp::from_tlv(&TLVElement::new(rx.payload()))?.status
@@ -1158,9 +1168,9 @@ impl<'a> SubscribePrimingChunk<'a> {
                     "Subscribe establishment aborted: StatusResponse({:?})",
                     status
                 );
-                Err(status.to_error_code().unwrap_or(ErrorCode::Failure).into())
+                Err(refusal(status).into())
             } else {
-                Err(ErrorCode::InvalidOpcode.into())
+                Err(ImError::new(ImErrorCode::InvalidResponse).into())
             }
         }
     }
@@ -1202,7 +1212,10 @@ pub struct SubscribeEstablished {
 
 // The implementations of the `ImClient` methods.
 
-async fn read_with<'a, B>(exchange: Exchange<'a>, mut build: B) -> Result<ReadRespChunk<'a>, Error>
+async fn read_with<'a, B>(
+    exchange: Exchange<'a>,
+    mut build: B,
+) -> Result<ReadRespChunk<'a>, ImClientError>
 where
     B: FnMut(ReadReqBuilder<ReadSender<'a>>) -> Result<ReadSender<'a>, TlvError>,
 {
@@ -1221,7 +1234,7 @@ where
     }
 }
 
-async fn read_sender<'a>(exchange: Exchange<'a>) -> Result<ReadSender<'a>, Error> {
+async fn read_sender<'a>(exchange: Exchange<'a>) -> Result<ReadSender<'a>, ImClientError> {
     let sender = exchange.into_sender()?;
     Ok(ReadSender {
         state: ReadSenderState::Ready(sender),
@@ -1232,7 +1245,7 @@ async fn write_with<'a, B>(
     exchange: Exchange<'a>,
     timed_timeout_ms: Option<u16>,
     mut build: B,
-) -> Result<WriteRespHandle<'a>, Error>
+) -> Result<WriteRespHandle<'a>, ImClientError>
 where
     B: FnMut(WriteReqBuilder<WriteSender<'a>>) -> Result<WriteSender<'a>, TlvError>,
 {
@@ -1250,7 +1263,7 @@ where
 async fn write_sender<'a>(
     mut exchange: Exchange<'a>,
     timed_timeout_ms: Option<u16>,
-) -> Result<WriteSender<'a>, Error> {
+) -> Result<WriteSender<'a>, ImClientError> {
     if let Some(timeout_ms) = timed_timeout_ms {
         send_timed_request(&mut exchange, timeout_ms).await?;
     }
@@ -1264,7 +1277,7 @@ async fn invoke_with<'a, B>(
     exchange: Exchange<'a>,
     timed_timeout_ms: Option<u16>,
     mut build: B,
-) -> Result<InvokeRespChunk<'a>, Error>
+) -> Result<InvokeRespChunk<'a>, ImClientError>
 where
     B: FnMut(InvReqBuilder<InvokeSender<'a>>) -> Result<InvokeSender<'a>, TlvError>,
 {
@@ -1287,7 +1300,7 @@ where
 async fn invoke_sender<'a>(
     mut exchange: Exchange<'a>,
     timed_timeout_ms: Option<u16>,
-) -> Result<InvokeSender<'a>, Error> {
+) -> Result<InvokeSender<'a>, ImClientError> {
     if let Some(timeout_ms) = timed_timeout_ms {
         send_timed_request(&mut exchange, timeout_ms).await?;
     }
@@ -1300,7 +1313,7 @@ async fn invoke_sender<'a>(
 async fn subscribe_with<'a, B>(
     exchange: Exchange<'a>,
     mut build: B,
-) -> Result<SubscribePrimingChunk<'a>, Error>
+) -> Result<SubscribePrimingChunk<'a>, ImClientError>
 where
     B: FnMut(SubscribeReqBuilder<SubscribeSender<'a>>) -> Result<SubscribeSender<'a>, TlvError>,
 {
@@ -1315,7 +1328,9 @@ where
     }
 }
 
-async fn subscribe_sender<'a>(exchange: Exchange<'a>) -> Result<SubscribeSender<'a>, Error> {
+async fn subscribe_sender<'a>(
+    exchange: Exchange<'a>,
+) -> Result<SubscribeSender<'a>, ImClientError> {
     let sender = exchange.into_sender()?;
     Ok(SubscribeSender {
         state: SubscribeSenderState::Ready(sender),
@@ -1324,7 +1339,10 @@ async fn subscribe_sender<'a>(exchange: Exchange<'a>) -> Result<SubscribeSender<
 
 /// Send a timed-request handshake and wait for `StatusResponse(Success)`.
 /// Used before timed writes/invokes.
-async fn send_timed_request(exchange: &mut Exchange<'_>, timeout_ms: u16) -> Result<(), Error> {
+async fn send_timed_request(
+    exchange: &mut Exchange<'_>,
+    timeout_ms: u16,
+) -> Result<(), ImClientError> {
     let req = TimedReq {
         timeout: timeout_ms,
         interaction_model_revision: Some(IM_REVISION),
@@ -1333,7 +1351,7 @@ async fn send_timed_request(exchange: &mut Exchange<'_>, timeout_ms: u16) -> Res
     exchange
         .send_with(|_, wb| {
             req.to_tlv(&TagType::Anonymous, wb)?;
-            Ok(Some(OpCode::TimedRequest.into()))
+            Ok::<_, ImClientError>(Some(OpCode::TimedRequest.into()))
         })
         .await?;
 
@@ -1345,7 +1363,7 @@ async fn send_timed_request(exchange: &mut Exchange<'_>, timeout_ms: u16) -> Res
     let status_resp = StatusResp::from_tlv(&TLVElement::new(rx.payload()))?;
     if let Err(status) = status_resp.status.result() {
         error!("TimedRequest failed with status: {:?}", status);
-        return Err(status.to_error_code().into());
+        return Err(ImError::from(status).into());
     }
 
     Ok(())
@@ -1355,11 +1373,11 @@ async fn send_timed_request(exchange: &mut Exchange<'_>, timeout_ms: u16) -> Res
 ///
 /// This tells the server we are not continuing the transaction, preventing
 /// it from waiting indefinitely for the next `StatusResponse(Success)`.
-async fn send_abort(exchange: &mut Exchange<'_>) -> Result<(), Error> {
+async fn send_abort(exchange: &mut Exchange<'_>) -> Result<(), ImClientError> {
     exchange
         .send_with(|_, wb| {
             StatusResp::write(wb, ImStatusErrorCode::Failure.into())?;
-            Ok(Some(OpCode::StatusResponse.into()))
+            Ok::<_, ImClientError>(Some(OpCode::StatusResponse.into()))
         })
         .await
 }
@@ -1369,11 +1387,14 @@ async fn send_abort(exchange: &mut Exchange<'_>) -> Result<(), Error> {
 /// A server may refuse an action with a `StatusResponse` instead, e.g. with
 /// `ResourceExhausted` when it has no room for another subscription. That
 /// status is acknowledged and returned as the error.
-async fn check_response(exchange: &mut Exchange<'_>, expected: OpCode) -> Result<(), Error> {
+async fn check_response(
+    exchange: &mut Exchange<'_>,
+    expected: OpCode,
+) -> Result<(), ImClientError> {
     let opcode = exchange.rx()?.meta().proto_opcode;
 
     if opcode != OpCode::StatusResponse as u8 || expected == OpCode::StatusResponse {
-        return check_opcode(opcode, expected);
+        return Ok(check_opcode(opcode, expected)?);
     }
 
     let status = {
@@ -1385,21 +1406,26 @@ async fn check_response(exchange: &mut Exchange<'_>, expected: OpCode) -> Result
 
     error!("Expected {:?}, got StatusResponse({:?})", expected, status);
 
-    // A success status is no answer to a request
-    Err(status
-        .to_error_code()
-        .unwrap_or(ErrorCode::InvalidOpcode)
-        .into())
+    Err(refusal(status).into())
+}
+
+/// The error for a status that the peer answered with in place of the response.
+fn refusal(status: ImStatusCode) -> ImError {
+    match status.error() {
+        Some(status) => status.into(),
+        // A success status is no answer to a request
+        None => ImErrorCode::InvalidResponse.into(),
+    }
 }
 
 /// Check that the received opcode matches the expected one.
-fn check_opcode(received: u8, expected: OpCode) -> Result<(), Error> {
+fn check_opcode(received: u8, expected: OpCode) -> Result<(), ImError> {
     if received != expected as u8 {
         error!(
             "Unexpected IM opcode: received {}, expected {:?}",
             received, expected
         );
-        Err(ErrorCode::InvalidOpcode.into())
+        Err(ImErrorCode::InvalidResponse.into())
     } else {
         Ok(())
     }

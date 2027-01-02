@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -448,7 +448,7 @@ async fn run_controller_flow<C: Crypto, K: KvBlobStoreAccess>(
     device_b.matter.mdns_services(|service| {
         advertised |= matches!(service, MatterLocalService::Commissioned { .. });
 
-        Ok(())
+        Ok::<_, Error>(())
     })?;
     assert!(advertised, "B should advertise the resumed fabric");
     assert!(
@@ -519,7 +519,7 @@ async fn read_onoff_with_timeout(
     let mut timeout = pin!(Timer::after(Duration::from_secs(IM_TIMEOUT_SECS)));
 
     match select(&mut read_fut, &mut timeout).await {
-        Either::First(result) => result,
+        Either::First(result) => Ok(result?),
         Either::Second(_) => panic!("Read operation timed out"),
     }
 }
@@ -537,7 +537,7 @@ async fn invoke_toggle_with_timeout(
     let mut timeout = pin!(Timer::after(Duration::from_secs(IM_TIMEOUT_SECS)));
 
     match select(&mut invoke_fut, &mut timeout).await {
-        Either::First(result) => result,
+        Either::First(result) => Ok(result?),
         Either::Second(_) => panic!("Invoke operation timed out"),
     }
 }

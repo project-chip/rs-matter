@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -29,12 +29,12 @@ use domain::base::Message;
 use rand_core::Rng;
 
 use crate::crypto::Crypto;
-use crate::error::{Error, ErrorCode};
 use crate::fabric::MAX_FABRICS;
 use crate::network::mdns::{MDNS_IPV4_BROADCAST_ADDR, MDNS_IPV6_BROADCAST_ADDR, MDNS_PORT};
 use crate::network::{
     Address, Ipv4Addr, NetworkReceive, NetworkSend, SocketAddr, SocketAddrV4, SocketAddrV6,
 };
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::futures::{select, select4, select_array, Coalesce, Either};
 use crate::utils::init::{init, init_array_from_fn, Init};
 use crate::utils::storage::pooled::Buffers;
@@ -61,13 +61,13 @@ const MAX_SERVICES: usize = MAX_FABRICS + 1;
 const TTL_SECS: u32 = 120;
 
 /// Map the `domain` errors which mean that the buffer is too small
-fn buffer_too_small<E>(_: E) -> Error {
-    ErrorCode::BufferTooSmall.into()
+fn buffer_too_small<E>(_: E) -> NetworkError {
+    NetworkErrorCode::BufferTooSmall.into()
 }
 
-/// Map the other `domain` errors
-fn mdns_error<E>(_: E) -> Error {
-    ErrorCode::MdnsError.into()
+/// Map the other `domain` errors, i.e. a message that cannot be decoded
+fn invalid_message<E>(_: E) -> NetworkError {
+    NetworkErrorCode::InvalidData.into()
 }
 
 /// How many times the services are announced, at startup and on a change.
@@ -132,7 +132,7 @@ impl BuiltinMdns {
         ipv6_interface: Option<u32>,
         node: &dyn TransportHost,
         crypto: C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         R: NetworkReceive,
@@ -195,7 +195,7 @@ impl BuiltinMdns {
         responder: &MdnsResponder<'_>,
         node: &dyn TransportHost,
         crypto: &C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         C: Crypto,
@@ -218,7 +218,10 @@ impl BuiltinMdns {
             // Acquire the Matter transport TX buffer only for the duration of
             // this one query, so as not to starve the Matter send loop.
             let tx_buf = node.transport().tx_buffer();
-            let mut tx_buf = tx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
+            let mut tx_buf = tx_buf
+                .get()
+                .await
+                .ok_or(NetworkErrorCode::ResourceExhausted)?;
             let buf = &mut *tx_buf;
 
             let len = build_resolve_query(&name, buf)?;
@@ -244,7 +247,7 @@ impl BuiltinMdns {
         responder: &MdnsResponder<'_>,
         node: &dyn TransportHost,
         crypto: &C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         C: Crypto,
@@ -259,7 +262,10 @@ impl BuiltinMdns {
             let send = &mut send_guard.0;
 
             let tx_buf = node.transport().tx_buffer();
-            let mut tx_buf = tx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
+            let mut tx_buf = tx_buf
+                .get()
+                .await
+                .ok_or(NetworkErrorCode::ResourceExhausted)?;
             let buf = &mut *tx_buf;
 
             // Compose the browse name straight from labels: the most-selective
@@ -295,7 +301,7 @@ impl BuiltinMdns {
         ipv6_interface: Option<u32>,
         node: &dyn TransportHost,
         crypto: &C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         C: Crypto,
@@ -355,7 +361,7 @@ impl BuiltinMdns {
                 services_cur.clear();
                 services_cur
                     .extend_from_slice(services_new)
-                    .map_err(|_| Error::from(ErrorCode::ResourceExhausted))?;
+                    .map_err(|_| NetworkError::from(NetworkErrorCode::ResourceExhausted))?;
             }
 
             announcements -= 1;
@@ -383,7 +389,7 @@ impl BuiltinMdns {
         ipv6_interface: Option<u32>,
         node: &dyn TransportHost,
         crypto: &C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         R: NetworkReceive,
@@ -400,7 +406,10 @@ impl BuiltinMdns {
                 // interleave with us. See the matching change in
                 // `broadcast_one` for why this matters (TC_IDM_1_2 flake).
                 let rx_buf = node.transport().rx_buffer();
-                let mut rx_buf = rx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
+                let mut rx_buf = rx_buf
+                    .get()
+                    .await
+                    .ok_or(NetworkErrorCode::ResourceExhausted)?;
                 let rx_buf = &mut *rx_buf;
 
                 let (len, addr) = recv.recv_from(rx_buf).await?;
@@ -497,7 +506,7 @@ impl<'a, const N: usize> SharedBuiltinMdns<'a, N> {
         ipv6_interface: Option<u32>,
         node: &'a dyn TransportHost,
         crypto: C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         R: NetworkReceive,
@@ -518,7 +527,7 @@ impl<'a, const N: usize> SharedBuiltinMdns<'a, N> {
     pub async fn wait_turn(
         &self,
         node: &'a dyn TransportHost,
-    ) -> Result<SharedBuiltinMdnsTurn<'_, 'a, N>, Error> {
+    ) -> Result<SharedBuiltinMdnsTurn<'_, 'a, N>, NetworkError> {
         let registration = self.register(node)?;
         let services = self.turn.lock().await;
 
@@ -530,7 +539,10 @@ impl<'a, const N: usize> SharedBuiltinMdns<'a, N> {
     }
 
     /// Register `node` in a free slot, until the returned registration is dropped
-    fn register(&self, node: &'a dyn TransportHost) -> Result<Registration<'_, 'a, N>, Error> {
+    fn register(
+        &self,
+        node: &'a dyn TransportHost,
+    ) -> Result<Registration<'_, 'a, N>, NetworkError> {
         let slot = self.registry.modify(|registry| {
             let slot = registry.nodes.iter().position(Option::is_none);
 
@@ -542,7 +554,7 @@ impl<'a, const N: usize> SharedBuiltinMdns<'a, N> {
             (slot.is_some(), slot)
         });
 
-        let slot = slot.ok_or(ErrorCode::ResourceExhausted)?;
+        let slot = slot.ok_or(NetworkErrorCode::ResourceExhausted)?;
 
         Ok(Registration {
             registry: &self.registry,
@@ -580,7 +592,7 @@ impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
         ipv4_interface: Option<Ipv4Addr>,
         ipv6_interface: Option<u32>,
         crypto: C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         R: NetworkReceive,
@@ -631,7 +643,7 @@ impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
         rx_node: &dyn TransportHost,
         nodes: &[Option<&dyn TransportHost>; N],
         crypto: &C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         R: NetworkReceive,
@@ -693,7 +705,7 @@ impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
         responders: &[Option<MdnsResponder<'_>>; N],
         nodes: &[Option<&dyn TransportHost>; N],
         crypto: &C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         C: Crypto,
@@ -726,7 +738,10 @@ impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
             // Acquire the Matter transport TX buffer only for the duration of
             // this one query, so as not to starve the Matter send loop.
             let tx_buf = node.transport().tx_buffer();
-            let mut tx_buf = tx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
+            let mut tx_buf = tx_buf
+                .get()
+                .await
+                .ok_or(NetworkErrorCode::ResourceExhausted)?;
             let buf = &mut *tx_buf;
 
             let len = build_resolve_query(&name, buf)?;
@@ -749,7 +764,7 @@ impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
         responders: &[Option<MdnsResponder<'_>>; N],
         nodes: &[Option<&dyn TransportHost>; N],
         crypto: &C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         C: Crypto,
@@ -774,7 +789,10 @@ impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
             let send = &mut send_guard.0;
 
             let tx_buf = node.transport().tx_buffer();
-            let mut tx_buf = tx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
+            let mut tx_buf = tx_buf
+                .get()
+                .await
+                .ok_or(NetworkErrorCode::ResourceExhausted)?;
             let buf = &mut *tx_buf;
 
             // Compose the browse name straight from labels: the most-selective
@@ -810,7 +828,7 @@ impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
         ipv6_interface: Option<u32>,
         nodes: &[Option<&dyn TransportHost>; N],
         crypto: &C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         C: Crypto,
@@ -880,7 +898,7 @@ impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
                     services_cur.clear();
                     services_cur
                         .extend_from_slice(services_new)
-                        .map_err(|_| Error::from(ErrorCode::ResourceExhausted))?;
+                        .map_err(|_| NetworkError::from(NetworkErrorCode::ResourceExhausted))?;
                 }
             }
 
@@ -926,7 +944,7 @@ impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
         rx_node: &dyn TransportHost,
         nodes: &[Option<&dyn TransportHost>; N],
         crypto: &C,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         R: NetworkReceive,
@@ -941,7 +959,10 @@ impl<'a, const N: usize> SharedBuiltinMdnsTurn<'_, 'a, N> {
             {
                 // The RX buffer is held as in `BuiltinMdns::respond`
                 let rx_buf = rx_node.transport().rx_buffer();
-                let mut rx_buf = rx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
+                let mut rx_buf = rx_buf
+                    .get()
+                    .await
+                    .ok_or(NetworkErrorCode::ResourceExhausted)?;
                 let rx_buf = &mut *rx_buf;
 
                 let (len, addr) = recv.recv_from(rx_buf).await?;
@@ -1081,13 +1102,13 @@ impl<'a, const N: usize> SlotServices<'a, N> {
 }
 
 /// Replace `services` with the live services of `node`
-fn load_services(node: &dyn TransportHost, services: &mut Services) -> Result<(), Error> {
+fn load_services(node: &dyn TransportHost, services: &mut Services) -> Result<(), NetworkError> {
     services.clear();
 
     node.mdns_services(&mut |s| {
         services
             .push(s)
-            .map_err(|_| Error::from(ErrorCode::ResourceExhausted))
+            .map_err(|_| NetworkError::from(NetworkErrorCode::ResourceExhausted))
     })
 }
 
@@ -1101,7 +1122,7 @@ async fn broadcast_one<S, C>(
     ipv6_interface: Option<u32>,
     node: &dyn TransportHost,
     crypto: &C,
-) -> Result<(), Error>
+) -> Result<(), NetworkError>
 where
     S: NetworkSend,
     C: Crypto,
@@ -1129,7 +1150,10 @@ where
         // responder of TX, especially during the post-`OpenCommissioningWindow`
         // announce burst.
         let tx_buf = node.transport().tx_buffer();
-        let mut tx_buf = tx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
+        let mut tx_buf = tx_buf
+            .get()
+            .await
+            .ok_or(NetworkErrorCode::ResourceExhausted)?;
         let buf = &mut *tx_buf;
 
         let (service_dns, buf) = service.service(node, buf)?;
@@ -1192,7 +1216,7 @@ async fn respond_one<S, C>(
     ipv6_interface: Option<u32>,
     node: &dyn TransportHost,
     crypto: &C,
-) -> Result<(), Error>
+) -> Result<(), NetworkError>
 where
     S: NetworkSend,
     C: Crypto,
@@ -1201,7 +1225,10 @@ where
     // duration of this one response so as not to starve the Matter
     // send loop.
     let tx_buf = node.transport().tx_buffer();
-    let mut tx_buf = tx_buf.get().await.ok_or(ErrorCode::ResourceExhausted)?;
+    let mut tx_buf = tx_buf
+        .get()
+        .await
+        .ok_or(NetworkErrorCode::ResourceExhausted)?;
     let buf = &mut *tx_buf;
 
     let (service, buf) = service.service(node, buf)?;
@@ -1286,7 +1313,7 @@ fn broadcast_addrs(
     )
 }
 
-fn rand_delay<C: Crypto>(crypto: &C) -> Result<Timer, Error> {
+fn rand_delay<C: Crypto>(crypto: &C) -> Result<Timer, NetworkError> {
     let mut b = [0];
 
     let mut rand = crypto.weak_rand()?;
@@ -1314,9 +1341,9 @@ mod tests {
 
     use crate::basic_info::BasicInfoConfig;
     use crate::crypto::test_only_crypto;
-    use crate::error::Error;
     use crate::fabric::Fabrics;
     use crate::network::mdns::MDNS_PORT;
+    use crate::network::NetworkError;
     use crate::network::{
         Address, Ipv4Addr, MatterLocalService, NetworkReceive, NetworkSend, SocketAddr,
         SocketAddrV4,
@@ -1370,8 +1397,8 @@ mod tests {
 
         fn mdns_services(
             &self,
-            f: &mut dyn FnMut(MatterLocalService) -> Result<(), Error>,
-        ) -> Result<(), Error> {
+            f: &mut dyn FnMut(MatterLocalService) -> Result<(), NetworkError>,
+        ) -> Result<(), NetworkError> {
             if !self.live.lock(|live| *live) {
                 return Ok(());
             }
@@ -1420,7 +1447,7 @@ mod tests {
     }
 
     impl NetworkSend for &Loopback {
-        async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
+        async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), NetworkError> {
             self.sent.lock(|sent| sent.push(data.to_vec()));
             self.queue.lock(|queue| queue.push_back(data.to_vec()));
             self.available.notify();
@@ -1430,7 +1457,7 @@ mod tests {
     }
 
     impl NetworkReceive for &Loopback {
-        async fn wait_available(&mut self) -> Result<(), Error> {
+        async fn wait_available(&mut self) -> Result<(), NetworkError> {
             while self.queue.lock(|queue| queue.is_empty()) {
                 self.available.wait().await;
             }
@@ -1438,7 +1465,7 @@ mod tests {
             Ok(())
         }
 
-        async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+        async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
             self.wait_available().await?;
 
             let packet = self.queue.lock(|queue| queue.pop_front()).unwrap();

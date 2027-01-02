@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -23,9 +23,9 @@ use cfg_if::cfg_if;
 use domain::base::name::{Label, ToLabelIter};
 
 use crate::basic_info::BasicInfoConfig;
-use crate::error::Error;
 use crate::icd::{IcdAdvertisement, IcdOperatingMode};
 use crate::mrp;
+use crate::network::NetworkError;
 use crate::pairing::qr::QrPayload;
 use crate::session::PeerMrpParams;
 use crate::tlv::EitherIter;
@@ -97,7 +97,7 @@ impl MatterLocalService {
             >,
             &'a mut [u8],
         ),
-        Error,
+        NetworkError,
     > {
         local_service_internal(
             self,
@@ -129,7 +129,7 @@ fn local_service_internal<'a>(
         >,
         &'a mut [u8],
     ),
-    Error,
+    NetworkError,
 > {
     let sai = dev_det.sai;
     let sii = mrp::advertised_sii(dev_det, icd);
@@ -279,9 +279,12 @@ fn local_service_internal<'a>(
 /// Shared by all the numeric keys, so that their formatting is not
 /// instantiated once per key.
 #[inline(never)]
-fn write_txt_num(mut wb: WriteBuf<'_>, value: Option<u32>) -> Result<(&str, WriteBuf<'_>), Error> {
+fn write_txt_num(
+    mut wb: WriteBuf<'_>,
+    value: Option<u32>,
+) -> Result<(&str, WriteBuf<'_>), NetworkError> {
     if let Some(value) = value {
-        write_split!(wb, "{}", value)
+        Ok(write_split!(wb, "{}", value)?)
     } else {
         Ok(("", wb))
     }

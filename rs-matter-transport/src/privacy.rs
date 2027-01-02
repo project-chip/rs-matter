@@ -21,8 +21,10 @@
 //! messages. The Message Flags, Session ID and Security Flags stay readable,
 //! as a receiver needs them to find the group key that reveals the rest.
 
-use crate::crypto::{self, Aead, CanonAeadKey, CanonAeadKeyRef, Crypto, Kdf, AEAD_TAG_LEN};
-use crate::error::{Error, ErrorCode};
+use crate::crypto::{
+    self, Aead, CanonAeadKey, CanonAeadKeyRef, Crypto, CryptoError, Kdf, AEAD_TAG_LEN,
+};
+use crate::error::{PacketError, PacketErrorCode};
 use crate::plain_hdr::MsgFlags;
 
 /// Where the obfuscated part of the header starts: after the Message Flags,
@@ -48,12 +50,10 @@ pub fn derive_privacy_key<C: Crypto>(
     crypto: C,
     op_key: CanonAeadKeyRef<'_>,
     privacy_key: &mut CanonAeadKey,
-) -> Result<(), Error> {
+) -> Result<(), CryptoError> {
     crypto
         .kdf()?
-        .expand(&[], op_key, b"PrivacyKey", privacy_key)?;
-
-    Ok(())
+        .expand(&[], op_key, b"PrivacyKey", privacy_key)
 }
 
 /// Obfuscate the header of the encrypted message `msg` with `privacy_key`,
@@ -67,13 +67,16 @@ pub fn apply<C: Crypto>(
     crypto: C,
     privacy_key: CanonAeadKeyRef<'_>,
     msg: &mut [u8],
-) -> Result<(), Error> {
-    let flags = MsgFlags::from_bits_truncate(*msg.first().ok_or(ErrorCode::InvalidData)?);
+) -> Result<(), PacketError> {
+    let flags = MsgFlags::from_bits_truncate(
+        *msg.first()
+            .ok_or_else(|| PacketError::new(PacketErrorCode::Invalid))?,
+    );
     let len = privacy_hdr_len(flags);
     let end = PRIVACY_HDR_OFFSET + len;
 
     if msg.len() < end + AEAD_TAG_LEN {
-        return Err(ErrorCode::InvalidData.into());
+        return Err(PacketErrorCode::Invalid.into());
     }
 
     let sess_id = u16::from_le_bytes([msg[1], msg[2]]);
@@ -83,13 +86,20 @@ pub fn apply<C: Crypto>(
     // without AAD whose tag is dropped is AES-CTR as the spec defines it
     let mut block = [0u8; PRIVACY_HDR_MAX_LEN + AEAD_TAG_LEN];
     block[..len].copy_from_slice(&msg[PRIVACY_HDR_OFFSET..end]);
-    crypto.aead()?.encrypt_in_place(
-        privacy_key,
-        nonce.reference(),
-        &[],
-        &mut block[..len + AEAD_TAG_LEN],
-        len,
-    )?;
+    crypto
+        .aead()
+        .and_then(|mut cypher| {
+            cypher.encrypt_in_place(
+                privacy_key,
+                nonce.reference(),
+                &[],
+                &mut block[..len + AEAD_TAG_LEN],
+                len,
+            )?;
+
+            Ok(())
+        })
+        .map_err(|e| e.convert(PacketErrorCode::Crypto))?;
     msg[PRIVACY_HDR_OFFSET..end].copy_from_slice(&block[..len]);
 
     Ok(())

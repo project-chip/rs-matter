@@ -53,7 +53,6 @@ use std::collections::VecDeque;
 use libfuzzer_sys::fuzz_target;
 
 use rs_matter::crypto::test_only_crypto;
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::utils::storage::ParseBuf;
 use rs_matter::utils::sync::blocking::Mutex;
 use rs_matter::utils::timers::Duration;
@@ -61,7 +60,9 @@ use rs_matter_transport::network::tcp::{
     TcpConfig, TcpKeepAlive, TcpNetwork, TcpNetworkBuffers, TcpNetworkRead, TcpNetworkSocket,
     TcpNetworkSockets, TcpNetworkWrite, FRAME_HDR_LEN,
 };
-use rs_matter_transport::network::{Address, NetworkReceive, NetworkSend};
+use rs_matter_transport::network::{
+    Address, NetworkError, NetworkErrorCode, NetworkReceive, NetworkSend,
+};
 use rs_matter_transport::plain_hdr::PlainHdr;
 use rs_matter_transport::proto_hdr::ProtoHdr;
 
@@ -337,13 +338,13 @@ struct Sockets<'a>(&'a Mutex<World>);
 impl<'a> TcpNetworkSockets for Sockets<'a> {
     type Socket = Socket<'a>;
 
-    async fn accept(&self) -> Result<(SocketAddr, Self::Socket), Error> {
+    async fn accept(&self) -> Result<(SocketAddr, Self::Socket), NetworkError> {
         poll_fn(|_| {
             self.0.lock(|world| {
                 if world.accept_errors > 0 {
                     world.accept_errors -= 1;
                     world.progress += 1;
-                    return Poll::Ready(Err(ErrorCode::NoNetworkInterface.into()));
+                    return Poll::Ready(Err(NetworkErrorCode::NoNetworkInterface.into()));
                 }
 
                 let Some(idx) = world.to_accept.pop_front() else {
@@ -359,14 +360,14 @@ impl<'a> TcpNetworkSockets for Sockets<'a> {
         .await
     }
 
-    async fn connect(&self, addr: SocketAddr) -> Result<Self::Socket, Error> {
+    async fn connect(&self, addr: SocketAddr) -> Result<Self::Socket, NetworkError> {
         let connect = self.0.lock(|world| {
             world.progress += 1;
             world.connects.pop_front()
         });
 
         match connect {
-            Some(Connect::Fail) => Err(ErrorCode::NoNetworkInterface.into()),
+            Some(Connect::Fail) => Err(NetworkErrorCode::NoNetworkInterface.into()),
             Some(Connect::Hang) => hang().await,
             None => Ok(self.0.lock(|world| {
                 let mut conn = Conn::new(addr);
@@ -402,11 +403,11 @@ impl Drop for Socket<'_> {
 struct Read<'a, 'b>(&'a Socket<'b>);
 
 impl TcpNetworkRead for Read<'_, '_> {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, NetworkError> {
         poll_fn(|_| {
             self.0.with(|conn, progress| {
                 if conn.reset {
-                    return Poll::Ready(Err(ErrorCode::NoNetworkInterface.into()));
+                    return Poll::Ready(Err(NetworkErrorCode::NoNetworkInterface.into()));
                 }
 
                 let unread = &conn.sent[conn.read..];
@@ -433,11 +434,11 @@ impl TcpNetworkRead for Read<'_, '_> {
 struct Write<'a, 'b>(&'a Socket<'b>);
 
 impl TcpNetworkWrite for Write<'_, '_> {
-    async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, NetworkError> {
         poll_fn(|_| {
             self.0.with(|conn, progress| {
                 if conn.reset || conn.closed {
-                    return Poll::Ready(Err(ErrorCode::NoNetworkInterface.into()));
+                    return Poll::Ready(Err(NetworkErrorCode::NoNetworkInterface.into()));
                 }
 
                 let len = conn
@@ -474,7 +475,7 @@ impl<'b> TcpNetworkSocket for Socket<'b> {
         (Read(self), Write(self))
     }
 
-    async fn close(&mut self) -> Result<(), Error> {
+    async fn close(&mut self) -> Result<(), NetworkError> {
         let hangs = self.with(|conn, progress| {
             *progress += 1;
             if conn.close_hangs {
@@ -492,7 +493,7 @@ impl<'b> TcpNetworkSocket for Socket<'b> {
         }
     }
 
-    async fn abort(&mut self) -> Result<(), Error> {
+    async fn abort(&mut self) -> Result<(), NetworkError> {
         self.with(|conn, progress| {
             conn.closed = true;
             *progress += 1;
@@ -501,11 +502,11 @@ impl<'b> TcpNetworkSocket for Socket<'b> {
         Ok(())
     }
 
-    fn set_keep_alive(&mut self, _keep_alive: Option<TcpKeepAlive>) -> Result<(), Error> {
+    fn set_keep_alive(&mut self, _keep_alive: Option<TcpKeepAlive>) -> Result<(), NetworkError> {
         self.world.lock(|world| {
             if world.keep_alive_errors > 0 {
                 world.keep_alive_errors -= 1;
-                Err(ErrorCode::NoNetworkInterface.into())
+                Err(NetworkErrorCode::NoNetworkInterface.into())
             } else {
                 Ok(())
             }

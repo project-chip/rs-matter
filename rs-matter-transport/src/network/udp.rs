@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -19,7 +19,7 @@
 
 //! UDP transport implementation for async-io
 
-use crate::error::*;
+use crate::network::{NetworkError, NetworkErrorCode};
 
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};
 #[cfg(windows)]
@@ -32,8 +32,8 @@ use crate::network::Address;
 use super::{NetworkMulticast, NetworkReceive, NetworkSend};
 
 impl NetworkSend for &Async<UdpSocket> {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
-        let addr = addr.udp().ok_or(ErrorCode::NoNetworkInterface)?;
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
+        let addr = addr.udp().ok_or(NetworkErrorCode::NoNetworkInterface)?;
 
         // Windows only accepts IPv4 destinations in IPv4-mapped form on an IPv6 socket
         #[cfg(windows)]
@@ -51,13 +51,13 @@ impl NetworkSend for &Async<UdpSocket> {
 }
 
 impl NetworkReceive for &Async<UdpSocket> {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         Async::<UdpSocket>::readable(self).await?;
 
         Ok(())
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         // Windows reports an ICMP "port unreachable" for an earlier send as an error of
         // the next receive; the socket itself is fine
         #[cfg(windows)]
@@ -76,7 +76,7 @@ impl NetworkReceive for &Async<UdpSocket> {
 }
 
 impl NetworkMulticast for &Async<UdpSocket> {
-    async fn join(&mut self, addr: IpAddr) -> Result<(), Error> {
+    async fn join(&mut self, addr: IpAddr) -> Result<(), NetworkError> {
         match addr {
             IpAddr::V6(addr) => self.get_ref().join_multicast_v6(&addr, 0)?,
             IpAddr::V4(addr) => self
@@ -87,7 +87,7 @@ impl NetworkMulticast for &Async<UdpSocket> {
         Ok(())
     }
 
-    async fn leave(&mut self, addr: IpAddr) -> Result<(), Error> {
+    async fn leave(&mut self, addr: IpAddr) -> Result<(), NetworkError> {
         match addr {
             IpAddr::V6(addr) => self.get_ref().leave_multicast_v6(&addr, 0)?,
             IpAddr::V4(addr) => self

@@ -920,7 +920,7 @@ where
             exchange
                 .send_with(|_, wb| {
                     SubscribeResp::write(wb, rctx.subscription().ids().id, max_int_secs)?;
-                    Ok(Some(OpCode::SubscribeResponse.into()))
+                    Ok::<_, Error>(Some(OpCode::SubscribeResponse.into()))
                 })
                 .await?;
 
@@ -2433,7 +2433,9 @@ where
         self.invoker
             .exchange()
             .send(OpCode::WriteResponse, wb.as_slice())
-            .await
+            .await?;
+
+        Ok(())
     }
 }
 

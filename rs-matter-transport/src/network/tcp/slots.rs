@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -20,19 +20,19 @@
 use core::net::SocketAddr;
 
 use super::frame::{encode_frame_header, Frame, FRAME_HDR_LEN};
-use crate::error::{Error, ErrorCode};
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::init::{init, zeroed, Init};
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{IfMultiMutex, MultiNotification, Notification};
 use crate::utils::timers::Instant;
 
 pub(super) enum RxOutcome {
-    Read(Result<usize, Error>),
+    Read(Result<usize, NetworkError>),
     Consumed,
 }
 
 pub(super) enum TxOutcome {
-    Wrote(Result<usize, Error>),
+    Wrote(Result<usize, NetworkError>),
     Changed,
 }
 
@@ -307,13 +307,13 @@ impl<const TX_BUF: usize> TxQueue<TX_BUF> {
         (self.len > 0).then_some(self.oldest_queued_at)
     }
 
-    pub(super) fn enqueue(&mut self, data: &[u8]) -> Result<(), Error> {
+    pub(super) fn enqueue(&mut self, data: &[u8]) -> Result<(), NetworkError> {
         let total = FRAME_HDR_LEN + data.len();
         if data.is_empty() || total > TX_BUF {
-            return Err(ErrorCode::BufferTooSmall.into());
+            return Err(NetworkErrorCode::BufferTooSmall.into());
         }
         if self.free() < total {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(NetworkErrorCode::ResourceExhausted.into());
         }
         let hdr = encode_frame_header(data.len())?;
         let was_empty = self.len == 0;
@@ -411,7 +411,7 @@ mod tests {
         assert!(!q.is_empty());
 
         let err = q.enqueue(b"x").unwrap_err();
-        assert_eq!(err.code(), ErrorCode::ResourceExhausted);
+        assert_eq!(err.code(), NetworkErrorCode::ResourceExhausted);
 
         q.reset();
         assert!(q.is_empty());
@@ -424,11 +424,11 @@ mod tests {
         let mut q = TxQueue::<10>::new();
         assert_eq!(
             q.enqueue(&[]).unwrap_err().code(),
-            ErrorCode::BufferTooSmall
+            NetworkErrorCode::BufferTooSmall
         );
         assert_eq!(
             q.enqueue(b"1234567").unwrap_err().code(),
-            ErrorCode::BufferTooSmall
+            NetworkErrorCode::BufferTooSmall
         );
     }
 

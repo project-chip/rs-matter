@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -236,7 +236,7 @@ async fn accept_end(runner: &E2eRunner<impl Crypto>) -> Result<u16, Error> {
         .send_with(|_, wb| {
             TestInvResp::resp(&resp).test_to_tlv(&TLVTag::Anonymous, wb)?;
 
-            Ok(Some(MessageMeta::new(
+            Ok::<_, Error>(Some(MessageMeta::new(
                 PROTO_ID_INTERACTION_MODEL,
                 OpCode::InvokeResponse as _,
                 true,

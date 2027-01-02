@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -18,12 +18,12 @@
 //! What the transport needs from the node it runs in.
 
 use crate::basic_info::BasicInfoConfig;
-use crate::error::Error;
 use crate::fabric::Fabrics;
 #[cfg(feature = "groups")]
 use crate::groupcast::TestingBridge;
 use crate::icd::IcdAdvertisement;
 use crate::network::MatterLocalService;
+use crate::network::NetworkError;
 use crate::session::Sessions;
 use crate::utils::sync::MaybeSendSync;
 use crate::Transport;
@@ -47,8 +47,8 @@ pub trait TransportHost: MaybeSendSync {
     /// Call `f` with each Matter mDNS service the node publishes.
     fn mdns_services(
         &self,
-        f: &mut dyn FnMut(MatterLocalService) -> Result<(), Error>,
-    ) -> Result<(), Error>;
+        f: &mut dyn FnMut(MatterLocalService) -> Result<(), NetworkError>,
+    ) -> Result<(), NetworkError>;
 
     /// The basic information configuration of the node.
     fn dev_det(&self) -> &BasicInfoConfig<'_>;

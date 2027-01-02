@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -733,7 +733,9 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
             .add_trusted_root_certificate(ROOT_ENDPOINT_ID, |req| {
                 req.root_ca_certificate(OctetStr::new(rcac_tlv))?.end()
             })
-            .await
+            .await?;
+
+        Ok(())
     }
 
     /// `OperationalCredentials::AddNOC(noc, icac?, ipk, admin_subject,

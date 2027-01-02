@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -18,9 +18,9 @@
 //! Client-side invoke tests exercising the `InvokeSender` API.
 
 use rs_matter::dm::clusters::app::on_off::OnOffClient as _;
-use rs_matter::error::ErrorCode;
-use rs_matter::im::CmdDataTag;
-use rs_matter::im::{ImClient, TxOutcome};
+use rs_matter::im::{
+    CmdDataTag, ImClient, ImClientErrorCode, ImErrorCode, ImStatusErrorCode, TxOutcome,
+};
 use rs_matter::tlv::{TLVTag, TLVWrite};
 use rs_matter::utils::futures::{block_on, select, Coalesce};
 
@@ -124,7 +124,10 @@ fn test_client_no_data_command_refused() {
                 .on(1)
                 .await
                 .expect_err("a refused command should be an error");
-            assert_eq!(err.code(), ErrorCode::UnsupportedAccess);
+            assert_eq!(
+                err.code(),
+                ImClientErrorCode::Im(ImErrorCode::Status(ImStatusErrorCode::UnsupportedAccess))
+            );
 
             Ok(())
         })
@@ -134,7 +137,7 @@ fn test_client_no_data_command_refused() {
 }
 
 /// A command without a response to an endpoint the peer does not have: the status of
-/// the command (`UnsupportedEndpoint`, i.e. `EndpointNotFound`) is the error.
+/// the command (`UnsupportedEndpoint`) is the error.
 #[test]
 fn test_client_no_data_command_missing_endpoint() {
     init_env_logger();
@@ -151,7 +154,10 @@ fn test_client_no_data_command_missing_endpoint() {
                 .on(99)
                 .await
                 .expect_err("a command to a missing endpoint should be an error");
-            assert_eq!(err.code(), ErrorCode::EndpointNotFound);
+            assert_eq!(
+                err.code(),
+                ImClientErrorCode::Im(ImErrorCode::Status(ImStatusErrorCode::UnsupportedEndpoint))
+            );
 
             Ok(())
         })

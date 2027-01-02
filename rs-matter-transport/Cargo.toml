@@ -57,7 +57,7 @@ zeroconf = ["os", "dep:zeroconf"]
 zbus = ["dep:zbus", "os", "futures-lite", "libc", "uuid", "async-channel", "rs-matter-utils/zbus"]
 # BLE suppport for Linux (via BlueZ).
 # Prefer the BlueZ implementation over Bluer for production deployments, via `zbus`.
-bluer = ["dep:bluer", "dep:tokio", "dep:tokio-stream", "os", "rs-matter-utils/bluer"]
+bluer = ["dep:bluer", "dep:tokio", "dep:tokio-stream", "os"]
 # Umbrella set of features for typical OS-based non-baremetal deployments.
 os = ["std", "async-io", "rs-matter-utils/backtrace", "rs-matter-utils/os", "rs-matter-node-core/os"]
 std = ["alloc", "dep:socket2", "dep:windows", "rs-matter-utils/std", "rs-matter-tlv/std", "rs-matter-crypto/std", "rs-matter-pairing/std", "rs-matter-im-core/std", "rs-matter-dm-core/std", "rs-matter-node-core/std"]

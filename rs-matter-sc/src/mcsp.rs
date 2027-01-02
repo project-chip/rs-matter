@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -159,7 +159,7 @@ pub async fn respond<M: ScHost, C: Crypto>(
     );
 
     let synchronized_counter = exchange.with_state(matter, |state| {
-        state.sessions.get_or_init_global_group_data_ctr(crypto)
+        Ok(state.sessions.get_or_init_global_group_data_ctr(crypto)?)
     })?;
 
     let rsp = MsgCounterSyncRsp {
@@ -176,7 +176,7 @@ pub async fn respond<M: ScHost, C: Crypto>(
     exchange
         .send_with(|_, wb| {
             rsp.write(wb)?;
-            Ok(Some(OpCode::MsgCounterSyncResp.meta()))
+            Ok::<_, Error>(Some(OpCode::MsgCounterSyncResp.meta()))
         })
         .await?;
 

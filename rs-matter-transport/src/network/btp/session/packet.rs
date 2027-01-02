@@ -17,7 +17,7 @@
 
 use core::fmt;
 
-use crate::error::{Error, ErrorCode};
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::storage::WriteBuf;
 
 bitflags::bitflags! {
@@ -131,7 +131,7 @@ impl BtpHdr {
     }
 
     /// Decode a BTP header from an iterator of bytes.
-    pub fn from<I>(msg: I) -> Result<Self, Error>
+    pub fn from<I>(msg: I) -> Result<Self, NetworkError>
     where
         I: Iterator<Item = u8>,
     {
@@ -268,30 +268,30 @@ impl BtpHdr {
     }
 
     /// Load the header from a byte iterator.
-    fn decode<I>(&mut self, mut msg: I) -> Result<(), Error>
+    fn decode<I>(&mut self, mut msg: I) -> Result<(), NetworkError>
     where
         I: Iterator<Item = u8>,
     {
-        self.flags = BtpFlags::from_bits_truncate(msg.next().ok_or(ErrorCode::Invalid)?);
+        self.flags = BtpFlags::from_bits_truncate(msg.next().ok_or(NetworkErrorCode::InvalidData)?);
 
         if self.flags.contains(BtpFlags::MANAGEMENT) {
-            self.opcode = msg.next().ok_or(ErrorCode::Invalid)?;
+            self.opcode = msg.next().ok_or(NetworkErrorCode::InvalidData)?;
         }
 
         if self.flags.contains(BtpFlags::ACK) {
-            self.ack_num = msg.next().ok_or(ErrorCode::Invalid)?;
+            self.ack_num = msg.next().ok_or(NetworkErrorCode::InvalidData)?;
         }
 
         if !self.flags.contains(BtpFlags::HANDSHAKE) {
-            self.seq_num = msg.next().ok_or(ErrorCode::Invalid)?;
+            self.seq_num = msg.next().ok_or(NetworkErrorCode::InvalidData)?;
         }
 
         if self.flags.contains(BtpFlags::BEGINNING_SEGMENT)
             && !self.flags.contains(BtpFlags::HANDSHAKE)
         {
             let msg_len = [
-                msg.next().ok_or(ErrorCode::Invalid)?,
-                msg.next().ok_or(ErrorCode::Invalid)?,
+                msg.next().ok_or(NetworkErrorCode::InvalidData)?,
+                msg.next().ok_or(NetworkErrorCode::InvalidData)?,
             ];
 
             self.msg_len = u16::from_le_bytes(msg_len);
@@ -302,7 +302,7 @@ impl BtpHdr {
     }
 
     /// Encode the header into a byte buffer.
-    pub fn encode(&self, resp_buf: &mut WriteBuf) -> Result<(), Error> {
+    pub fn encode(&self, resp_buf: &mut WriteBuf) -> Result<(), NetworkError> {
         trace!("[encode] {}", self);
 
         resp_buf.le_u8(self.flags.bits())?;
@@ -419,7 +419,7 @@ pub struct HandshakeReq {
 
 impl HandshakeReq {
     /// Create a new BTP handshake request from a byte iterator representing the raw BTP packet.
-    pub fn from<I>(msg: I) -> Result<Self, Error>
+    pub fn from<I>(msg: I) -> Result<Self, NetworkError>
     where
         I: Iterator<Item = u8>,
     {
@@ -451,27 +451,27 @@ impl HandshakeReq {
     }
 
     /// Decode a BTP handshake request from a byte iterator representing the data payload of a BTP Handshake request packet.
-    fn decode<I>(&mut self, mut msg: I) -> Result<(), Error>
+    fn decode<I>(&mut self, mut msg: I) -> Result<(), NetworkError>
     where
         I: Iterator<Item = u8>,
     {
         self.versions = u32::from_le_bytes([
-            msg.next().ok_or(ErrorCode::Invalid)?,
-            msg.next().ok_or(ErrorCode::Invalid)?,
-            msg.next().ok_or(ErrorCode::Invalid)?,
-            msg.next().ok_or(ErrorCode::Invalid)?,
+            msg.next().ok_or(NetworkErrorCode::InvalidData)?,
+            msg.next().ok_or(NetworkErrorCode::InvalidData)?,
+            msg.next().ok_or(NetworkErrorCode::InvalidData)?,
+            msg.next().ok_or(NetworkErrorCode::InvalidData)?,
         ]);
         self.mtu = u16::from_le_bytes([
-            msg.next().ok_or(ErrorCode::Invalid)?,
-            msg.next().ok_or(ErrorCode::Invalid)?,
+            msg.next().ok_or(NetworkErrorCode::InvalidData)?,
+            msg.next().ok_or(NetworkErrorCode::InvalidData)?,
         ]);
-        self.window_size = msg.next().ok_or(ErrorCode::Invalid)?;
+        self.window_size = msg.next().ok_or(NetworkErrorCode::InvalidData)?;
 
         Ok(())
     }
 
     /// Encode the BTP handshake request into a byte buffer.
-    pub fn encode(&self, resp_buf: &mut WriteBuf) -> Result<(), Error> {
+    pub fn encode(&self, resp_buf: &mut WriteBuf) -> Result<(), NetworkError> {
         resp_buf.le_u32(self.versions)?;
         resp_buf.le_u16(self.mtu)?;
         resp_buf.le_u8(self.window_size)?;
@@ -494,7 +494,7 @@ pub struct HandshakeResp {
 
 impl HandshakeResp {
     /// Create a new BTP handshake response from a byte iterator representing the raw BTP packet.
-    pub fn from<I>(msg: I) -> Result<Self, Error>
+    pub fn from<I>(msg: I) -> Result<Self, NetworkError>
     where
         I: Iterator<Item = u8>,
     {
@@ -506,22 +506,22 @@ impl HandshakeResp {
     }
 
     /// Decode a BTP handshake response from a byte iterator representing the data payload of a BTP Handshake response packet.
-    fn decode<I>(&mut self, mut msg: I) -> Result<(), Error>
+    fn decode<I>(&mut self, mut msg: I) -> Result<(), NetworkError>
     where
         I: Iterator<Item = u8>,
     {
-        self.version = msg.next().ok_or(ErrorCode::Invalid)?;
+        self.version = msg.next().ok_or(NetworkErrorCode::InvalidData)?;
         self.mtu = u16::from_le_bytes([
-            msg.next().ok_or(ErrorCode::Invalid)?,
-            msg.next().ok_or(ErrorCode::Invalid)?,
+            msg.next().ok_or(NetworkErrorCode::InvalidData)?,
+            msg.next().ok_or(NetworkErrorCode::InvalidData)?,
         ]);
-        self.window_size = msg.next().ok_or(ErrorCode::Invalid)?;
+        self.window_size = msg.next().ok_or(NetworkErrorCode::InvalidData)?;
 
         Ok(())
     }
 
     /// Encode the BTP handshake response into a byte buffer.
-    pub fn encode(&self, resp_buf: &mut WriteBuf) -> Result<(), Error> {
+    pub fn encode(&self, resp_buf: &mut WriteBuf) -> Result<(), NetworkError> {
         resp_buf.le_u8(self.version)?;
         resp_buf.le_u16(self.mtu)?;
         resp_buf.le_u8(self.window_size)?;

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -21,12 +21,14 @@ use core::pin::pin;
 
 pub use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, SocketAddrV6};
 
-use crate::error::{Error, ErrorCode};
 use crate::fabric::Fabric;
 use crate::utils::futures::{select, Either};
 use crate::utils::sync::MaybeSend;
 
+pub use error::{NetworkError, NetworkErrorCode};
+
 pub mod btp;
+mod error;
 pub mod mdns;
 pub mod tcp;
 pub mod udp;
@@ -277,19 +279,25 @@ impl defmt::Format for Address {
 pub trait NetworkSend: MaybeSend {
     /// Send a Matter packet represented as a sequence of bytes (`data`) to the specified address.
     ///
-    /// Might return an error if the address is not supported, or if there is a general error on the network interface.
+    /// An error means that this one packet was not sent, e.g. because the address is of a
+    /// kind the network does not serve, or the peer's network is not reachable. The
+    /// transport logs it and goes on.
     fn send_to(
         &mut self,
         data: &[u8],
         addr: Address,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend;
 }
 
 impl<T> NetworkSend for &mut T
 where
     T: NetworkSend,
 {
-    fn send_to(&mut self, data: &[u8], addr: Address) -> impl Future<Output = Result<(), Error>> {
+    fn send_to(
+        &mut self,
+        data: &[u8],
+        addr: Address,
+    ) -> impl Future<Output = Result<(), NetworkError>> {
         (*self).send_to(data, addr)
     }
 }
@@ -309,19 +317,19 @@ pub trait NetworkReceive: MaybeSend {
     /// Must be cancel-safe: dropping the future before it completes loses no packet.
     /// [`ChainedNetwork`] drops it as often as [`recv_from`](Self::recv_from).
     ///
-    /// Might return an error if there is a general error on the network interface.
-    fn wait_available(&mut self) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    /// An error means that the network cannot receive anymore: it ends the transport.
+    fn wait_available(&mut self) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend;
 
     /// Receive a single data packet from the network.
     ///
     /// Must be cancel-safe: dropping the future before it completes loses no packet.
     /// [`ChainedNetwork`] drops it when its other network has a packet first.
     ///
-    /// Might return an error if there is a general error on the network interface.
+    /// An error means that the network cannot receive anymore: it ends the transport.
     fn recv_from(
         &mut self,
         buffer: &mut [u8],
-    ) -> impl Future<Output = Result<(usize, Address), Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<(usize, Address), NetworkError>> + MaybeSend;
 
     /// Wait until either an incoming packet is available (`Ok(None)`) or a
     /// connection-oriented peer has closed (`Ok(Some(addr))`).
@@ -334,7 +342,7 @@ pub trait NetworkReceive: MaybeSend {
     /// must not lose a packet or a closed-peer notification.
     fn wait_available_or_closed(
         &mut self,
-    ) -> impl Future<Output = Result<Option<Address>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Option<Address>, NetworkError>> + MaybeSend {
         async {
             self.wait_available().await?;
             Ok(None)
@@ -346,18 +354,20 @@ impl<T> NetworkReceive for &mut T
 where
     T: NetworkReceive,
 {
-    fn wait_available(&mut self) -> impl Future<Output = Result<(), Error>> {
+    fn wait_available(&mut self) -> impl Future<Output = Result<(), NetworkError>> {
         (*self).wait_available()
     }
 
     fn recv_from(
         &mut self,
         buffer: &mut [u8],
-    ) -> impl Future<Output = Result<(usize, Address), Error>> {
+    ) -> impl Future<Output = Result<(usize, Address), NetworkError>> {
         (*self).recv_from(buffer)
     }
 
-    fn wait_available_or_closed(&mut self) -> impl Future<Output = Result<Option<Address>, Error>> {
+    fn wait_available_or_closed(
+        &mut self,
+    ) -> impl Future<Output = Result<Option<Address>, NetworkError>> {
         (*self).wait_available_or_closed()
     }
 }
@@ -367,27 +377,28 @@ where
 /// This is used for listening to groupcast messages
 pub trait NetworkMulticast: MaybeSend {
     /// Join a multicast group with the specified address.
-    fn join(&mut self, addr: IpAddr) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    fn join(&mut self, addr: IpAddr) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend;
 
     /// Leave a multicast group with the specified address.
-    fn leave(&mut self, addr: IpAddr) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    fn leave(&mut self, addr: IpAddr)
+        -> impl Future<Output = Result<(), NetworkError>> + MaybeSend;
 }
 
 impl<T> NetworkMulticast for &mut T
 where
     T: NetworkMulticast,
 {
-    fn join(&mut self, addr: IpAddr) -> impl Future<Output = Result<(), Error>> {
+    fn join(&mut self, addr: IpAddr) -> impl Future<Output = Result<(), NetworkError>> {
         (*self).join(addr)
     }
 
-    fn leave(&mut self, addr: IpAddr) -> impl Future<Output = Result<(), Error>> {
+    fn leave(&mut self, addr: IpAddr) -> impl Future<Output = Result<(), NetworkError>> {
         (*self).leave(addr)
     }
 }
 
 /// A network implementation that does not support any network communication:
-/// - Trying to send a packet always results in a `ErrorCode::NoNetworkInterface` error.
+/// - Trying to send a packet always results in a `NetworkErrorCode::NoNetworkInterface` error.
 /// - Trying to wait/receive a packet pends forever.
 /// - Joining/leaving multicast groups is a no-op that always succeeds.
 ///
@@ -395,27 +406,27 @@ where
 pub struct NoNetwork;
 
 impl NetworkSend for NoNetwork {
-    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), Error> {
-        Err(ErrorCode::NoNetworkInterface.into())
+    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), NetworkError> {
+        Err(NetworkErrorCode::NoNetworkInterface.into())
     }
 }
 
 impl NetworkReceive for NoNetwork {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         core::future::pending().await
     }
 
-    async fn recv_from(&mut self, _buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, _buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         core::future::pending().await
     }
 }
 
 impl NetworkMulticast for NoNetwork {
-    async fn join(&mut self, _addr: IpAddr) -> Result<(), Error> {
+    async fn join(&mut self, _addr: IpAddr) -> Result<(), NetworkError> {
         Ok(())
     }
 
-    async fn leave(&mut self, _addr: IpAddr) -> Result<(), Error> {
+    async fn leave(&mut self, _addr: IpAddr) -> Result<(), NetworkError> {
         Ok(())
     }
 }
@@ -428,7 +439,7 @@ pub enum EitherNetwork<A, B> {
 }
 
 impl<A: NetworkSend, B: NetworkSend> NetworkSend for EitherNetwork<A, B> {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
         match self {
             Self::First(net) => net.send_to(data, addr).await,
             Self::Second(net) => net.send_to(data, addr).await,
@@ -437,21 +448,21 @@ impl<A: NetworkSend, B: NetworkSend> NetworkSend for EitherNetwork<A, B> {
 }
 
 impl<A: NetworkReceive, B: NetworkReceive> NetworkReceive for EitherNetwork<A, B> {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         match self {
             Self::First(net) => net.wait_available().await,
             Self::Second(net) => net.wait_available().await,
         }
     }
 
-    async fn wait_available_or_closed(&mut self) -> Result<Option<Address>, Error> {
+    async fn wait_available_or_closed(&mut self) -> Result<Option<Address>, NetworkError> {
         match self {
             Self::First(net) => net.wait_available_or_closed().await,
             Self::Second(net) => net.wait_available_or_closed().await,
         }
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         match self {
             Self::First(net) => net.recv_from(buffer).await,
             Self::Second(net) => net.recv_from(buffer).await,
@@ -508,7 +519,7 @@ where
     T: NetworkReceive,
     F: MaybeSend,
 {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         let mut first = pin!(self.handler.wait_available());
         let mut second = pin!(self.next.wait_available());
 
@@ -517,7 +528,7 @@ where
         }
     }
 
-    async fn wait_available_or_closed(&mut self) -> Result<Option<Address>, Error> {
+    async fn wait_available_or_closed(&mut self) -> Result<Option<Address>, NetworkError> {
         let mut first = pin!(self.handler.wait_available_or_closed());
         let mut second = pin!(self.next.wait_available_or_closed());
 
@@ -526,7 +537,7 @@ where
         }
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         // Receive from one network, and switch to the other once that one has a packet
         // first: the packet of a network may also be gone before it is received
         // (e.g. that network was reset)
@@ -562,7 +573,7 @@ where
     T: NetworkSend,
     F: Fn(&Address) -> bool + MaybeSend,
 {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
         if (self.handler_can_send)(&addr) {
             self.handler.send_to(data, addr).await
         } else {
@@ -577,12 +588,12 @@ where
     T: NetworkMulticast,
     F: MaybeSend,
 {
-    async fn join(&mut self, addr: IpAddr) -> Result<(), Error> {
+    async fn join(&mut self, addr: IpAddr) -> Result<(), NetworkError> {
         self.handler.join(addr).await?;
         self.next.join(addr).await
     }
 
-    async fn leave(&mut self, addr: IpAddr) -> Result<(), Error> {
+    async fn leave(&mut self, addr: IpAddr) -> Result<(), NetworkError> {
         self.handler.leave(addr).await?;
         self.next.leave(addr).await
     }
@@ -600,11 +611,14 @@ mod tests {
     struct Gone;
 
     impl NetworkReceive for Gone {
-        async fn wait_available(&mut self) -> Result<(), Error> {
+        async fn wait_available(&mut self) -> Result<(), NetworkError> {
             Ok(())
         }
 
-        async fn recv_from(&mut self, _buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+        async fn recv_from(
+            &mut self,
+            _buffer: &mut [u8],
+        ) -> Result<(usize, Address), NetworkError> {
             core::future::pending().await
         }
     }
@@ -613,7 +627,7 @@ mod tests {
     struct One(Option<[u8; 3]>);
 
     impl NetworkReceive for One {
-        async fn wait_available(&mut self) -> Result<(), Error> {
+        async fn wait_available(&mut self) -> Result<(), NetworkError> {
             if self.0.is_none() {
                 core::future::pending::<()>().await;
             }
@@ -621,7 +635,7 @@ mod tests {
             Ok(())
         }
 
-        async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+        async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
             self.wait_available().await?;
 
             let packet = unwrap!(self.0.take());
@@ -635,11 +649,14 @@ mod tests {
     struct Failing;
 
     impl NetworkReceive for Failing {
-        async fn wait_available(&mut self) -> Result<(), Error> {
-            Err(ErrorCode::NoNetworkInterface.into())
+        async fn wait_available(&mut self) -> Result<(), NetworkError> {
+            Err(NetworkErrorCode::NoNetworkInterface.into())
         }
 
-        async fn recv_from(&mut self, _buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+        async fn recv_from(
+            &mut self,
+            _buffer: &mut [u8],
+        ) -> Result<(usize, Address), NetworkError> {
             core::future::pending().await
         }
     }

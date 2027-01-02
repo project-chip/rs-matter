@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -27,9 +27,10 @@ use core::borrow::Borrow;
 
 use num_derive::FromPrimitive;
 
-use crate::error::{Error, ErrorCode};
+use crate::error::{TransportError, TransportErrorCode};
 use crate::exchange::MessageMeta;
 use crate::tlv::{FromTLV, ToTLV};
+use crate::utils::error::BufferError;
 use crate::utils::storage::{ReadBuf, WriteBuf};
 
 /* Secure Channel protocol ID as per the Matter Spec */
@@ -122,7 +123,7 @@ pub fn sc_write(
     wb: &mut WriteBuf,
     status_code: SCStatusCodes,
     payload: &[u8],
-) -> Result<Option<MessageMeta>, Error> {
+) -> Result<Option<MessageMeta>, BufferError> {
     status_code.as_report(payload).write(wb)?;
 
     Ok(Some(
@@ -200,20 +201,24 @@ pub struct StatusReport<'a> {
 }
 
 impl<'a> StatusReport<'a> {
-    pub fn read<T>(pb: &'a mut ReadBuf<T>) -> Result<Self, Error>
+    pub fn read<T>(pb: &'a mut ReadBuf<T>) -> Result<Self, TransportError>
     where
         T: Borrow<[u8]>,
     {
+        // The caller has received the report over its exchange, and a report that is
+        // too short is a message it cannot use
+        let invalid = |e: BufferError| e.convert(TransportErrorCode::InvalidMessage);
+
         Ok(Self {
-            general_code: num::FromPrimitive::from_u16(pb.le_u16()?)
-                .ok_or(ErrorCode::InvalidOpcode)?,
-            proto_id: pb.le_u32()?,
-            proto_code: pb.le_u16()?,
+            general_code: num::FromPrimitive::from_u16(pb.le_u16().map_err(invalid)?)
+                .ok_or(TransportErrorCode::InvalidMessage)?,
+            proto_id: pb.le_u32().map_err(invalid)?,
+            proto_code: pb.le_u16().map_err(invalid)?,
             proto_data: pb.as_slice(),
         })
     }
 
-    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), Error> {
+    pub fn write(&self, wb: &mut WriteBuf) -> Result<(), BufferError> {
         wb.le_u16(self.general_code as u16)?;
         wb.le_u32(self.proto_id)?;
         wb.le_u16(self.proto_code)?;

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -306,7 +306,7 @@ impl<
     > TransportRun for TcpNetwork<'_, L, N, SLOTS, TX>
 {
     async fn run_transport(&self) -> Result<(), Error> {
-        self.run().await
+        Ok(self.run().await?)
     }
 }
 
@@ -897,7 +897,7 @@ async fn read_onoff(exchange: Exchange<'_>) -> Result<bool, Error> {
     // retransmit loop, response parsing, status-to-error conversion,
     // and chunk drain (trailing StatusResponse) are all baked into
     // the codegen-emitted `on_off_on_off_read`.
-    exchange.on_off().on_off_read(1).await
+    Ok(exchange.on_off().on_off_read(1).await?)
 }
 
 async fn read_vendor_name_with_timeout(

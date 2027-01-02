@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -138,7 +138,7 @@ fn test_subscription_survives_reboot() {
             exchange
                 .send_with(|_, wb| {
                     StatusResp::write(wb, ImStatusCode::Success)?;
-                    Ok(Some(OpCode::StatusResponse.into()))
+                    Ok::<_, rs_matter::error::Error>(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
             Ok::<_, rs_matter::error::Error>(opcode)

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -96,7 +96,7 @@ pub async fn complete_with_status(
     payload: &[u8],
 ) -> Result<(), Error> {
     exchange
-        .send_with(|_, wb| sc_write(wb, status_code, payload))
+        .send_with(|_, wb| Ok(sc_write(wb, status_code, payload)?))
         .await
 }
 
@@ -264,7 +264,9 @@ impl<'a, M: ScHost, C: Crypto, N: AttrChangeNotifier, H: AsyncScHandler>
 /// does not retransmit it while a long computation blocks the executor.
 async fn acknowledge_and_flush(exchange: &mut Exchange<'_>) -> Result<(), Error> {
     exchange.acknowledge().await?;
-    exchange.flush().await
+    exchange.flush().await?;
+
+    Ok(())
 }
 
 /// Check the opcode of the received message like [`check_opcode`], additionally
@@ -360,8 +362,8 @@ mod tests {
             &self,
             _f: &mut dyn FnMut(
                 crate::transport::network::MatterLocalService,
-            ) -> Result<(), crate::error::Error>,
-        ) -> Result<(), crate::error::Error> {
+            ) -> Result<(), crate::transport::network::NetworkError>,
+        ) -> Result<(), crate::transport::network::NetworkError> {
             unimplemented!()
         }
 

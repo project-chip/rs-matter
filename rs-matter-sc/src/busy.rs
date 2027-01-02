@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -61,11 +61,11 @@ impl BusySecureChannel {
             OpCode::PBKDFParamRequest | OpCode::CASESigma1 => {
                 exchange
                     .send_with(|_, wb| {
-                        sc_write(
+                        Ok(sc_write(
                             wb,
                             SCStatusCodes::Busy,
                             &u16::to_le_bytes(Self::BUSY_RETRY_DELAY_MS),
-                        )
+                        )?)
                     })
                     .await
             }

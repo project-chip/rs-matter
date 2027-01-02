@@ -253,10 +253,10 @@ fn run_wifi(connection: Connection, adapter: Option<String>) -> Result<(), Error
         let mut bluetooth = pin!(async {
             #[cfg(feature = "bluer")]
             if bluer_backend {
-                return bluetooth_bluer.as_mut().await;
+                return Ok(bluetooth_bluer.as_mut().await?);
             }
 
-            bluetooth_bluez.as_mut().await
+            Ok(bluetooth_bluez.as_mut().await?)
         });
 
         let mut transport = pin!(matter.run(&crypto, &btp, &btp, NoNetwork));
@@ -366,13 +366,12 @@ fn run_thread(connection: Connection, adapter: Option<String>) -> Result<(), Err
 
         let adv_data = AdvData::new(&TEST_DEV_DET, matter.dev_comm().discriminator());
 
-        let mut bluetooth = pin!(bluez::run_peripheral(
-            &connection,
-            adapter.as_deref(),
-            "MT",
-            &adv_data,
-            &btp,
-        ));
+        let mut bluetooth = pin!(async {
+            let result =
+                bluez::run_peripheral(&connection, adapter.as_deref(), "MT", &adv_data, &btp).await;
+
+            Ok(result?)
+        });
 
         let mut transport = pin!(matter.run(&crypto, &btp, &btp, NoNetwork));
         let mut prov = pin!(async {

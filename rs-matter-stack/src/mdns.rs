@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -125,7 +125,7 @@ impl Mdns for BuiltinMdns {
 
         let hostname = hostname(mac);
 
-        BuiltinMdns::run(
+        Ok(BuiltinMdns::run(
             self,
             send,
             recv,
@@ -139,7 +139,7 @@ impl Mdns for BuiltinMdns {
             matter,
             crypto,
         )
-        .await
+        .await?)
     }
 }
 
@@ -198,25 +198,26 @@ impl<const N: usize> Mdns for SharedMdns<'_, '_, N> {
 
         let hostname = hostname(mac);
 
-        turn.run(
-            send,
-            recv,
-            &Host {
-                hostname: &hostname,
-                ip: ipv4,
-                ipv6,
-            },
-            Some(ipv4),
-            Some(interface),
-            crypto,
-        )
-        .await
+        Ok(turn
+            .run(
+                send,
+                recv,
+                &Host {
+                    hostname: &hostname,
+                    ip: ipv4,
+                    ipv6,
+                },
+                Some(ipv4),
+                Some(interface),
+                crypto,
+            )
+            .await?)
     }
 }
 
 #[cfg(feature = "zbus")]
 impl Mdns for rs_matter_transport::network::mdns::avahi::AvahiMdns {
-    fn run<C, S>(
+    async fn run<C, S>(
         &mut self,
         matter: &Matter<'_>,
         _crypto: &C,
@@ -225,18 +226,18 @@ impl Mdns for rs_matter_transport::network::mdns::avahi::AvahiMdns {
         _ipv4: Ipv4Addr,
         _ipv6: &[Ipv6Addr],
         _interface: u32,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> Result<(), Error>
     where
         C: Crypto,
         S: NetStack,
     {
-        Self::run(self, matter)
+        Ok(Self::run(self, matter).await?)
     }
 }
 
 #[cfg(feature = "zbus")]
 impl Mdns for rs_matter_transport::network::mdns::resolve::ResolveMdns {
-    fn run<C, S>(
+    async fn run<C, S>(
         &mut self,
         matter: &Matter<'_>,
         _crypto: &C,
@@ -245,18 +246,18 @@ impl Mdns for rs_matter_transport::network::mdns::resolve::ResolveMdns {
         _ipv4: Ipv4Addr,
         _ipv6: &[Ipv6Addr],
         _interface: u32,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> Result<(), Error>
     where
         C: Crypto,
         S: NetStack,
     {
-        Self::run(self, matter)
+        Ok(Self::run(self, matter).await?)
     }
 }
 
 #[cfg(feature = "zeroconf")]
 impl Mdns for rs_matter_transport::network::mdns::zeroconf::ZeroconfMdns {
-    fn run<C, S>(
+    async fn run<C, S>(
         &mut self,
         matter: &Matter<'_>,
         _crypto: &C,
@@ -265,12 +266,12 @@ impl Mdns for rs_matter_transport::network::mdns::zeroconf::ZeroconfMdns {
         _ipv4: Ipv4Addr,
         _ipv6: &[Ipv6Addr],
         _interface: u32,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> Result<(), Error>
     where
         C: Crypto,
         S: NetStack,
     {
-        Self::run(self, matter)
+        Ok(Self::run(self, matter).await?)
     }
 }
 
@@ -291,7 +292,7 @@ impl Mdns for rs_matter_transport::network::mdns::astro::AstroMdns {
         C: Crypto,
         S: NetStack,
     {
-        Self::run(self, matter).await
+        Ok(Self::run(self, matter).await?)
     }
 }
 

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -27,7 +27,7 @@ use async_io::Async;
 use socket2::{Domain, Protocol, Socket, Type};
 
 use rs_matter_transport::network::mdns::MDNS_PORT;
-use rs_matter_transport::network::NetworkMulticast;
+use rs_matter_transport::network::{NetworkError, NetworkMulticast};
 use rs_matter_utils::error::Error;
 use rs_matter_utils::sync::MaybeSend;
 
@@ -101,6 +101,7 @@ mod tcp {
 
     use crate::net::NetTcpStack;
     use crate::tcp::{TcpConfig, TcpNetwork, TcpNetworkBuffers, TcpNetworkSockets};
+    use rs_matter_transport::network::NetworkError;
     use rs_matter_utils::error::Error;
 
     /// An `async-io` TCP listener, usable with [`TcpNetwork`].
@@ -138,11 +139,11 @@ mod tcp {
     impl TcpNetworkSockets for StdTcpListener {
         type Socket = Async<TcpStream>;
 
-        async fn accept(&self) -> Result<(SocketAddr, Self::Socket), Error> {
+        async fn accept(&self) -> Result<(SocketAddr, Self::Socket), NetworkError> {
             TcpNetworkSockets::accept(&self.0).await
         }
 
-        async fn connect(&self, addr: SocketAddr) -> Result<Self::Socket, Error> {
+        async fn connect(&self, addr: SocketAddr) -> Result<Self::Socket, NetworkError> {
             TcpNetworkSockets::connect(&self.0, addr).await
         }
     }
@@ -166,7 +167,7 @@ mod tcp {
 
         async fn bind(&self, addr: SocketAddr) -> Result<Self::Tcp<'_>, Error> {
             let listener = StdTcpListener::bind(addr)?;
-            TcpNetwork::new(listener, self.buffers, self.config)
+            Ok(TcpNetwork::new(listener, self.buffers, self.config)?)
         }
 
         fn supports_client(&self) -> bool {
@@ -241,7 +242,7 @@ impl NetSocket for StdNetSocket {
 pub struct StdNetMulticast<'a>(&'a StdNetSocket);
 
 impl NetworkMulticast for StdNetMulticast<'_> {
-    async fn join(&mut self, addr: IpAddr) -> Result<(), Error> {
+    async fn join(&mut self, addr: IpAddr) -> Result<(), NetworkError> {
         let socket = self.0.socket.get_ref();
 
         match addr {
@@ -252,7 +253,7 @@ impl NetworkMulticast for StdNetMulticast<'_> {
         Ok(())
     }
 
-    async fn leave(&mut self, addr: IpAddr) -> Result<(), Error> {
+    async fn leave(&mut self, addr: IpAddr) -> Result<(), NetworkError> {
         let socket = self.0.socket.get_ref();
 
         match addr {

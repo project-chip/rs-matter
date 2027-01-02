@@ -22,9 +22,9 @@ use core::pin::pin;
 
 use session::{BTP_ACK_SEND_TIMEOUT_SECS, BTP_CONN_IDLE_TIMEOUT_SECS};
 
-use crate::error::{Error, ErrorCode};
 use crate::network::btp::session::Session;
 use crate::network::{Address, BtAddr, NetworkReceive, NetworkSend, MAX_TX_PACKET_SIZE};
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::futures::{select, Either};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
@@ -200,7 +200,7 @@ impl Btp {
         gatt_mtu: Option<u16>,
         addr: BtAddr,
         data: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         self.inner.lock(|inner| {
             inner.process_incoming(gatt_mtu, addr, data)?;
 
@@ -233,7 +233,11 @@ impl Btp {
     ///   The prepared packet data will be written to the provided `buf` buffer.
     /// - `Ok(0)` if there is no data to be sent to the peer at the moment.
     /// - `Err` if there was an error during processing the outgoing data.
-    pub fn process_outgoing(&self, gatt_mtu: Option<u16>, buf: &mut [u8]) -> Result<usize, Error> {
+    pub fn process_outgoing(
+        &self,
+        gatt_mtu: Option<u16>,
+        buf: &mut [u8],
+    ) -> Result<usize, NetworkError> {
         self.inner.lock(|inner| {
             let len = inner.process_outgoing(gatt_mtu, buf)?;
 
@@ -261,7 +265,7 @@ impl Btp {
     }
 
     /// Wait until there is at least one Matter (a.k.a. BTP SDU) packet available for consumption.
-    pub async fn wait_available(&self) -> Result<(), Error> {
+    pub async fn wait_available(&self) -> Result<(), NetworkError> {
         loop {
             let available = self.inner.lock(|inner| inner.available());
 
@@ -279,7 +283,7 @@ impl Btp {
     ///
     /// If there is no packet available, this method will block asynchronously until a packet is available.
     /// Returns the size of the received packet, as well as the address of the BLE peer from where the packet originates.
-    pub async fn recv(&self, buf: &mut [u8]) -> Result<(usize, BtAddr), Error> {
+    pub async fn recv(&self, buf: &mut [u8]) -> Result<(usize, BtAddr), NetworkError> {
         loop {
             let result = self.inner.lock(|inner| {
                 let result = inner.recv(buf)?;
@@ -288,7 +292,7 @@ impl Btp {
                     self.outg_notif.notify();
                 }
 
-                Ok::<_, Error>(result)
+                Ok::<_, NetworkError>(result)
             })?;
 
             if let Some(result) = result {
@@ -308,13 +312,13 @@ impl Btp {
         &'a self,
         data: &'a [u8],
         addr: BtAddr,
-    ) -> impl Future<Output = Result<(), Error>> + 'a {
+    ) -> impl Future<Output = Result<(), NetworkError>> + 'a {
         self.send_to_addr(data, Some(addr))
     }
 
     /// As [`Btp::send`], failing with `NoNetworkInterface` when there is no peer address.
-    async fn send_to_addr(&self, data: &[u8], addr: Option<BtAddr>) -> Result<(), Error> {
-        let addr = addr.ok_or(ErrorCode::NoNetworkInterface)?;
+    async fn send_to_addr(&self, data: &[u8], addr: Option<BtAddr>) -> Result<(), NetworkError> {
+        let addr = addr.ok_or(NetworkErrorCode::NoNetworkInterface)?;
 
         let timeout_secs = self.inner.lock(|inner| inner.conn_idle_timeout_secs);
         let mut timeout = pin!(Timer::after_secs(timeout_secs as u64));
@@ -327,7 +331,7 @@ impl Btp {
                     self.outg_notif.notify();
                 }
 
-                Ok::<_, Error>(sent)
+                Ok::<_, NetworkError>(sent)
             })?;
 
             if sent {
@@ -342,7 +346,7 @@ impl Btp {
 
                 self.inner.lock(|inner| inner.outgoing_sdu.reset());
 
-                break Err(ErrorCode::TxTimeout.into());
+                break Err(NetworkErrorCode::ResourceExhausted.into());
             }
         }
     }
@@ -355,17 +359,21 @@ impl Default for Btp {
 }
 
 impl NetworkSend for &Btp {
-    fn send_to(&mut self, data: &[u8], addr: Address) -> impl Future<Output = Result<(), Error>> {
+    fn send_to(
+        &mut self,
+        data: &[u8],
+        addr: Address,
+    ) -> impl Future<Output = Result<(), NetworkError>> {
         (*self).send_to_addr(data, addr.btp())
     }
 }
 
 impl NetworkReceive for &Btp {
-    fn wait_available(&mut self) -> impl Future<Output = Result<(), Error>> {
+    fn wait_available(&mut self) -> impl Future<Output = Result<(), NetworkError>> {
         (*self).wait_available()
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         (*self)
             .recv(buffer)
             .await
@@ -374,17 +382,17 @@ impl NetworkReceive for &Btp {
 }
 
 impl NetworkSend for Btp {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
         (&*self).send_to(data, addr).await
     }
 }
 
 impl NetworkReceive for Btp {
-    fn wait_available(&mut self) -> impl Future<Output = Result<(), Error>> {
+    fn wait_available(&mut self) -> impl Future<Output = Result<(), NetworkError>> {
         (*self).wait_available()
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         (&*self).recv_from(buffer).await
     }
 }
@@ -445,7 +453,7 @@ impl BtpInner {
         gatt_mtu: Option<u16>,
         addr: BtAddr,
         data: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         if self.session.is_initiator() {
             return self.session.process_rx(gatt_mtu, addr, data);
         }
@@ -471,7 +479,11 @@ impl BtpInner {
     }
 
     /// Process outgoing data and prepare it to be sent to the peer.
-    fn process_outgoing(&mut self, gatt_mtu: Option<u16>, buf: &mut [u8]) -> Result<usize, Error> {
+    fn process_outgoing(
+        &mut self,
+        gatt_mtu: Option<u16>,
+        buf: &mut [u8],
+    ) -> Result<usize, NetworkError> {
         let len = self.session.prep_tx_handshake(gatt_mtu, buf)?;
         if len > 0 {
             return Ok(len);
@@ -527,7 +539,7 @@ impl BtpInner {
     ///
     /// Returns the size of the received packet, as well as the address of the BLE peer from where the packet originates,
     /// or 0 if there is no packet available for reception.
-    fn recv(&mut self, buf: &mut [u8]) -> Result<Option<(usize, BtAddr)>, Error> {
+    fn recv(&mut self, buf: &mut [u8]) -> Result<Option<(usize, BtAddr)>, NetworkError> {
         if self.session.message_available() {
             let len = self.session.fetch_message(buf)?;
 
@@ -542,9 +554,9 @@ impl BtpInner {
     /// Returns `Ok(true)` if the packet was successfully buffered for sending,
     /// `Ok(false)` if there is already an outgoing packet being buffered (i.e. the caller should retry later),
     /// or an error if there was an error during buffering the packet for sending.
-    fn send(&mut self, data: &[u8], addr: BtAddr) -> Result<bool, Error> {
+    fn send(&mut self, data: &[u8], addr: BtAddr) -> Result<bool, NetworkError> {
         if data.is_empty() || data.len() > MAX_TX_PACKET_SIZE {
-            Err(ErrorCode::InvalidArgument.into())
+            Err(NetworkErrorCode::BufferTooSmall.into())
         } else if self.outgoing_sdu.buf.is_empty() {
             self.outgoing_sdu.address = addr;
             self.outgoing_sdu.buf_offset = 0;
@@ -648,7 +660,7 @@ mod test {
         send(&btp, &[1, 2, 3]);
 
         let err = block_on(btp.send(&[4, 5, 6], PEER_ADDR)).unwrap_err();
-        assert!(matches!(err.code(), ErrorCode::TxTimeout));
+        assert!(matches!(err.code(), NetworkErrorCode::ResourceExhausted));
 
         send(&btp, &[7, 8, 9]);
     }

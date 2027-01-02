@@ -65,7 +65,9 @@ use rs_matter_transport::network::mdns::builtin::BuiltinMdns;
 use rs_matter_transport::network::mdns::{
     MDNS_IPV4_BROADCAST_ADDR, MDNS_IPV6_BROADCAST_ADDR, MDNS_PORT,
 };
-use rs_matter_transport::network::{Address, NetworkMulticast, NetworkSend, NoNetwork};
+use rs_matter_transport::network::{
+    Address, NetworkError, NetworkMulticast, NetworkSend, NoNetwork,
+};
 use rs_matter_utils::error::Error;
 use rs_matter_utils::futures::{select, yield_now, Either};
 use rs_matter_utils::init::InitMaybeUninit;
@@ -176,7 +178,7 @@ impl<'a> NetTcpStack for FakeTcpNetStack<'a> {
     ) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> + MaybeSend {
         assert_eq!(addr.port(), MATTER_PORT);
         self.log.event("tcp listener bound");
-        ready(TcpNetwork::new(NoTcp, self.buffers, &TcpConfig::new()))
+        ready(TcpNetwork::new(NoTcp, self.buffers, &TcpConfig::new()).map_err(|e| e.into()))
     }
 
     fn supports_client(&self) -> bool {
@@ -216,7 +218,7 @@ struct MockTcpRead<'a>(&'a MockTcpStream);
 struct MockTcpWrite<'a>(&'a MockTcpStream);
 
 impl TcpNetworkRead for MockTcpRead<'_> {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, NetworkError> {
         core::future::poll_fn(|cx| {
             let mut rx = self.0.rx.lock().unwrap();
             if rx.is_empty() {
@@ -235,7 +237,7 @@ impl TcpNetworkRead for MockTcpRead<'_> {
 }
 
 impl TcpNetworkWrite for MockTcpWrite<'_> {
-    async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, NetworkError> {
         self.0.tx.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
     }
@@ -249,7 +251,7 @@ impl TcpNetworkSocket for MockTcpStream {
         (MockTcpRead(self), MockTcpWrite(self))
     }
 
-    async fn close(&mut self) -> Result<(), Error> {
+    async fn close(&mut self) -> Result<(), NetworkError> {
         Ok(())
     }
 }
@@ -262,7 +264,7 @@ struct MockTcpListener {
 impl TcpNetworkSockets for MockTcpListener {
     type Socket = MockTcpStream;
 
-    async fn accept(&self) -> Result<(SocketAddr, Self::Socket), Error> {
+    async fn accept(&self) -> Result<(SocketAddr, Self::Socket), NetworkError> {
         let peer = self.peers.lock().unwrap().pop_front();
         match peer {
             Some(peer) => Ok(peer),
@@ -316,13 +318,16 @@ impl<'a> NetTcpStack for StreamTcpNetStack<'a> {
     ) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> + MaybeSend {
         assert_eq!(addr.port(), MATTER_PORT);
         self.log.event("tcp listener bound");
-        ready(TcpNetwork::new(
-            MockTcpListener {
-                peers: self.peers.clone(),
-            },
-            self.buffers,
-            &TcpConfig::new(),
-        ))
+        ready(
+            TcpNetwork::new(
+                MockTcpListener {
+                    peers: self.peers.clone(),
+                },
+                self.buffers,
+                &TcpConfig::new(),
+            )
+            .map_err(|e| e.into()),
+        )
     }
 }
 
@@ -352,7 +357,7 @@ impl<'a> NetSocket for FakeSocket<'a> {
 struct FakeHalf<'a>(&'a Log);
 
 impl NetworkSend for FakeHalf<'_> {
-    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         *self.0.sends.lock().unwrap() += 1;
 
         Ok(())
@@ -360,13 +365,13 @@ impl NetworkSend for FakeHalf<'_> {
 }
 
 impl NetworkMulticast for FakeHalf<'_> {
-    async fn join(&mut self, addr: IpAddr) -> Result<(), Error> {
+    async fn join(&mut self, addr: IpAddr) -> Result<(), NetworkError> {
         self.0.joins.lock().unwrap().push(addr);
 
         Ok(())
     }
 
-    async fn leave(&mut self, _addr: IpAddr) -> Result<(), Error> {
+    async fn leave(&mut self, _addr: IpAddr) -> Result<(), NetworkError> {
         Ok(())
     }
 }

@@ -260,7 +260,9 @@ impl Provider {
                         .software_version(software_version)?
                         .end()
                 })
-                .await
+                .await?;
+
+            Ok(())
         }
     }
 }

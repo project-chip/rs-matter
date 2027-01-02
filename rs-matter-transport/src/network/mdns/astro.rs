@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -27,9 +27,9 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
-use crate::error::{Error, ErrorCode};
 use crate::network::mdns::{DottedName, MdnsRemoteService};
 use crate::network::MatterLocalService;
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::futures::{select3, Coalesce};
 use crate::utils::storage;
 use crate::utils::timers::Timer;
@@ -65,7 +65,7 @@ impl AstroMdns {
     ///
     /// # Arguments
     /// - `matter`: A reference to the Matter instance to get mDNS services from.
-    pub async fn run(&mut self, node: &dyn TransportHost) -> Result<(), Error> {
+    pub async fn run(&mut self, node: &dyn TransportHost) -> Result<(), NetworkError> {
         let responder = node.transport().mdns_responder();
         let mut respond = core::pin::pin!(self.run_respond(node));
         let mut resolve = core::pin::pin!(Self::run_resolve(node, &responder));
@@ -77,7 +77,7 @@ impl AstroMdns {
     }
 
     /// Publish the local Matter services and keep them in sync with the stack.
-    async fn run_respond(&mut self, node: &dyn TransportHost) -> Result<(), Error> {
+    async fn run_respond(&mut self, node: &dyn TransportHost) -> Result<(), NetworkError> {
         loop {
             node.transport().wait_mdns().await;
 
@@ -105,7 +105,7 @@ impl AstroMdns {
     async fn run_resolve(
         node: &dyn TransportHost,
         responder: &MdnsResponder<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         loop {
             let service = responder.wait_resolve_request().await;
 
@@ -117,7 +117,7 @@ impl AstroMdns {
                 .browse()
                 .map_err(|e| {
                     error!("Failed to create service browser: {:?}", e);
-                    ErrorCode::MdnsError
+                    NetworkErrorCode::Platform
                 })?;
 
             while node.transport().mdns_resolve_in_flight() {
@@ -166,7 +166,7 @@ impl AstroMdns {
     async fn run_browse(
         node: &dyn TransportHost,
         responder: &MdnsResponder<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         loop {
             let query = responder.wait_browse_request().await;
 
@@ -174,7 +174,7 @@ impl AstroMdns {
                 .browse()
                 .map_err(|e| {
                     error!("Failed to create service browser: {:?}", e);
-                    ErrorCode::MdnsError
+                    NetworkErrorCode::Platform
                 })?;
 
             while node.transport().mdns_browse_in_flight() {
@@ -203,7 +203,7 @@ impl AstroMdns {
         &mut self,
         node: &dyn TransportHost,
         services: &HashSet<MatterLocalService>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         for service in services {
             if !self.services.contains_key(service) {
                 info!("Registering mDNS service: {:?}", service);
@@ -233,7 +233,7 @@ impl AstroMdns {
         &mut self,
         node: &dyn TransportHost,
         service: &MatterLocalService,
-    ) -> Result<RegisteredDnsService, Error> {
+    ) -> Result<RegisteredDnsService, NetworkError> {
         // Scratch buffer for expanding `MatterLocalService` into a `MdnsLocalService` view —
         // the strings (name, subtypes, TXT values) are formatted into this buffer.
         let mut buf = [0u8; 512];
@@ -260,7 +260,10 @@ impl AstroMdns {
             builder = builder.with_key_value(k.to_string(), v.to_string());
         }
 
-        let svc = builder.register().map_err(|_| ErrorCode::MdnsError)?;
+        let svc = builder.register().map_err(|e| {
+            error!("Failed to register mDNS service: {:?}", e);
+            NetworkErrorCode::Platform
+        })?;
 
         Ok(svc)
     }
@@ -337,7 +340,7 @@ mod tests {
     use futures_lite::future::{block_on, poll_once};
 
     use super::{link_local_scope_id, lookup};
-    use crate::error::ErrorCode;
+    use crate::error::TransportErrorCode;
     use crate::network::MatterRemoteService;
     use crate::Transport;
 
@@ -378,7 +381,10 @@ mod tests {
             assert!(poll_once(pending.as_mut()).await.is_none());
             ready.recv_timeout(limit).unwrap();
 
-            assert_eq!(request.await.unwrap_err().code(), ErrorCode::NotFound);
+            assert_eq!(
+                request.await.unwrap_err().code(),
+                TransportErrorCode::NotFound
+            );
             assert!(pending.await.is_none());
             release.send(()).unwrap();
         });

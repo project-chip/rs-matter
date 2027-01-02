@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -27,8 +27,8 @@ use core::net::{Ipv4Addr, SocketAddr};
 
 use rs_matter_transport::network::tcp::{NoTcp, TcpNetwork, TcpNetworkSockets};
 use rs_matter_transport::network::{
-    Address, ChainedNetwork, EitherNetwork, NetworkMulticast, NetworkReceive, NetworkSend,
-    NoNetwork,
+    Address, ChainedNetwork, EitherNetwork, NetworkError, NetworkMulticast, NetworkReceive,
+    NetworkSend, NoNetwork,
 };
 use rs_matter_utils::error::{Error, ErrorCode};
 use rs_matter_utils::sync::{MaybeSend, MaybeSendSync};
@@ -327,8 +327,8 @@ where
         self
     }
 
-    fn run(&self) -> impl Future<Output = Result<(), Error>> + MaybeSend {
-        TcpNetwork::run(self)
+    async fn run(&self) -> Result<(), Error> {
+        Ok(TcpNetwork::run(self).await?)
     }
 
     fn max_message_size(&self) -> usize {
@@ -406,17 +406,17 @@ impl NetTcp for NoTcpNetwork {
 }
 
 impl NetworkSend for NoTcpNetwork {
-    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         match *self {}
     }
 }
 
 impl NetworkReceive for NoTcpNetwork {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         match *self {}
     }
 
-    async fn recv_from(&mut self, _buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, _buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         match *self {}
     }
 }

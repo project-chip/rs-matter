@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -23,7 +23,7 @@
 //! The length does not include the 4-octet header itself. The minimum length
 //! of a Matter message is greater than zero.
 
-use crate::error::{Error, ErrorCode};
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec as StorageVec;
 
@@ -31,9 +31,9 @@ use crate::utils::storage::Vec as StorageVec;
 pub const FRAME_HDR_LEN: usize = 4;
 
 /// Encode a 4-byte little-endian Matter TCP frame length header for the given payload length.
-pub fn encode_frame_header(payload_len: usize) -> Result<[u8; FRAME_HDR_LEN], Error> {
+pub fn encode_frame_header(payload_len: usize) -> Result<[u8; FRAME_HDR_LEN], NetworkError> {
     if payload_len > u32::MAX as usize {
-        return Err(ErrorCode::BufferTooSmall.into());
+        return Err(NetworkErrorCode::BufferTooSmall.into());
     }
     Ok((payload_len as u32).to_le_bytes())
 }
@@ -45,10 +45,10 @@ pub fn encode_frame_header(payload_len: usize) -> Result<[u8; FRAME_HDR_LEN], Er
 pub fn parse_frame_header(
     hdr: &[u8; FRAME_HDR_LEN],
     max_payload_len: usize,
-) -> Result<usize, Error> {
+) -> Result<usize, NetworkError> {
     let len = u32::from_le_bytes(*hdr) as usize;
     if len > max_payload_len {
-        return Err(ErrorCode::InvalidData.into());
+        return Err(NetworkErrorCode::InvalidData.into());
     }
     Ok(len)
 }
@@ -59,14 +59,17 @@ pub fn parse_frame_header(
 /// - `Ok(Some(msg_len))` if a valid header and the full payload are present in `buf`.
 /// - `Ok(None)` if more data is needed (partial header or partial payload).
 /// - `Err(...)` if the frame header is present but invalid (exceeds `max_payload_len`).
-pub fn check_frame_slice(buf: &[u8], max_payload_len: usize) -> Result<Option<usize>, Error> {
+pub fn check_frame_slice(
+    buf: &[u8],
+    max_payload_len: usize,
+) -> Result<Option<usize>, NetworkError> {
     if buf.len() < FRAME_HDR_LEN {
         return Ok(None);
     }
 
     let hdr: &[u8; FRAME_HDR_LEN] = buf[..FRAME_HDR_LEN]
         .try_into()
-        .map_err(|_| ErrorCode::InvalidData)?;
+        .map_err(|_| NetworkErrorCode::InvalidData)?;
     let msg_len = parse_frame_header(hdr, max_payload_len)?;
 
     if buf.len().saturating_sub(FRAME_HDR_LEN) >= msg_len {
@@ -121,32 +124,32 @@ impl<const N: usize> Frame<N> {
 
     /// Advance the accumulator by `count` bytes previously written into [`Self::next_read_buf_mut`].
     ///
-    /// Returns `Err(ErrorCode::InvalidData)` if `count` exceeds the remaining capacity of
+    /// Returns `Err(NetworkErrorCode::InvalidData)` if `count` exceeds the remaining capacity of
     /// the current header or payload phase, or if the completed 4-byte header announces
     /// a payload larger than `N`.
-    pub fn advance(&mut self, count: usize) -> Result<(), Error> {
+    pub fn advance(&mut self, count: usize) -> Result<(), NetworkError> {
         if self.header_len < FRAME_HDR_LEN {
             if count > FRAME_HDR_LEN - self.header_len {
-                return Err(ErrorCode::InvalidData.into());
+                return Err(NetworkErrorCode::InvalidData.into());
             }
             self.header_len += count;
             if self.header_len == FRAME_HDR_LEN {
                 self.length = parse_frame_header(&self.header, N)?;
                 self.payload
                     .resize_default(self.length)
-                    .map_err(|_| ErrorCode::BufferTooSmall)?;
+                    .map_err(|_| NetworkErrorCode::BufferTooSmall)?;
                 self.payload_read = 0;
             }
         } else {
             if count > self.length - self.payload_read {
-                return Err(ErrorCode::InvalidData.into());
+                return Err(NetworkErrorCode::InvalidData.into());
             }
             self.payload_read += count;
         }
         Ok(())
     }
 
-    fn feed_segment<'a>(&mut self, input: &'a [u8]) -> Result<&'a [u8], Error> {
+    fn feed_segment<'a>(&mut self, input: &'a [u8]) -> Result<&'a [u8], NetworkError> {
         let dst = self.next_read_buf_mut();
         let count = input.len().min(dst.len());
         dst[..count].copy_from_slice(&input[..count]);
@@ -157,7 +160,7 @@ impl<const N: usize> Frame<N> {
     /// Feed incoming stream bytes into the frame accumulator.
     ///
     /// Returns the number of bytes consumed from `input`.
-    pub fn feed(&mut self, mut input: &[u8]) -> Result<usize, Error> {
+    pub fn feed(&mut self, mut input: &[u8]) -> Result<usize, NetworkError> {
         let original_len = input.len();
         if self.header_len < FRAME_HDR_LEN {
             input = self.feed_segment(input)?;
@@ -226,7 +229,7 @@ mod tests {
         let large_hdr = 2000u32.to_le_bytes();
         assert_eq!(
             parse_frame_header(&large_hdr, 1500).unwrap_err().code(),
-            ErrorCode::InvalidData
+            NetworkErrorCode::InvalidData
         );
     }
 
@@ -300,7 +303,7 @@ mod tests {
         let large = 9u32.to_le_bytes();
         assert_eq!(
             frame.feed(&large).unwrap_err().code(),
-            ErrorCode::InvalidData
+            NetworkErrorCode::InvalidData
         );
     }
 
@@ -341,15 +344,21 @@ mod tests {
         let mut frame = Frame::<16>::new();
         assert_eq!(
             frame.advance(FRAME_HDR_LEN + 1).unwrap_err().code(),
-            ErrorCode::InvalidData
+            NetworkErrorCode::InvalidData
         );
 
         let buf = frame.next_read_buf_mut();
         buf.copy_from_slice(&4u32.to_le_bytes());
         frame.advance(FRAME_HDR_LEN).unwrap();
 
-        assert_eq!(frame.advance(5).unwrap_err().code(), ErrorCode::InvalidData);
+        assert_eq!(
+            frame.advance(5).unwrap_err().code(),
+            NetworkErrorCode::InvalidData
+        );
         frame.advance(2).unwrap();
-        assert_eq!(frame.advance(3).unwrap_err().code(), ErrorCode::InvalidData);
+        assert_eq!(
+            frame.advance(3).unwrap_err().code(),
+            NetworkErrorCode::InvalidData
+        );
     }
 }
