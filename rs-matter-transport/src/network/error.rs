@@ -24,7 +24,7 @@ use crate::crypto::{CryptoError, CryptoErrorCode};
 use crate::utils::error::{BufferError, BufferErrorCode};
 
 rs_matter_utils::error_type!(
-    /// The error of the networks - UDP, TCP and BTP - and of mDNS.
+    /// The error of the networks - UDP, TCP, BTP and PAFTP - and of mDNS.
     ///
     /// It never reaches an exchange. When a packet cannot be sent, the transport
     /// logs the error, and the exchange only sees that the peer does not answer
@@ -39,8 +39,8 @@ pub enum NetworkErrorCode {
     /// No network interface or Bluetooth adapter can do it, e.g. the address is
     /// of a kind that the network does not serve.
     NoNetworkInterface,
-    /// The Bluetooth scan found no such device, or the device is not a
-    /// commissionable Matter device.
+    /// The Bluetooth or Wi-Fi PAF scan found no such device, or the device is not a
+    /// commissionable Matter device, or does not answer over Wi-Fi PAF.
     NotFound,
     /// What the peer sent is malformed, or breaks the protocol.
     InvalidData,

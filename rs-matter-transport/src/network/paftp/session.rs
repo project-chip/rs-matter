@@ -21,9 +21,8 @@
 use core::cmp::min;
 use core::num::Wrapping;
 
-use crate::error::{Error, ErrorCode};
 use crate::network::btp::session::packet::{BtpHdr, HandshakeReq, HandshakeResp};
-use crate::network::{PafAddr, MAX_RX_PACKET_SIZE};
+use crate::network::{NetworkError, NetworkErrorCode, PafAddr, MAX_RX_PACKET_SIZE};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::{RingBuf, Vec, WriteBuf};
 use crate::utils::timers::{Duration, Instant};
@@ -33,9 +32,11 @@ use super::MAX_PAFTP_SEGMENT_SIZE;
 /// How long a received segment is held without any outgoing data before a stand-alone ACK
 /// is sent for it. Well below `PAFTP_ACK_TIMEOUT_SECS`, which the peer applies to our ACKs.
 pub(crate) const PAFTP_ACK_SEND_TIMEOUT_SECS: u8 = 2;
-/// How long to wait for the peer to acknowledge a segment, or to answer the Handshake
-/// Request, before the session is considered dead.
+/// How long to wait for the peer to acknowledge a segment before the session is considered
+/// dead.
 pub(crate) const PAFTP_ACK_TIMEOUT_SECS: u8 = 15;
+/// How long to wait for the Handshake Response, `PAFTP_CONN_RSP_TIMEOUT` in the specification.
+pub(crate) const PAFTP_CONN_RSP_TIMEOUT_SECS: u8 = 5;
 
 /// The only existing version of PAFTP.
 const PAFTP_VERSION: u8 = 4;
@@ -191,11 +192,11 @@ impl RecvWindow {
     }
 
     /// Process the payload of the next segment in the sequence.
-    fn accept(&mut self, hdr: &BtpHdr, seq: u8, payload: &[u8]) -> Result<(), Error> {
+    fn accept(&mut self, hdr: &BtpHdr, seq: u8, payload: &[u8]) -> Result<(), NetworkError> {
         if hdr.is_standalone_ack() {
             if !payload.is_empty() {
                 warn!("PAFTP RX: a stand-alone ACK with a payload");
-                Err(ErrorCode::InvalidData)?;
+                Err(NetworkErrorCode::InvalidData)?;
             }
         } else {
             self.accept_payload(hdr, payload)?;
@@ -209,28 +210,28 @@ impl RecvWindow {
         Ok(())
     }
 
-    fn accept_payload(&mut self, hdr: &BtpHdr, payload: &[u8]) -> Result<(), Error> {
+    fn accept_payload(&mut self, hdr: &BtpHdr, payload: &[u8]) -> Result<(), NetworkError> {
         if let Some(msg_len) = hdr.get_msg_len() {
             if hdr.is_continue() || self.remaining_len > 0 {
                 warn!("PAFTP RX: a new message before the end of the previous one");
-                Err(ErrorCode::InvalidData)?;
+                Err(NetworkErrorCode::InvalidData)?;
             }
 
             if msg_len == 0 || msg_len as usize > MAX_RX_PACKET_SIZE {
                 warn!("PAFTP RX: invalid message length {}", msg_len);
-                Err(ErrorCode::InvalidData)?;
+                Err(NetworkErrorCode::InvalidData)?;
             }
 
             if self.buf.free() < core::mem::size_of::<u16>() {
                 warn!("PAFTP RX: the buffer is full");
-                Err(ErrorCode::InvalidData)?;
+                Err(NetworkErrorCode::InvalidData)?;
             }
 
             self.buf.push(&msg_len.to_le_bytes());
             self.remaining_len = msg_len;
         } else if !hdr.is_continue() && !hdr.is_final() {
             warn!("PAFTP RX: a segment without any of the BEGINNING, CONTINUE and ENDING flags");
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         if payload.is_empty() || payload.len() > self.remaining_len as usize {
@@ -239,19 +240,19 @@ impl RecvWindow {
                 payload.len(),
                 self.remaining_len
             );
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         let remaining_len = self.remaining_len - payload.len() as u16;
 
         if hdr.is_final() != (remaining_len == 0) {
             warn!("PAFTP RX: the segments do not add up to the message length");
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         if self.buf.free() < payload.len() {
             warn!("PAFTP RX: the buffer is full");
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         self.buf.push(payload);
@@ -266,28 +267,28 @@ impl RecvWindow {
 
     /// Move the oldest complete message to `buf` and return its length.
     /// A message which is larger than `buf` is truncated.
-    fn fetch_message(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    fn fetch_message(&mut self, buf: &mut [u8]) -> Result<Option<usize>, NetworkError> {
         if self.messages == 0 {
             return Ok(None);
         }
 
         let mut len = [0; 2];
         if self.buf.pop(&mut len) != len.len() {
-            Err(ErrorCode::Invalid)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         let len = u16::from_le_bytes(len) as usize;
         let fetched_len = min(len, buf.len());
 
         if self.buf.pop(&mut buf[..fetched_len]) != fetched_len {
-            Err(ErrorCode::Invalid)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         if fetched_len < len {
             warn!("PAFTP: truncating a message of {} bytes", len);
 
             for _ in fetched_len..len {
-                self.buf.pop_byte().ok_or(ErrorCode::Invalid)?;
+                self.buf.pop_byte().ok_or(NetworkErrorCode::InvalidData)?;
             }
         }
 
@@ -392,8 +393,15 @@ impl Session {
         self.send_window.level
     }
 
-    /// Whether the peer takes too long to acknowledge what we sent.
-    pub fn is_timed_out(&self, now: Instant, timeout_secs: u8) -> bool {
+    /// Whether the peer takes too long to answer the Handshake Request, or to acknowledge
+    /// what we sent.
+    pub fn is_timed_out(&self, now: Instant, conn_rsp_secs: u8, ack_secs: u8) -> bool {
+        let timeout_secs = if self.state == State::RequestSent {
+            conn_rsp_secs
+        } else {
+            ack_secs
+        };
+
         is_elapsed(self.send_window.waiting_since, now, timeout_secs)
     }
 
@@ -410,7 +418,7 @@ impl Session {
     }
 
     /// See [`RecvWindow::fetch_message`].
-    pub fn fetch_message(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    pub fn fetch_message(&mut self, buf: &mut [u8]) -> Result<Option<usize>, NetworkError> {
         self.recv_window.fetch_message(buf)
     }
 
@@ -420,7 +428,7 @@ impl Session {
     /// An error means that the peer of the session broke the protocol.
     ///
     /// Returns `true` if the packet started a new session.
-    pub fn process_rx(&mut self, peer: PafAddr, data: &[u8]) -> Result<bool, Error> {
+    pub fn process_rx(&mut self, peer: PafAddr, data: &[u8]) -> Result<bool, NetworkError> {
         let mut iter = data.iter();
 
         let hdr = match BtpHdr::from((&mut iter).copied()) {
@@ -469,11 +477,11 @@ impl Session {
 
         if data.len() > self.segment_size as usize || hdr.get_opcode().is_some() {
             warn!("PAFTP RX: a segment that is too long, or has an opcode");
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         // Always there, as this is not a handshake
-        let seq = hdr.get_seq().ok_or(ErrorCode::InvalidData)?;
+        let seq = hdr.get_seq().ok_or(NetworkErrorCode::InvalidData)?;
         let offset = seq.wrapping_sub(self.recv_window.last_seq.wrapping_add(1));
 
         if offset >= self.recv_window.level {
@@ -516,7 +524,7 @@ impl Session {
     }
 
     /// Process the segments that waited for the one just processed.
-    fn process_waiting(&mut self) -> Result<(), Error> {
+    fn process_waiting(&mut self) -> Result<(), NetworkError> {
         loop {
             let next_seq = self.recv_window.last_seq.wrapping_add(1);
 
@@ -538,7 +546,12 @@ impl Session {
         }
     }
 
-    fn process_rx_segment(&mut self, hdr: &BtpHdr, seq: u8, payload: &[u8]) -> Result<(), Error> {
+    fn process_rx_segment(
+        &mut self,
+        hdr: &BtpHdr,
+        seq: u8,
+        payload: &[u8],
+    ) -> Result<(), NetworkError> {
         self.recv_window.accept(hdr, seq, payload)?;
 
         if let Some(ack_seq) = hdr.get_ack() {
@@ -599,10 +612,14 @@ impl Session {
     }
 
     /// Process the Handshake Response to our request.
-    fn process_rx_handshake_resp(&mut self, hdr: &BtpHdr, payload: &[u8]) -> Result<(), Error> {
+    fn process_rx_handshake_resp(
+        &mut self,
+        hdr: &BtpHdr,
+        payload: &[u8],
+    ) -> Result<(), NetworkError> {
         if !is_valid_handshake(hdr) {
             warn!("PAFTP RX: a malformed Handshake Response");
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         let resp = HandshakeResp::from(payload.iter().copied())?;
@@ -614,7 +631,7 @@ impl Session {
                 .contains(&resp.window_size)
         {
             warn!("PAFTP RX: an unacceptable Handshake Response: {:?}", resp);
-            Err(ErrorCode::InvalidData)?;
+            Err(NetworkErrorCode::InvalidData)?;
         }
 
         self.setup(resp.mtu, resp.window_size);
@@ -643,7 +660,7 @@ impl Session {
     }
 
     /// Write the handshake packet that is due to `buf`, if any, and return its length.
-    pub fn prep_tx_handshake(&mut self, buf: &mut [u8]) -> Result<Option<usize>, Error> {
+    pub fn prep_tx_handshake(&mut self, buf: &mut [u8]) -> Result<Option<usize>, NetworkError> {
         let mut hdr = BtpHdr::new();
         hdr.set_handshake();
         hdr.set_opcode(Some(HANDSHAKE_OPCODE));
@@ -706,7 +723,7 @@ impl Session {
         data: &[u8],
         offset: &mut usize,
         buf: &mut [u8],
-    ) -> Result<Option<usize>, Error> {
+    ) -> Result<Option<usize>, NetworkError> {
         let ack = self.recv_window.pending_ack();
 
         // The last place in the window of the peer is only for a segment with an ACK:

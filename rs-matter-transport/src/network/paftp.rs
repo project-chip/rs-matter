@@ -21,10 +21,14 @@
 use core::future::Future;
 use core::pin::pin;
 
-use session::{Session, PAFTP_ACK_SEND_TIMEOUT_SECS, PAFTP_ACK_TIMEOUT_SECS};
+use session::{
+    Session, PAFTP_ACK_SEND_TIMEOUT_SECS, PAFTP_ACK_TIMEOUT_SECS, PAFTP_CONN_RSP_TIMEOUT_SECS,
+};
 
-use crate::error::{Error, ErrorCode};
-use crate::network::{Address, NetworkReceive, NetworkSend, PafAddr, MAX_TX_PACKET_SIZE};
+use crate::network::{
+    Address, NetworkError, NetworkErrorCode, NetworkReceive, NetworkSend, PafAddr,
+    MAX_TX_PACKET_SIZE,
+};
 use crate::utils::futures::{select, Either};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
@@ -136,9 +140,11 @@ impl Paftp {
     /// Whether the peer of the session stopped answering.
     pub fn timeout(&self) -> bool {
         self.inner.lock(|inner| {
-            inner
-                .session
-                .is_timed_out(Instant::now(), inner.ack_timeout_secs)
+            inner.session.is_timed_out(
+                Instant::now(),
+                PAFTP_CONN_RSP_TIMEOUT_SECS,
+                inner.ack_timeout_secs,
+            )
         })
     }
 
@@ -160,7 +166,7 @@ impl Paftp {
     ///   closed, and a new one can be started.
     /// - As the subscriber, `Err` when the peer breaks the protocol. The session is closed
     ///   then too.
-    pub fn process_incoming(&self, peer: PafAddr, data: &[u8]) -> Result<(), Error> {
+    pub fn process_incoming(&self, peer: PafAddr, data: &[u8]) -> Result<(), NetworkError> {
         let result = self.inner.lock(|inner| inner.process_incoming(peer, data));
 
         self.notify();
@@ -173,7 +179,10 @@ impl Paftp {
     ///
     /// Returns the length of the packet and the peer to send it to, or `None` if there is
     /// nothing to send for now.
-    pub fn process_outgoing(&self, buf: &mut [u8]) -> Result<Option<(usize, PafAddr)>, Error> {
+    pub fn process_outgoing(
+        &self,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, PafAddr)>, NetworkError> {
         let (result, can_send) = self.inner.lock(|inner| {
             let result = inner.process_outgoing(buf);
 
@@ -196,7 +205,7 @@ impl Paftp {
     }
 
     /// Wait until there is a message to receive.
-    pub async fn wait_available(&self) -> Result<(), Error> {
+    pub async fn wait_available(&self) -> Result<(), NetworkError> {
         while !self.inner.lock(|inner| inner.session.message_available()) {
             self.recv_notif.wait().await;
         }
@@ -207,7 +216,7 @@ impl Paftp {
     /// Receive a message, waiting for one if necessary.
     ///
     /// Returns the length of the message, and the peer it comes from.
-    pub async fn recv(&self, buf: &mut [u8]) -> Result<(usize, PafAddr), Error> {
+    pub async fn recv(&self, buf: &mut [u8]) -> Result<(usize, PafAddr), NetworkError> {
         loop {
             if let Some(result) = self.inner.lock(|inner| inner.recv(buf))? {
                 // The ACKs are held until the message is taken
@@ -228,13 +237,13 @@ impl Paftp {
         &'a self,
         data: &'a [u8],
         peer: PafAddr,
-    ) -> impl Future<Output = Result<(), Error>> + 'a {
+    ) -> impl Future<Output = Result<(), NetworkError>> + 'a {
         self.send_to_addr(data, Some(peer))
     }
 
     /// As [`Paftp::send`], failing with `NoNetworkInterface` when there is no peer address.
-    async fn send_to_addr(&self, data: &[u8], peer: Option<PafAddr>) -> Result<(), Error> {
-        let peer = peer.ok_or(ErrorCode::NoNetworkInterface)?;
+    async fn send_to_addr(&self, data: &[u8], peer: Option<PafAddr>) -> Result<(), NetworkError> {
+        let peer = peer.ok_or(NetworkErrorCode::NoNetworkInterface)?;
 
         let mut timeout = pin!(Timer::after_secs(SEND_TIMEOUT_SECS as u64));
 
@@ -250,7 +259,7 @@ impl Paftp {
 
                 self.inner.lock(|inner| inner.outgoing.reset());
 
-                break Err(ErrorCode::TxTimeout.into());
+                break Err(NetworkErrorCode::ResourceExhausted.into());
             }
         }
     }
@@ -269,17 +278,21 @@ impl Default for Paftp {
 }
 
 impl NetworkSend for &Paftp {
-    fn send_to(&mut self, data: &[u8], addr: Address) -> impl Future<Output = Result<(), Error>> {
+    fn send_to(
+        &mut self,
+        data: &[u8],
+        addr: Address,
+    ) -> impl Future<Output = Result<(), NetworkError>> {
         (*self).send_to_addr(data, addr.paf())
     }
 }
 
 impl NetworkReceive for &Paftp {
-    fn wait_available(&mut self) -> impl Future<Output = Result<(), Error>> {
+    fn wait_available(&mut self) -> impl Future<Output = Result<(), NetworkError>> {
         (*self).wait_available()
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         (*self)
             .recv(buffer)
             .await
@@ -288,17 +301,17 @@ impl NetworkReceive for &Paftp {
 }
 
 impl NetworkSend for Paftp {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
         (&*self).send_to(data, addr).await
     }
 }
 
 impl NetworkReceive for Paftp {
-    fn wait_available(&mut self) -> impl Future<Output = Result<(), Error>> {
+    fn wait_available(&mut self) -> impl Future<Output = Result<(), NetworkError>> {
         (*self).wait_available()
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         (&*self).recv_from(buffer).await
     }
 }
@@ -335,7 +348,7 @@ impl PaftpInner {
         self.outgoing.reset();
     }
 
-    fn process_incoming(&mut self, peer: PafAddr, data: &[u8]) -> Result<(), Error> {
+    fn process_incoming(&mut self, peer: PafAddr, data: &[u8]) -> Result<(), NetworkError> {
         let subscriber = self.session.is_subscriber();
 
         match self.session.process_rx(peer, data) {
@@ -365,7 +378,10 @@ impl PaftpInner {
         }
     }
 
-    fn process_outgoing(&mut self, buf: &mut [u8]) -> Result<Option<(usize, PafAddr)>, Error> {
+    fn process_outgoing(
+        &mut self,
+        buf: &mut [u8],
+    ) -> Result<Option<(usize, PafAddr)>, NetworkError> {
         let Some(peer) = self.session.peer() else {
             return Ok(None);
         };
@@ -412,7 +428,7 @@ impl PaftpInner {
         Ok(None)
     }
 
-    fn recv(&mut self, buf: &mut [u8]) -> Result<Option<(usize, PafAddr)>, Error> {
+    fn recv(&mut self, buf: &mut [u8]) -> Result<Option<(usize, PafAddr)>, NetworkError> {
         let Some(peer) = self.session.peer() else {
             return Ok(None);
         };
@@ -421,9 +437,9 @@ impl PaftpInner {
     }
 
     /// Returns `false` if another message is still waiting to be sent.
-    fn send(&mut self, data: &[u8], peer: PafAddr) -> Result<bool, Error> {
+    fn send(&mut self, data: &[u8], peer: PafAddr) -> Result<bool, NetworkError> {
         if data.is_empty() || data.len() > MAX_TX_PACKET_SIZE {
-            Err(ErrorCode::InvalidArgument)?;
+            Err(NetworkErrorCode::BufferTooSmall)?;
         }
 
         if !self.outgoing.data.is_empty() {
@@ -784,7 +800,11 @@ mod test {
         outgoing(&paftp).unwrap();
         assert!(!paftp.timeout());
 
+        // It has a timeout of its own, longer than the one for the ACKs here
         block_on(Timer::after_millis(2100));
+        assert!(!paftp.timeout());
+
+        block_on(Timer::after_millis(3000));
         assert!(paftp.timeout());
     }
 

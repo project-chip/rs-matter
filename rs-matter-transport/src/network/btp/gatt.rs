@@ -256,7 +256,9 @@ impl AdvData {
 
     /// The service info with which the same data is published over Wi-Fi PAF.
     ///
-    /// Unlike in the BLE advertising data, the Product ID comes before the Vendor ID.
+    /// Unlike in the BLE advertising data, the Product ID comes before the Vendor ID. This is
+    /// the order of the C++ SDK. The specification has the Vendor ID first, but the plan is to
+    /// correct it (project-chip/connectedhomeip#74291).
     pub fn paf_service_info(&self) -> [u8; PAF_SERVICE_INFO_LEN] {
         let [disc_lo, disc_hi] = self.discriminator.to_le_bytes();
         let [vid_lo, vid_hi] = self.vid.to_le_bytes();

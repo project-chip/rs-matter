@@ -30,8 +30,6 @@
 //! available sooner, [`run_publisher`] publishes the device again when it is not the one
 //! that the commissioner looks for, when no session starts, and when the session ends.
 
-use core::cell::Cell;
-
 use std::collections::HashMap;
 
 use futures_lite::StreamExt;
@@ -40,11 +38,11 @@ use zbus::proxy::CacheProperties;
 use zbus::zvariant::Value;
 use zbus::Connection;
 
-use crate::error::{Error, ErrorCode};
 use crate::network::btp::AdvData;
 use crate::network::mdns::CommissionableFilter;
-use crate::network::PafAddr;
+use crate::network::{NetworkError, NetworkErrorCode, PafAddr};
 use crate::utils::futures::{select, select3, Coalesce, Either};
+use crate::utils::sync::blocking::Mutex;
 use crate::utils::timers::{Duration, Instant, Timer};
 use crate::utils::zbus_proxies::wpa_supp::interface::{
     InterfaceProxy, NANDiscoveryResultStream, NANReceiveStream,
@@ -61,8 +59,9 @@ const SERVICE_NAME: &str = "_matterc._udp";
 /// The service protocol type of Matter, as per the Wi-Fi Aware specification.
 const SERVICE_PROTO_MATTER: u32 = 3;
 
-/// How long a device is published at once. This is the longest commissioning window.
-const PUBLISH_TTL_SECS: u16 = 15 * 60;
+/// How long a service stays published, or subscribed to for a session: as long as possible, as
+/// a session ends with it. It is cancelled once it is no longer needed.
+const SERVICE_TTL_SECS: u16 = u16::MAX;
 
 /// How long to wait before publishing a device again.
 const REPUBLISH_DELAY_MS: u64 = 500;
@@ -121,12 +120,12 @@ pub async fn run_publisher(
     channels: Channels<'_>,
     adv_data: &AdvData,
     paftp: &Paftp,
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     // Follow the daemon before using it, so that no restart is missed
     let supplicant = WPASupplicantProxy::new(connection).await?;
     let mut owner_changed = supplicant.inner().receive_owner_changed().await?;
 
-    let published = Cell::new(false);
+    let published = Mutex::new(false);
     let mut started = false;
 
     loop {
@@ -138,7 +137,7 @@ pub async fn run_publisher(
 
         paftp.reset();
 
-        let was_published = published.replace(false);
+        let was_published = published.lock(core::mem::take);
         started |= was_published;
 
         match result {
@@ -152,7 +151,7 @@ pub async fn run_publisher(
             Either::Second(Some(_)) => {
                 info!("wpa-supplicant stopped or restarted, publishing over Wi-Fi PAF again")
             }
-            Either::Second(None) => break Err(ErrorCode::NoNetworkInterface.into()),
+            Either::Second(None) => break Err(NetworkErrorCode::Platform.into()),
         }
 
         Timer::after_secs(RETRY_DELAY_SECS).await;
@@ -166,8 +165,8 @@ async fn publish(
     channels: Channels<'_>,
     adv_data: &AdvData,
     paftp: &Paftp,
-    published: &Cell<bool>,
-) -> Result<(), Error> {
+    published: &Mutex<bool>,
+) -> Result<(), NetworkError> {
     let interface = interface(connection, ifname).await?;
 
     // Before publishing, so as not to miss any
@@ -181,7 +180,7 @@ async fn publish(
 
         let service = Service::publish(&interface, channels, adv_data).await?;
 
-        if published.replace(true) {
+        if published.lock(|published| core::mem::replace(published, true)) {
             debug!("Published again over Wi-Fi PAF, ID {}", service.id);
         } else {
             info!(
@@ -191,19 +190,16 @@ async fn publish(
         }
 
         // When a commissioner found the device, which ignores the others since then
-        let found_at = Cell::new(None);
+        let found_at = Mutex::new(None);
         let on_found = || {
-            if found_at.get().is_none() {
-                found_at.set(Some(Instant::now()));
-            }
+            found_at.lock(|found_at| {
+                found_at.get_or_insert_with(Instant::now);
+            })
         };
 
         let ended = async {
             loop {
-                let signal = terminated
-                    .next()
-                    .await
-                    .ok_or(ErrorCode::NoNetworkInterface)?;
+                let signal = terminated.next().await.ok_or(NetworkErrorCode::Platform)?;
                 let args = signal.args()?;
 
                 if args.publish_id == service.id {
@@ -216,7 +212,7 @@ async fn publish(
 
         let looked_for_another = async {
             loop {
-                let signal = replied.next().await.ok_or(ErrorCode::NoNetworkInterface)?;
+                let signal = replied.next().await.ok_or(NetworkErrorCode::Platform)?;
                 let args = signal.args()?;
 
                 if get_u32(&args.args, "publish_id") != Some(service.id) {
@@ -268,7 +264,7 @@ async fn publish(
 
 /// Wait until the session of the publisher ends, or until the commissioner which found the
 /// device is late to start one.
-async fn wait_session_ended(paftp: &Paftp, found_at: &Cell<Option<Instant>>) {
+async fn wait_session_ended(paftp: &Paftp, found_at: &Mutex<Option<Instant>>) {
     let mut had_session = false;
 
     loop {
@@ -287,7 +283,7 @@ async fn wait_session_ended(paftp: &Paftp, found_at: &Cell<Option<Instant>>) {
         }
 
         let late = found_at
-            .get()
+            .lock(|found_at| *found_at)
             .is_some_and(|at| at.elapsed() >= Duration::from_secs(SESSION_START_SECS));
 
         if !has_session && late {
@@ -302,7 +298,7 @@ async fn wait_session_ended(paftp: &Paftp, found_at: &Cell<Option<Instant>>) {
 /// Look for commissionable devices, and report each one which matches `filter` to `on_found`,
 /// possibly several times.
 ///
-/// Returns the first value that `on_found` returns, or `NoNetworkInterface` if there is none
+/// Returns the first value that `on_found` returns, or `NotFound` if there is none
 /// before the timeout.
 ///
 /// A device which is found, even if it does not match, then ignores new subscriptions for up
@@ -323,7 +319,7 @@ pub async fn scan<F, R>(
     filter: &CommissionableFilter,
     timeout_secs: u16,
     mut on_found: F,
-) -> Result<R, Error>
+) -> Result<R, NetworkError>
 where
     F: FnMut(&AdvData) -> Option<R>,
 {
@@ -355,7 +351,7 @@ pub struct Subscription<'a> {
 impl<'a> Subscription<'a> {
     /// Look for a device which matches `filter`, to start a session with it.
     ///
-    /// Returns `NoNetworkInterface` if there is none before the timeout. As a device that
+    /// Returns `NotFound` if there is none before the timeout. As a device that
     /// another commissioner found ignores us for up to [`PAUSE_SECS`], the timeout should be
     /// longer than that.
     ///
@@ -364,7 +360,9 @@ impl<'a> Subscription<'a> {
     /// - `ifname`: The name of the Wi-Fi interface
     /// - `freq`: The frequency of the channel to look on, in MHz. Usually [`DEFAULT_FREQ`].
     /// - `filter`: Which device to look for. If possible, with the complete discriminator: the
-    ///   other devices then know that we do not look for them.
+    ///   other devices then know that we do not look for them. Besides, a device that uses the
+    ///   C++ SDK only answers when its complete discriminator is in the Subscribe message. So,
+    ///   it is not found with only a short discriminator, e.g. from a manual pairing code.
     /// - `timeout_secs`: How long to look for
     pub async fn new(
         connection: &'a Connection,
@@ -372,7 +370,7 @@ impl<'a> Subscription<'a> {
         freq: u16,
         filter: &CommissionableFilter,
         timeout_secs: u16,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, NetworkError> {
         let interface = interface(connection, ifname).await?;
 
         // Before subscribing, so as not to miss any
@@ -381,7 +379,7 @@ impl<'a> Subscription<'a> {
         let mut discovered = interface.receive_nan_discovery_result().await?;
 
         // The subscription also has to last for the session that follows
-        let ttl_secs = timeout_secs.saturating_add(PUBLISH_TTL_SECS);
+        let ttl_secs = SERVICE_TTL_SECS;
         let service = match filter.discriminator {
             Some(discriminator) => {
                 Service::subscribe(&interface, freq, discriminator, ttl_secs).await?
@@ -389,7 +387,7 @@ impl<'a> Subscription<'a> {
             None => Service::subscribe_passive(&interface, freq, ttl_secs).await?,
         };
 
-        let candidate = Cell::new(None::<(PafAddr, Instant)>);
+        let candidate: Mutex<Option<(PafAddr, Instant)>> = Mutex::new(None);
 
         // All commissioners receive the first announcement of a device, but it only selects one.
         // It then answers each of our requests, if it is us. Otherwise, it gets another ID once
@@ -399,21 +397,22 @@ impl<'a> Subscription<'a> {
                 return None;
             }
 
-            match candidate.get() {
-                Some((known, _)) if known == peer => return Some(peer),
+            candidate.lock(|candidate| match candidate {
+                Some((known, _)) if *known == peer => Some(peer),
                 // Stay with the first device
-                Some((known, _)) if known.mac != peer.mac => (),
-                _ => candidate.set(Some((peer, Instant::now()))),
-            }
-
-            None
+                Some((known, _)) if known.mac != peer.mac => None,
+                _ => {
+                    *candidate = Some((peer, Instant::now()));
+                    None
+                }
+            })
         });
 
         let unconfirmed = async {
             loop {
                 Timer::after_millis(CONFIRM_MS / 10).await;
 
-                if let Some((peer, at)) = candidate.get() {
+                if let Some((peer, at)) = candidate.lock(|candidate| *candidate) {
                     if at.elapsed() >= Duration::from_millis(CONFIRM_MS) {
                         break Ok(peer);
                     }
@@ -439,11 +438,11 @@ impl<'a> Subscription<'a> {
 
     /// Start a session with the device, and serve it with `paftp`.
     ///
-    /// Returns only on errors, including when the device stops answering.
+    /// Returns only on errors, including `NotFound` when the device does not answer.
     ///
     /// To try again, look for the device again: it would take another session with the same
     /// address for a duplicate.
-    pub async fn run(mut self, paftp: &Paftp) -> Result<(), Error> {
+    pub async fn run(mut self, paftp: &Paftp) -> Result<(), NetworkError> {
         let interface = self.service.interface.clone();
         let mut terminated = interface.receive_nan_subscribe_terminated().await?;
         let mut owner_changed = interface.inner().receive_owner_changed().await?;
@@ -453,16 +452,13 @@ impl<'a> Subscription<'a> {
 
         let ended = async {
             loop {
-                let signal = terminated
-                    .next()
-                    .await
-                    .ok_or(ErrorCode::NoNetworkInterface)?;
+                let signal = terminated.next().await.ok_or(NetworkErrorCode::Platform)?;
                 let args = signal.args()?;
 
                 if args.subscribe_id == id {
                     warn!("The Wi-Fi PAF subscription ended: {}", args.reason);
 
-                    break Err(ErrorCode::NoNetworkInterface.into());
+                    break Err(NetworkErrorCode::Platform.into());
                 }
             }
         };
@@ -472,7 +468,7 @@ impl<'a> Subscription<'a> {
 
             warn!("wpa-supplicant stopped or restarted");
 
-            Err(ErrorCode::NoNetworkInterface.into())
+            Err(NetworkErrorCode::Platform.into())
         };
 
         let result = select3(
@@ -483,7 +479,7 @@ impl<'a> Subscription<'a> {
 
                 warn!("PAFTP: the device does not answer");
 
-                Err(ErrorCode::RxTimeout.into())
+                Err(NetworkErrorCode::NotFound.into())
             })
             .coalesce(),
         )
@@ -508,8 +504,8 @@ impl<'a> Service<'a> {
         interface: &InterfaceProxy<'a>,
         channels: Channels<'_>,
         adv_data: &AdvData,
-    ) -> Result<Self, Error> {
-        let mut args = service_args(channels.freq, PUBLISH_TTL_SECS, Some(adv_data));
+    ) -> Result<Self, NetworkError> {
+        let mut args = service_args(channels.freq, SERVICE_TTL_SECS, Some(adv_data));
 
         if !channels.others.is_empty() {
             args.insert("freq_list", channels.others.to_vec().into());
@@ -530,7 +526,7 @@ impl<'a> Service<'a> {
         freq: u16,
         discriminator: u16,
         ttl_secs: u16,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, NetworkError> {
         let adv_data = AdvData::for_discriminator(discriminator);
 
         let mut args = service_args(freq, ttl_secs, Some(&adv_data));
@@ -546,7 +542,7 @@ impl<'a> Service<'a> {
         interface: &InterfaceProxy<'a>,
         freq: u16,
         ttl_secs: u16,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, NetworkError> {
         let mut args = service_args(freq, ttl_secs, None);
         args.insert("active", false.into());
 
@@ -607,7 +603,7 @@ fn by_ref<'a>(args: &'a HashMap<&'a str, Value<'a>>) -> HashMap<&'a str, &'a Val
 async fn interface<'a>(
     connection: &'a Connection,
     ifname: &str,
-) -> Result<InterfaceProxy<'a>, Error> {
+) -> Result<InterfaceProxy<'a>, NetworkError> {
     let path = WPASupplicantProxy::new(connection)
         .await?
         .get_interface(ifname)
@@ -627,7 +623,7 @@ async fn discover<F, R>(
     discovered: &mut NANDiscoveryResultStream,
     timeout_secs: u16,
     mut on_found: F,
-) -> Result<R, Error>
+) -> Result<R, NetworkError>
 where
     F: FnMut(PafAddr, &AdvData) -> Option<R>,
 {
@@ -635,10 +631,7 @@ where
 
     let found = async {
         loop {
-            let signal = discovered
-                .next()
-                .await
-                .ok_or(ErrorCode::NoNetworkInterface)?;
+            let signal = discovered.next().await.ok_or(NetworkErrorCode::Platform)?;
             let args = signal.args()?;
 
             let Some((peer, adv_data)) = parse_discovered(&args.args) else {
@@ -652,7 +645,7 @@ where
             debug!("Discovered {} over Wi-Fi PAF: {:?}", peer, adv_data);
 
             if let Some(result) = on_found(peer, &adv_data) {
-                break Ok::<_, Error>(result);
+                break Ok::<_, NetworkError>(result);
             }
         }
     };
@@ -662,7 +655,7 @@ where
         Either::Second(_) => {
             warn!("No matching device found over Wi-Fi PAF");
 
-            Err(ErrorCode::NoNetworkInterface.into())
+            Err(NetworkErrorCode::NotFound.into())
         }
     }
 }
@@ -675,9 +668,9 @@ async fn process_incoming(
     id: u32,
     paftp: &Paftp,
     on_found: impl Fn(),
-) -> Result<(), Error> {
+) -> Result<(), NetworkError> {
     loop {
-        let signal = received.next().await.ok_or(ErrorCode::NoNetworkInterface)?;
+        let signal = received.next().await.ok_or(NetworkErrorCode::Platform)?;
         let args = signal.args()?;
 
         let Some((peer, data)) = parse_received(&args.args) else {
@@ -696,7 +689,10 @@ async fn process_incoming(
 }
 
 /// Send the packets of `paftp`.
-async fn process_outgoing(interface: &InterfaceProxy<'_>, paftp: &Paftp) -> Result<(), Error> {
+async fn process_outgoing(
+    interface: &InterfaceProxy<'_>,
+    paftp: &Paftp,
+) -> Result<(), NetworkError> {
     let mut buf = [0; MAX_PAFTP_SEGMENT_SIZE];
 
     loop {
@@ -1193,7 +1189,7 @@ mod test {
                     assert_eq!(<&str>::try_from(&args["srv_name"]), Ok("_matterc._udp"));
                     assert_eq!(u8::try_from(&args["srv_proto_type"]), Ok(3));
                     assert_eq!(u16::try_from(&args["freq"]), Ok(2437));
-                    assert_eq!(u16::try_from(&args["ttl"]), Ok(900));
+                    assert_eq!(u16::try_from(&args["ttl"]), Ok(u16::MAX));
                     assert_eq!(args["freq_list"].value_signature().to_string(), "aq");
                 }
 
@@ -1256,7 +1252,7 @@ mod test {
 
                 assert!(matches!(
                     result.map(|_| ()).unwrap_err().code(),
-                    ErrorCode::NoNetworkInterface
+                    NetworkErrorCode::NotFound
                 ));
 
                 assert!(
