@@ -48,7 +48,9 @@ use crate::dm::{
 use crate::error::{Error, ErrorCode};
 use crate::events::{EventReader, Events, DEFAULT_MAX_EVENTS_BUF_SIZE};
 use crate::invoker::HandlerInvoker;
-use crate::persist::KvBlobStoreAccess;
+use crate::persist::{KvBlobStoreAccess, PersistError};
+use crate::sc::pase::CommWindowError;
+use crate::sc::ExchangeInitiator as _;
 use crate::subscriptions::{
     icd_max_int_secs, subscription_max_int_secs, KeepAlive, ReportContext as SubscriptionReport,
     Subscriptions, SubscriptionsBuffers, DEFAULT_MAX_SUBSCRIPTIONS,
@@ -79,7 +81,7 @@ use rs_matter_node::transport;
 use rs_matter_node::{acl, Matter};
 use rs_matter_node_core::basic_info;
 use rs_matter_node_core::fabric;
-use rs_matter_sc::ExchangeInitiator as _;
+use rs_matter_sc as sc;
 use rs_matter_tlv as tlv;
 use rs_matter_utils as utils;
 use rs_matter_utils::error;
@@ -347,7 +349,7 @@ where
     /// that has a `InteractionModel` available; `Matter::open_basic_comm_window`
     /// is the building block we delegate to and does not bump dataver
     /// (see its docs).
-    pub fn open_basic_comm_window(&self, timeout_secs: u16) -> Result<(), Error> {
+    pub fn open_basic_comm_window(&self, timeout_secs: u16) -> Result<(), CommWindowError> {
         self.matter
             .open_basic_comm_window(timeout_secs, &self.crypto, self)
     }
@@ -358,7 +360,7 @@ where
     /// bumps the `AdministratorCommissioning` dataver and routes
     /// subscribers via this `InteractionModel`'s [`AttrChangeNotifier`]. See
     /// `open_basic_comm_window` for the rationale.
-    pub fn close_comm_window(&self) -> Result<bool, Error> {
+    pub fn close_comm_window(&self) -> bool {
         self.matter.close_comm_window(self)
     }
 
@@ -378,7 +380,7 @@ where
     /// reconfiguration events.
     ///
     /// Returns the new `ConfigurationVersion` value.
-    pub fn bump_configuration_version(&self) -> Result<u32, Error> {
+    pub fn bump_configuration_version(&self) -> Result<u32, PersistError> {
         // Delegate to `Matter::bump_configuration_version` for the
         // in-memory bump + persist; pass `self` as the
         // `AttrChangeNotifier` so the cluster's `Dataver` is bumped

@@ -71,7 +71,11 @@ fn test_plaintext_exchange_over_udp() {
 
         let device_fut = async {
             select(
-                device_matter.run(&crypto, &device_socket, &device_socket, NoNetwork),
+                async {
+                    Ok(device_matter
+                        .run(&crypto, &device_socket, &device_socket, NoNetwork)
+                        .await?)
+                },
                 responder.run::<4>(),
             )
             .coalesce()

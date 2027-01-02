@@ -262,7 +262,11 @@ fn subscribe(with_handler: bool) -> Outcome {
         };
 
         let server_fut = select3(
-            server.run(&crypto, PipeEnd(&to_client), PipeEnd(&to_server), NoNetwork),
+            async {
+                Ok(server
+                    .run(&crypto, PipeEnd(&to_client), PipeEnd(&to_server), NoNetwork)
+                    .await?)
+            },
             server_responder.run::<4, 4>(),
             server_im.run(),
         )

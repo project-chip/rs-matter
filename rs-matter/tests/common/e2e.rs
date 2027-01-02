@@ -349,22 +349,31 @@ impl<C: Crypto> E2eRunner<C> {
         let responder = Responder::new_default(&dm);
 
         select4(
-            matter_client.run(
-                &self.crypto,
-                NetworkSendImpl(send_local),
-                NetworkReceiveImpl(recv_local, self.peer_addr),
-                NoNetwork,
-            ),
-            self.matter.run(
-                &self.crypto,
-                LossyNetworkSend {
-                    send: NetworkSendImpl(send_remote),
-                    lose: &self.lose_remote_tx,
-                    lost: &self.lost_remote_tx,
-                },
-                NetworkReceiveImpl(recv_remote, self.peer_addr),
-                NoNetwork,
-            ),
+            async {
+                Ok(matter_client
+                    .run(
+                        &self.crypto,
+                        NetworkSendImpl(send_local),
+                        NetworkReceiveImpl(recv_local, self.peer_addr),
+                        NoNetwork,
+                    )
+                    .await?)
+            },
+            async {
+                Ok(self
+                    .matter
+                    .run(
+                        &self.crypto,
+                        LossyNetworkSend {
+                            send: NetworkSendImpl(send_remote),
+                            lose: &self.lose_remote_tx,
+                            lost: &self.lost_remote_tx,
+                        },
+                        NetworkReceiveImpl(recv_remote, self.peer_addr),
+                        NoNetwork,
+                    )
+                    .await?)
+            },
             responder.run::<4>(),
             dm.run(),
         )
@@ -399,18 +408,27 @@ impl<C: Crypto> E2eRunner<C> {
         let responder = Responder::new("test-responder", handler, &self.matter, 0);
 
         select3(
-            matter_client.run(
-                &self.crypto,
-                NetworkSendImpl(send_local),
-                NetworkReceiveImpl(recv_local, self.peer_addr),
-                NoNetwork,
-            ),
-            self.matter.run(
-                &self.crypto,
-                NetworkSendImpl(send_remote),
-                NetworkReceiveImpl(recv_remote, self.peer_addr),
-                NoNetwork,
-            ),
+            async {
+                Ok(matter_client
+                    .run(
+                        &self.crypto,
+                        NetworkSendImpl(send_local),
+                        NetworkReceiveImpl(recv_local, self.peer_addr),
+                        NoNetwork,
+                    )
+                    .await?)
+            },
+            async {
+                Ok(self
+                    .matter
+                    .run(
+                        &self.crypto,
+                        NetworkSendImpl(send_remote),
+                        NetworkReceiveImpl(recv_remote, self.peer_addr),
+                        NoNetwork,
+                    )
+                    .await?)
+            },
             responder.run::<4>(),
         )
         .coalesce()

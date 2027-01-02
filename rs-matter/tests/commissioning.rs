@@ -247,7 +247,11 @@ macro_rules! commissioning_test {
             // protocol code is covered by unit tests instead.
             let device_fut = async {
                 select4(
-                    device_matter.run(&device_crypto, &device_net, &device_net, NoNetwork),
+                    async {
+                        Ok(device_matter
+                            .run(&device_crypto, &device_net, &device_net, NoNetwork)
+                            .await?)
+                    },
                     device_net.run_transport(),
                     responder.run::<4, 4>(),
                     dm.run(),
@@ -258,7 +262,11 @@ macro_rules! commissioning_test {
 
             let controller_fut = run_with_transport(
                 select(
-                    ctrl_matter.run(&ctrl_crypto, &ctrl_net, &ctrl_net, NoNetwork),
+                    async {
+                        Ok(ctrl_matter
+                            .run(&ctrl_crypto, &ctrl_net, &ctrl_net, NoNetwork)
+                            .await?)
+                    },
                     ctrl_net.run_transport(),
                 )
                 .coalesce(),

@@ -1510,7 +1510,7 @@ fn non_concurrent_can_open_a_window_many_times() {
                 yield_now().await;
                 assert_eq!(log.events().last(), Some(&"gatt running"));
 
-                stack.matter().close_comm_window(&()).unwrap();
+                stack.matter().close_comm_window(&());
                 yield_now().await;
                 assert_eq!(log.events().last(), Some(&"thread up"));
             }
@@ -1669,7 +1669,7 @@ async fn paired_device<S: StackNetwork>(
     stack.matter().with_state(|state| {
         state.fabrics.add_with_post_init(|_| Ok(())).unwrap();
     });
-    stack.matter().close_comm_window(&()).unwrap();
+    stack.matter().close_comm_window(&());
     stack
         .networks(|networks| {
             networks.add_or_update(creds).unwrap();
@@ -1700,7 +1700,7 @@ async fn exercise_window<S: StackNetwork>(
         .is_open_on_all_transports());
     assert_eq!(log.events(), ["connect", "gatt running"]);
 
-    stack.matter().close_comm_window(&()).unwrap();
+    stack.matter().close_comm_window(&());
     assert!(run_for(&mut run, 200).await.is_none());
     assert_eq!(log.events(), ["connect", "gatt running", "connect"]);
 }
@@ -1793,7 +1793,7 @@ where
         state.fabrics.add_with_post_init(|_| Ok(())).unwrap();
     });
 
-    stack.matter().close_comm_window(&()).unwrap();
+    stack.matter().close_comm_window(&());
 
     let kv = stack.matter().kv(store);
 
@@ -2046,7 +2046,7 @@ fn non_concurrent_commissioning_hands_the_radio_over() {
             assert!(log.bound_ports().is_empty());
 
             // Once it is closed, there is nothing to advertise over BLE
-            matter.close_comm_window(&()).unwrap();
+            matter.close_comm_window(&());
 
             Timer::after(Duration::from_millis(200)).await;
 
@@ -2199,7 +2199,7 @@ fn ethernet_takes_a_comm_policy() {
 
             // The only fabric is the one added under a fail-safe, which then expires
             let prepare = |stack: &EthMatterStack<'_, BUMP_SIZE>| {
-                stack.matter().close_comm_window(&()).unwrap();
+                stack.matter().close_comm_window(&());
 
                 stack.matter().with_state(|state| {
                     let fab_idx = state

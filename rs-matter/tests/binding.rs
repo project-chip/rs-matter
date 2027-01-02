@@ -303,7 +303,7 @@ async fn run_test() -> Result<(), Error> {
 
     let a_fut = async {
         select3(
-            a_matter.run(&a_crypto, &a_net, &a_net, NoNetwork),
+            async { Ok(a_matter.run(&a_crypto, &a_net, &a_net, NoNetwork).await?) },
             a_responder.run::<4, 4>(),
             a_dm.run(),
         )
@@ -350,7 +350,7 @@ async fn run_test() -> Result<(), Error> {
         select3(
             // B's own socket doubles as the multicast impl, so the transport
             // joins the group multicast address once B is added to the group.
-            b_matter.run(&b_crypto, &b_net, &b_net, &b_net),
+            async { Ok(b_matter.run(&b_crypto, &b_net, &b_net, &b_net).await?) },
             b_responder.run::<4, 4>(),
             b_dm.run(),
         )

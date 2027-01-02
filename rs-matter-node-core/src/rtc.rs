@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -24,7 +24,6 @@ use crate::dm::{
     AttrChangeNotifier, AttrId, ClusterId, EndptId, EventEmitter, EventId, NodeId, EVENT_DATA_TAG,
     ROOT_ENDPOINT_ID,
 };
-use crate::error::Error;
 use crate::im::EventPriority;
 use crate::persist::{
     KvBlobStore, KvBlobStoreAccess, Persist, PersistError, LKG_UTC_KEY, TRUSTED_TIME_SOURCE_KEY,
@@ -206,12 +205,14 @@ impl Rtc {
     /// Install or clear the Trusted Time Source (Matter Core spec).
     /// `fab_idx` is the fabric performing the change —
     /// recorded so that fabric removal can clear an entry it owns.
+    ///
+    /// A `MissingTrustedTimeSource` event that cannot be emitted is only logged.
     pub fn set_trusted_time_source<E: EventEmitter>(
         &mut self,
         source: Option<TrustedTimeSource>,
         change_notifier: &dyn AttrChangeNotifier,
         event_emitter: E,
-    ) -> Result<(), Error> {
+    ) {
         if self.trusted_time_source != source {
             let previous = self.trusted_time_source;
 
@@ -228,7 +229,7 @@ impl Rtc {
             // request payload, transitioning from `Some(..)` → `None`).
             if self.trusted_time_source.is_none() && previous.is_some() {
                 // The event has no fields
-                event_emitter.emit_event(
+                let emitted = event_emitter.emit_event(
                     ROOT_ENDPOINT_ID,
                     TIME_SYNC_CLUSTER_ID,
                     MISSING_TRUSTED_TIME_SOURCE_EVENT_ID,
@@ -237,11 +238,16 @@ impl Rtc {
                         tw.start_struct(&EVENT_DATA_TAG)?;
                         tw.end_container()
                     },
-                )?;
+                );
+
+                if let Err(err) = emitted {
+                    warn!(
+                        "Failed to emit the MissingTrustedTimeSource event: {:?}",
+                        err
+                    );
+                }
             }
         }
-
-        Ok(())
     }
 
     /// Install or clear the Trusted Time Source (Matter Core spec).
@@ -258,9 +264,9 @@ impl Rtc {
         persist: &mut Persist<S>,
         change_notifier: &dyn AttrChangeNotifier,
         event_emitter: E,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         if self.trusted_time_source != source {
-            self.set_trusted_time_source(source, change_notifier, event_emitter)?;
+            self.set_trusted_time_source(source, change_notifier, event_emitter);
 
             match source {
                 Some(source) => {
@@ -421,9 +427,56 @@ pub struct TrustedTimeSource {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use crate::dm::{EventNumber, EventTLVWrite};
+    use crate::error::{Error, ErrorCode};
     use crate::persist::{MemKv, MemKvBlobStore};
+    use crate::tlv::TlvError;
 
     use super::*;
+
+    /// An events queue which takes no events
+    struct FullQueue;
+
+    impl EventEmitter for FullQueue {
+        fn emit_event<F>(
+            &self,
+            _endpoint_id: EndptId,
+            _cluster_id: ClusterId,
+            _event_id: EventId,
+            _priority: EventPriority,
+            _f: F,
+        ) -> Result<EventNumber, Error>
+        where
+            F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
+        {
+            Err(ErrorCode::ResourceExhausted.into())
+        }
+    }
+
+    #[test]
+    fn trusted_time_source_is_cleared_without_its_event() {
+        let kv = MemKv::new(MemKvBlobStore::default());
+        let source = TrustedTimeSource {
+            fab_idx: NonZeroU8::MIN,
+            node_id: 1,
+            endpoint: 0,
+        };
+
+        let mut rtc = Rtc::new();
+
+        for source in [Some(source), None] {
+            let mut persist = Persist::new(&kv);
+            rtc.set_trusted_time_source_persist(source, &mut persist, &(), FullQueue)
+                .unwrap();
+            persist.run().unwrap();
+
+            let mut loaded = Rtc::new();
+            loaded.load_persist(&kv).unwrap();
+
+            assert_eq!(rtc.trusted_time_source(), source);
+            assert_eq!(loaded.trusted_time_source(), source);
+        }
+    }
 
     #[test]
     fn persisted_utc_time_loads_back() {

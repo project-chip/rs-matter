@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,8 +26,10 @@ use crate::acl::AclEntry;
 use crate::basic_info::RegulatoryLocationType;
 use crate::crypto::{CanonAeadKey, CanonPkcSecretKey};
 use crate::error::ErrorCode;
-use crate::fabric::Fabric;
+use crate::fabric::{Fabric, FabricError, FabricErrorCode};
+use crate::failsafe::{FailSafeError, FailSafeErrorCode};
 use crate::networks::{Networks, NetworksError, WirelessCreds};
+use crate::persist::PersistError;
 use crate::tlv::{
     EitherIter, FromTLV, OctetStr, Octets, TLVArray, TLVArrayOrSlice, TLVElement, TLVTag, TLVWrite,
     TlvError, TlvErrorCode, ToTLV, Utf8Str, TLV,
@@ -37,11 +39,16 @@ use crate::tlv::{
 pub const HANDOVER_VERSION: u8 = 1;
 
 rs_matter_utils::error_type!(
-    /// The error of a [`CommissioningHandover`] that does not validate.
+    /// The error of suspending a commissioning on one node, or resuming it on another
+    /// one from its [`CommissioningHandover`].
+    ///
+    /// The errors of everything that takes part in it convert into it, as each of them
+    /// ends the handover. It is for the code of a node that hands over. No peer asks for
+    /// it, so it does not convert into `DmError`.
     pub HandoverError, HandoverErrorCode
 );
 
-/// The errors of a [`CommissioningHandover`] that does not validate.
+/// The errors of suspending or resuming a commissioning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum HandoverErrorCode {
@@ -51,16 +58,25 @@ pub enum HandoverErrorCode {
     Invalid,
     /// A part of the handover cannot be decoded as TLV, e.g. its ACL.
     Malformed,
+    /// The fail-safe or the fabric table does not accept it. E.g. `FailSafeRequired`:
+    /// there is no commissioning to suspend. `Busy`: another one is in progress.
+    /// `InvalidNoc`: the certificates do not verify.
+    FailSafe(FailSafeErrorCode),
+    /// The networks could not be staged, or restored from storage.
+    Networks,
+    /// The regulatory configuration could not be stored.
+    Persist,
 }
 
 // TODO: Remove this bridge once all dependent crates have been refactored to
 // explicitly handle `HandoverError`.
-//
-// Both codes map to the legacy code that was raised for them.
 impl From<HandoverErrorCode> for ErrorCode {
     fn from(value: HandoverErrorCode) -> Self {
         match value {
             HandoverErrorCode::Invalid | HandoverErrorCode::Malformed => ErrorCode::InvalidData,
+            HandoverErrorCode::FailSafe(code) => code.into(),
+            HandoverErrorCode::Networks => ErrorCode::Failure,
+            HandoverErrorCode::Persist => ErrorCode::StdIoError,
         }
     }
 }
@@ -69,6 +85,30 @@ impl From<HandoverErrorCode> for ErrorCode {
 // code. With `alloc` and `backtrace`, the error is kept as the source.
 rs_matter_utils::error_from!(TlvError => HandoverError, |err| {
     err.convert(HandoverErrorCode::Malformed).into()
+});
+
+impl From<FailSafeErrorCode> for HandoverErrorCode {
+    fn from(code: FailSafeErrorCode) -> Self {
+        Self::FailSafe(code)
+    }
+}
+
+rs_matter_utils::error_from!(FailSafeError => HandoverError);
+
+impl From<FabricErrorCode> for HandoverErrorCode {
+    fn from(code: FabricErrorCode) -> Self {
+        Self::FailSafe(FailSafeErrorCode::Fabric(code))
+    }
+}
+
+rs_matter_utils::error_from!(FabricError => HandoverError);
+
+rs_matter_utils::error_from!(NetworksError => HandoverError, |err| {
+    err.convert(HandoverErrorCode::Networks).into()
+});
+
+rs_matter_utils::error_from!(PersistError => HandoverError, |err| {
+    err.convert(HandoverErrorCode::Persist).into()
 });
 
 /// A borrowed view of one staged network, convertible from and to
@@ -503,6 +543,11 @@ mod tests {
     use crate::dm::Privilege;
     use crate::utils::storage::Vec;
     use crate::utils::storage::WriteBuf;
+
+    #[test]
+    fn code_is_one_byte() {
+        assert_eq!(core::mem::size_of::<HandoverErrorCode>(), 1);
+    }
 
     fn collect_acl<const N: usize>(acl: &TLVArrayOrSlice<'_, AclEntry>) -> Vec<AclEntry, N> {
         acl.iter().unwrap().map(|item| item.unwrap()).collect()

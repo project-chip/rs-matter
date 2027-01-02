@@ -327,16 +327,20 @@ fn run_case_handshake_test<const HANDLERS: usize, const PARALLEL: usize>(
 
         let device_fut = async {
             select(
-                device_matter.run(
-                    &crypto,
-                    DropFirstSigma2 {
-                        socket: &device_socket,
-                        enabled: drop_first_sigma2,
-                        first_two_packets: &first_two_packets,
-                    },
-                    &device_socket,
-                    NoNetwork,
-                ),
+                async {
+                    Ok(device_matter
+                        .run(
+                            &crypto,
+                            DropFirstSigma2 {
+                                socket: &device_socket,
+                                enabled: drop_first_sigma2,
+                                first_two_packets: &first_two_packets,
+                            },
+                            &device_socket,
+                            NoNetwork,
+                        )
+                        .await?)
+                },
                 responder.run::<HANDLERS>(),
             )
             .coalesce()

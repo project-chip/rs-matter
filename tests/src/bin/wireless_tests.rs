@@ -203,7 +203,7 @@ fn run_wifi() -> Result<(), Error> {
     let socket = async_io::Async::<UdpSocket>::bind(args::bind_addr())?;
 
     let mut mdns = pin!(mdns::run_mdns(matter, &crypto));
-    let mut transport = pin!(matter.run(&crypto, &socket, &socket, &socket));
+    let mut transport = pin!(async { Ok(matter.run(&crypto, &socket, &socket, &socket).await?) });
 
     matter.print_standard_qr_text(DiscoveryCapabilities::IP)?;
 
@@ -304,7 +304,7 @@ fn run_thread() -> Result<(), Error> {
     let socket = async_io::Async::<UdpSocket>::bind(args::bind_addr())?;
 
     let mut mdns = pin!(mdns::run_mdns(matter, &crypto));
-    let mut transport = pin!(matter.run(&crypto, &socket, &socket, &socket));
+    let mut transport = pin!(async { Ok(matter.run(&crypto, &socket, &socket, &socket).await?) });
 
     matter.print_standard_qr_text(DiscoveryCapabilities::IP)?;
 

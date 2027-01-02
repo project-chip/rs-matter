@@ -57,7 +57,7 @@ use rs_matter_respond::{DefaultResponder, ExchangeHandler, Responder};
 use rs_matter_sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use rs_matter_transport::network::tcp::TcpCapability;
 use rs_matter_transport::network::{
-    Address, ChainedNetwork, NetworkMulticast, NetworkReceive, NetworkSend, NoNetwork,
+    Address, ChainedNetwork, NetworkError, NetworkMulticast, NetworkReceive, NetworkSend, NoNetwork,
 };
 use rs_matter_transport::MatterBuffers;
 use rs_matter_utils::error::Error;
@@ -559,7 +559,9 @@ where
             .print_standard_qr_text(self.discovery_capabilities())?;
 
         self.matter()
-            .print_standard_qr_code(QrTextType::Unicode, self.discovery_capabilities())
+            .print_standard_qr_code(QrTextType::Unicode, self.discovery_capabilities())?;
+
+        Ok(())
     }
 
     /// The ways a commissioner can discover the device: over BLE on Wifi and Thread, over
@@ -726,12 +728,15 @@ where
                 ChainedNetwork::new(is_oper, recv, comm_recv),
                 ChainedNetwork::new(Address::is_udp, multicast, NoNetwork),
             )
-            .await
+            .await?;
         } else {
             info!("Running operational network");
 
-            self.run_transport_net(crypto, send, recv, multicast).await
+            self.run_transport_net(crypto, send, recv, multicast)
+                .await?;
         }
+
+        Ok(())
     }
 
     /// This method runs the mDNS service.
@@ -1097,7 +1102,7 @@ where
         send: S,
         recv: R,
         multicast: M,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
+    ) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend + 't
     where
         C: Crypto + 't,
         S: NetworkSend + 't,

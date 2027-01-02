@@ -44,7 +44,8 @@ use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node};
 use rs_matter::error::Error;
-use rs_matter::handover::CommissioningHandover;
+use rs_matter::failsafe::FailSafeErrorCode;
+use rs_matter::handover::{CommissioningHandover, HandoverError, HandoverErrorCode};
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::onboard::cac::{IcacGenerator, RcacGenerator};
@@ -225,7 +226,7 @@ async fn run() -> Result<(), Error> {
 
     let device_a_fut = async {
         select3(
-            device_a.run(&crypto, &net_a, &net_a, NoNetwork),
+            async { Ok(device_a.run(&crypto, &net_a, &net_a, NoNetwork).await?) },
             responder_a.run::<4, 4>(),
             dm_a.run(),
         )
@@ -235,7 +236,7 @@ async fn run() -> Result<(), Error> {
 
     let device_b_fut = async {
         select3(
-            device_b.run(&crypto, &net_b, &net_b, NoNetwork),
+            async { Ok(device_b.run(&crypto, &net_b, &net_b, NoNetwork).await?) },
             responder_b.run::<4, 4>(),
             dm_b.run(),
         )
@@ -267,6 +268,19 @@ async fn run() -> Result<(), Error> {
     match select(&mut devices_fut, &mut controller_fut).await {
         Either::First(r) => panic!("A device exited unexpectedly: {r:?}"),
         Either::Second(result) => result,
+    }
+}
+
+/// What a caller of `suspend_commissioning` can use as the error of its closure
+#[derive(Debug, PartialEq, Eq)]
+enum ExportError {
+    Handover(HandoverErrorCode),
+    Export,
+}
+
+impl From<HandoverError> for ExportError {
+    fn from(err: HandoverError) -> Self {
+        Self::Handover(err.code())
     }
 }
 
@@ -380,22 +394,31 @@ async fn run_controller_flow<C: Crypto, K: KvBlobStoreAccess>(
         let len = wb.get_tail();
         buf.truncate(len);
 
-        Ok(buf)
+        Ok::<_, Error>(buf)
     };
 
     // Nothing to export without a pending AddNOC
-    assert!(device_b
-        .matter
-        .suspend_commissioning(DummyNetworks, NETWORKS_KEY, &device_b.kv, serialize)
-        .is_err());
-
-    // A failing closure leaves A untouched
-    assert!(device_a
-        .matter
-        .suspend_commissioning(DummyNetworks, NETWORKS_KEY, &device_a.kv, |_| Err::<(), _>(
-            rs_matter::error::ErrorCode::Invalid.into()
+    let exported =
+        device_b
+            .matter
+            .suspend_commissioning(DummyNetworks, NETWORKS_KEY, &device_b.kv, |_| {
+                Ok::<_, HandoverError>(())
+            });
+    assert_eq!(
+        exported.map_err(|err| err.code()),
+        Err(HandoverErrorCode::FailSafe(
+            FailSafeErrorCode::FailSafeRequired
         ))
-        .is_err());
+    );
+
+    // A failing closure leaves A untouched, and the caller gets the closure's own error
+    let exported =
+        device_a
+            .matter
+            .suspend_commissioning(DummyNetworks, NETWORKS_KEY, &device_a.kv, |_| {
+                Err::<(), _>(ExportError::Export)
+            });
+    assert_eq!(exported, Err(ExportError::Export));
     assert!(
         device_a.matter.has_fabrics(),
         "A should still hold the fabric"
@@ -451,11 +474,12 @@ async fn run_controller_flow<C: Crypto, K: KvBlobStoreAccess>(
         Ok::<_, Error>(())
     })?;
     assert!(advertised, "B should advertise the resumed fabric");
-    assert!(
+    assert_eq!(
         device_b
             .matter
             .resume_commissioning(crypto, DummyNetworks, NETWORKS_KEY, &device_b.kv, &handover)
-            .is_err(),
+            .map_err(|err| err.code()),
+        Err(HandoverErrorCode::FailSafe(FailSafeErrorCode::Busy)),
         "a second resume while the fail-safe is armed must fail"
     );
     assert!(

@@ -259,7 +259,7 @@ fn run_wifi(connection: Connection, adapter: Option<String>) -> Result<(), Error
             Ok(bluetooth_bluez.as_mut().await?)
         });
 
-        let mut transport = pin!(matter.run(&crypto, &btp, &btp, NoNetwork));
+        let mut transport = pin!(async { Ok(matter.run(&crypto, &btp, &btp, NoNetwork).await?) });
         let mut prov = pin!(async {
             NetCtlState::wait_prov_ready(&net_ctl_state, &btp).await;
             Ok(())
@@ -281,7 +281,7 @@ fn run_wifi(connection: Connection, adapter: Option<String>) -> Result<(), Error
     let socket = async_io::Async::<UdpSocket>::bind(args::bind_addr())?;
 
     let mut mdns = pin!(mdns::run_mdns(matter, &crypto));
-    let mut transport = pin!(matter.run(&crypto, &socket, &socket, &socket));
+    let mut transport = pin!(async { Ok(matter.run(&crypto, &socket, &socket, &socket).await?) });
 
     #[cfg(not(windows))]
     let mut term_signal = Signals::new([Signal::Term])?;
@@ -373,7 +373,7 @@ fn run_thread(connection: Connection, adapter: Option<String>) -> Result<(), Err
             Ok(result?)
         });
 
-        let mut transport = pin!(matter.run(&crypto, &btp, &btp, NoNetwork));
+        let mut transport = pin!(async { Ok(matter.run(&crypto, &btp, &btp, NoNetwork).await?) });
         let mut prov = pin!(async {
             NetCtlState::wait_prov_ready(&net_ctl_state, &btp).await;
             Ok(())
@@ -422,7 +422,7 @@ fn run_thread(connection: Connection, adapter: Option<String>) -> Result<(), Err
     let socket = async_io::Async::<UdpSocket>::bind(args::bind_addr())?;
 
     let mut mdns = pin!(mdns::run_mdns(matter, &crypto));
-    let mut transport = pin!(matter.run(&crypto, &socket, &socket, &socket));
+    let mut transport = pin!(async { Ok(matter.run(&crypto, &socket, &socket, &socket).await?) });
 
     #[cfg(not(windows))]
     let mut term_signal = Signals::new([Signal::Term])?;

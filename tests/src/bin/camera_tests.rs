@@ -608,7 +608,11 @@ fn main() -> Result<(), Error> {
 
     let mut mdns = pin!(mdns::run_mdns(matter, &crypto));
     let mut transport = pin!(rs_matter::utils::futures::select(
-        matter.run(&crypto, &mut net_send, &mut net_recv, &mut net_multicast),
+        async {
+            Ok(matter
+                .run(&crypto, &mut net_send, &mut net_recv, &mut net_multicast)
+                .await?)
+        },
         async { Ok(tcp.run().await?) },
     )
     .coalesce());

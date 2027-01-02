@@ -361,5 +361,6 @@ fn map_open_window_err(ctx: &impl InvokeContext, err: CommWindowError) -> DmErro
         CommWindowErrorCode::Busy => cluster_status_err(ctx, StatusCode::Busy),
         CommWindowErrorCode::InvalidTimeout => ImStatusErrorCode::InvalidCommand.into(),
         CommWindowErrorCode::InvalidSalt => ImStatusErrorCode::ConstraintError.into(),
+        CommWindowErrorCode::Crypto => ImStatusErrorCode::Failure.into(),
     }
 }

@@ -454,7 +454,11 @@ async fn run_fabric_survives_reboot() {
 
     let device_fut = async {
         select3(
-            device_matter.run(&device_crypto, &device_socket, &device_socket, NoNetwork),
+            async {
+                Ok(device_matter
+                    .run(&device_crypto, &device_socket, &device_socket, NoNetwork)
+                    .await?)
+            },
             responder.run::<4, 4>(),
             dm.run(),
         )
@@ -633,7 +637,11 @@ async fn run_removed_fabric_gone_after_reboot() {
 
     let device_fut = async {
         select(
-            device_matter.run(&crypto, &device_socket, &device_socket, NoNetwork),
+            async {
+                Ok(device_matter
+                    .run(&crypto, &device_socket, &device_socket, NoNetwork)
+                    .await?)
+            },
             responder.run::<4>(),
         )
         .coalesce()

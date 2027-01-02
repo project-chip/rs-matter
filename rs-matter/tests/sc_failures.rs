@@ -111,7 +111,11 @@ where
 
     let device_fut = async {
         select(
-            device.run(&crypto, &device_socket, &device_socket, NoNetwork),
+            async {
+                Ok(device
+                    .run(&crypto, &device_socket, &device_socket, NoNetwork)
+                    .await?)
+            },
             async {
                 if respond {
                     responder.run::<4>().await

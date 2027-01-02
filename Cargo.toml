@@ -150,7 +150,7 @@ tokio-stream = "0.1"
 uuid = "1"
 verhoeff = { version = "1", default-features = false }
 windows = "0.62"
-zbus = "5.8"
+zbus = "5.19"
 zeroconf = "0.18"
 
 # Used by the proc-macros and the code generator

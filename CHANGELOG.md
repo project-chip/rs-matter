@@ -6,7 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
-* Breaking: `rs-matter-sc` and `rs-matter-bdx` return errors of their own rather than the legacy `Error`. CASE, PASE and the other Secure Channel messages return `ScError`, opening a commissioning window returns `CommWindowError`, and a BDX transfer returns `BdxError`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles
+* Breaking: `rs-matter-node` and `rs-matter-onboard` no longer return the legacy `Error`. `Commissioner` returns the new `CommissionError`, the certificate generators next to it return `CertError`, and the methods of `Matter` return the error of what they do, e.g. `NetworkError` for `run` and `PersistError` for `startup`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles (#763)
+  * New: a commissioner can tell why a commissioning failed, e.g. a wrong passcode (`CommissionErrorCode::Session(ScErrorCode::NotAuthenticated)`) from a device that has no room for another fabric (`NocRefused`)
+  * Breaking: to join `Matter::run` with tasks that return another error, convert its error first, e.g. `async { Ok(matter.run(..).await?) }`
+  * Breaking: `Matter::close_comm_window`, `InteractionModel::close_comm_window` and `Rtc::set_trusted_time_source` no longer return a `Result`
+  * Breaking: `Matter::suspend_commissioning` returns the error of its closure, which has to convert from `HandoverError`
+  * Breaking: `GroupMembership::is_member` returns `DmError`
+  * Breaking: the legacy `Error::is_peer_unresponsive` is gone. `TransportError`, `ScError`, `ImClientError`, `BdxError` and `CommissionError` have it
+  * Fix: the Trusted Time Source is cleared in storage too when its event cannot be emitted
+* Breaking: `rs-matter-sc` and `rs-matter-bdx` return errors of their own rather than the legacy `Error`. CASE, PASE and the other Secure Channel messages return `ScError`, opening a commissioning window returns `CommWindowError`, and a BDX transfer returns `BdxError`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles (#762)
   * New: a PASE initiator can tell a wrong passcode (`ScErrorCode::NotAuthenticated`) from a peer that is busy (`StatusBusy`), and a BDX transfer that the peer ended has its status (`BdxErrorCode::Status`)
   * Breaking: `ScStatusCode` replaces `SCStatusCodes`. It is `Success`, `CloseSession`, or `Error` with one of the new `ScStatusErrorCode`. `BdxStatus` is now `BdxStatusErrorCode`
   * Breaking: the implementations of `AsyncScHandler` return `ScError`, and those of `BdxHandler` return `BdxError`

@@ -754,7 +754,7 @@ where
             return Ok(true);
         }
 
-        Ok(self.groups.is_member(fab_idx, group_id, endpoint_id)?)
+        self.groups.is_member(fab_idx, group_id, endpoint_id)
     }
 
     /// Stamp `(endpoint, group, scene)` as the recalled scene for

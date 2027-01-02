@@ -70,16 +70,18 @@ use core::future::{pending, Future};
 use core::num::NonZeroU8;
 
 use crate::cert::gen::Validity;
+use crate::cert::CertError;
 use crate::crypto::{Crypto, Rng, AEAD_CANON_KEY_LEN};
 use crate::dm::NodeId;
 use crate::dm::ROOT_ENDPOINT_ID;
-use crate::error::{Error, ErrorCode};
+use crate::im::{ImClientErrorCode, ImStatusErrorCode};
 use crate::noc::NocGenerator;
+use crate::sc::{ExchangeInitiator as _, ScErrorCode};
 use crate::tlv::{FromTLV, OctetStr, TLVElement};
 use crate::transport::exchange::Exchange;
 use crate::transport::network::Address;
 use crate::transport::session::SessionMode;
-use crate::transport::TransportPreference;
+use crate::transport::{TransportErrorCode, TransportPreference};
 use rs_matter_dm_clusters::general_commissioning::{
     CommissioningErrorEnum, GeneralCommissioningClient,
 };
@@ -91,11 +93,10 @@ use rs_matter_dm_clusters::operational_credentials::{
 use rs_matter_cert as cert;
 use rs_matter_crypto as crypto;
 use rs_matter_dm_core as dm;
-use rs_matter_node::transport;
 use rs_matter_node::Matter;
-use rs_matter_sc::ExchangeInitiator as _;
+use rs_matter_node::{im, transport};
+use rs_matter_sc as sc;
 use rs_matter_tlv as tlv;
-use rs_matter_utils::error;
 use rs_matter_utils::futures::{select, Either};
 use rs_matter_utils::sync::blocking::CellMutex;
 use rs_matter_utils::sync::MaybeSend;
@@ -107,7 +108,10 @@ extern crate alloc;
 pub(crate) mod fmt;
 
 pub mod cac;
+mod error;
 pub mod noc;
+
+pub use error::{CommissionError, CommissionErrorCode};
 
 /// NOCSRElements ([Matter Core spec]) is a struct with:
 ///   ctx(0) = `csr` (PKCS#10 CertificationRequest, DER-encoded)
@@ -134,7 +138,7 @@ pub struct CommissionOptions {
     /// Until then the only supported mode is `true` (accept the device's
     /// attestation unconditionally) — suitable only for test devices like
     /// `chip-all-clusters-app`. Setting `false` causes commissioning to
-    /// fail with [`ErrorCode::Failure`] (no verification path exists yet).
+    /// fail with [`CommissionErrorCode::Attestation`] (no verification path exists yet).
     pub allow_test_attestation: bool,
 }
 
@@ -217,7 +221,7 @@ pub trait CommissionHooks {
     /// it already does. It may be awaited several times in one commissioning.
     ///
     /// A cancel rolls the device back ([`CommissionStep::Cleanup`]), and the
-    /// commissioning returns [`ErrorCode::Cancelled`].
+    /// commissioning returns [`CommissionErrorCode::Cancelled`].
     fn cancelled(&self) -> impl Future<Output = ()> + MaybeSend {
         pending()
     }
@@ -346,7 +350,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         device_node_id: NodeId,
         validity: Validity,
         hooks: H,
-    ) -> Result<CommissionResult, Error> {
+    ) -> Result<CommissionResult, CommissionError> {
         hooks.step(CommissionStep::Pase);
 
         let pase_session_id = cancellable(
@@ -393,7 +397,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         device_node_id: NodeId,
         validity: Validity,
         hooks: H,
-    ) -> Result<CommissionResult, Error> {
+    ) -> Result<CommissionResult, CommissionError> {
         // A CASE session to the NodeID we are about to assign can only be left
         // over from a previous holder of it (NodeIDs get reused, e.g. after a
         // decommission): no live device can hold an ID we are only now handing
@@ -434,7 +438,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
     /// the device rolls the commissioning back at once: for a caller cancelling,
     /// or giving up before phase 2. Does not end the session (see
     /// [`Self::end_pase`]).
-    pub async fn disarm_fail_safe(&self, pase_session_id: u32) -> Result<(), Error> {
+    pub async fn disarm_fail_safe(&self, pase_session_id: u32) -> Result<(), CommissionError> {
         self.arm_fail_safe(pase_session_id, 0).await
     }
 
@@ -470,7 +474,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         &mut self,
         phase1: &CommissionResult,
         hooks: H,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CommissionError> {
         let hooks = StepTracker::new(hooks, CommissionStep::FindOperational);
 
         let result = self.try_complete_via_case(phase1, &hooks).await;
@@ -478,7 +482,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         if let Err(err) = &result {
             hooks.log_failure(err);
 
-            if err.code() == ErrorCode::Cancelled {
+            if err.code() == CommissionErrorCode::Cancelled {
                 hooks.step(CommissionStep::Cleanup);
                 let _ = self.disarm_fail_safe(phase1.pase_session_id).await;
             }
@@ -495,33 +499,27 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         &mut self,
         phase1: &CommissionResult,
         hooks: H,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CommissionError> {
         let fab_idx = self.fab_idx;
 
-        let mut last_err = None;
-        let attempts = self.case_attempts.max(1);
+        let mut attempt = 1;
 
-        for attempt in 0..attempts {
+        loop {
             match self
                 .commissioning_complete(fab_idx, phase1.device_node_id, &hooks)
                 .await
             {
-                Ok(()) => return Ok(()),
-                Err(err) if Self::phase2_worth_retrying(&err) => {
-                    if attempt + 1 < attempts {
-                        warn!(
-                            "Commissioning phase 2 attempt {} failed: {:?}; retrying",
-                            attempt + 1,
-                            err
-                        );
-                    }
-                    last_err = Some(err);
+                Err(err) if attempt < self.case_attempts && phase2_worth_retrying(&err) => {
+                    warn!(
+                        "Commissioning phase 2 attempt {} failed: {:?}; retrying",
+                        attempt, err
+                    );
+
+                    attempt += 1;
                 }
-                Err(err) => return Err(err),
+                result => break result,
             }
         }
-
-        Err(last_err.unwrap_or_else(|| ErrorCode::Failure.into()))
     }
 
     /// Phase 1 of [`Self::commission_over_pase`].
@@ -532,7 +530,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         device_node_id: NodeId,
         validity: Validity,
         hooks: H,
-    ) -> Result<CommissionResult, Error> {
+    ) -> Result<CommissionResult, CommissionError> {
         hooks.step(CommissionStep::ArmFailSafe);
         self.arm_fail_safe(pase_session_id, opts.fail_safe_secs)
             .await?;
@@ -546,7 +544,10 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         // is borrowed from the response RX buffer — no per-call staging
         // copy of the (up to ~400-byte) DER blob on our stack.
         let mut csr_nonce = [0u8; 32];
-        self.crypto.rand()?.fill_bytes(&mut csr_nonce);
+        self.crypto
+            .rand()
+            .map_err(|err| err.convert(CommissionErrorCode::Crypto))?
+            .fill_bytes(&mut csr_nonce);
 
         // Field-projection borrows so the closure passed to
         // `csr_request` (and the buf-staged AddTrustedRoot / AddNOC
@@ -573,13 +574,16 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         // `MAX_CERT_TLV_LEN` slot. IPK is a 16-byte fixed-size stack
         // array — trivial.
         let rcac_len = matter.with_state(|state| {
-            let fabric = state.fabrics.fabric(fab_idx)?;
+            let fabric = state
+                .fabrics
+                .get(fab_idx)
+                .ok_or(CommissionErrorCode::NoFabric)?;
             let rcac = fabric.root_ca();
             if rcac.len() > buf.len() {
-                return Err(Error::from(ErrorCode::BufferTooSmall));
+                return Err(CommissionErrorCode::BufferTooSmall.into());
             }
             buf[..rcac.len()].copy_from_slice(rcac);
-            Ok::<_, Error>(rcac.len())
+            Ok::<_, CommissionError>(rcac.len())
         })?;
         hooks.step(CommissionStep::AddTrustedRootCertificate);
         Self::add_trusted_root_certificate(matter, crypto, pase_session_id, &buf[..rcac_len])
@@ -591,14 +595,17 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         // `.epoch_key()` is the right one.
         let mut ipk_bytes = [0u8; AEAD_CANON_KEY_LEN];
         let (icac_len, admin_node_id, admin_vendor_id) = matter.with_state(|state| {
-            let fabric = state.fabrics.fabric(fab_idx)?;
+            let fabric = state
+                .fabrics
+                .get(fab_idx)
+                .ok_or(CommissionErrorCode::NoFabric)?;
             let icac = fabric.icac();
             if icac.len() > buf.len() {
-                return Err(Error::from(ErrorCode::BufferTooSmall));
+                return Err(CommissionErrorCode::BufferTooSmall.into());
             }
             buf[..icac.len()].copy_from_slice(icac);
             ipk_bytes.copy_from_slice(fabric.ipks().dest_id_keyset().epoch_key().access());
-            Ok::<_, Error>((icac.len(), fabric.node_id(), fabric.vendor_id()))
+            Ok::<_, CommissionError>((icac.len(), fabric.node_id(), fabric.vendor_id()))
         })?;
 
         // AddNOC. `&buf[..icac_len]` is empty for RCAC-direct fabrics
@@ -629,7 +636,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         &self,
         pase_session_id: u32,
         expiry_seconds: u16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CommissionError> {
         let exchange =
             Exchange::initiate_for_session(self.matter.transport(), &self.crypto, pase_session_id)?;
 
@@ -637,7 +644,10 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
     }
 
     /// `GeneralCommissioning::ArmFailSafe(expiry, breadcrumb=0)` on `exchange`.
-    async fn send_arm_fail_safe(exchange: Exchange<'_>, expiry_seconds: u16) -> Result<(), Error> {
+    async fn send_arm_fail_safe(
+        exchange: Exchange<'_>,
+        expiry_seconds: u16,
+    ) -> Result<(), CommissionError> {
         let handle = exchange
             .general_commissioning()
             .arm_fail_safe(ROOT_ENDPOINT_ID, |req| {
@@ -652,7 +662,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         handle.complete().await?;
 
         if code != CommissioningErrorEnum::OK {
-            return Err(ErrorCode::Failure.into());
+            return Err(CommissionErrorCode::Refused(code).into());
         }
 
         Ok(())
@@ -677,9 +687,9 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         pase_session_id: u32,
         csr_nonce: &[u8; 32],
         use_csr: F,
-    ) -> Result<R, Error>
+    ) -> Result<R, CommissionError>
     where
-        F: FnOnce(&[u8]) -> Result<R, Error>,
+        F: FnOnce(&[u8]) -> Result<R, CertError>,
     {
         let exchange = Exchange::initiate_for_session(matter.transport(), crypto, pase_session_id)?;
 
@@ -704,7 +714,11 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
 
             if nonce_echo.0 != csr_nonce {
                 // Replay / freshness failure — abort before minting a NOC.
-                return Err(ErrorCode::Failure.into());
+                warn!("The CSR of the device does not have our nonce");
+
+                return Err(
+                    CommissionErrorCode::Request(ImClientErrorCode::InvalidResponse).into(),
+                );
             }
 
             use_csr(csr_tlv.0)?
@@ -725,7 +739,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         crypto: &C,
         pase_session_id: u32,
         rcac_tlv: &[u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), CommissionError> {
         let exchange = Exchange::initiate_for_session(matter.transport(), crypto, pase_session_id)?;
 
         exchange
@@ -755,7 +769,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         ipk: &[u8],
         admin_case_subject: u64,
         admin_vendor_id: u16,
-    ) -> Result<NonZeroU8, Error> {
+    ) -> Result<NonZeroU8, CommissionError> {
         let exchange = Exchange::initiate_for_session(matter.transport(), crypto, pase_session_id)?;
 
         let handle = exchange
@@ -782,26 +796,16 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         handle.complete().await?;
 
         if status != NodeOperationalCertStatusEnum::OK {
-            return Err(ErrorCode::Failure.into());
+            return Err(CommissionErrorCode::NocRefused(status).into());
         }
 
         // Spec reserves `fabric_index=0` for PASE / no-fabric; the
         // device must assign a non-zero slot on a successful `AddNOC`.
         // A missing field or a zero value is a peer-side bug — surface
-        // it as `InvalidData` rather than silently widening.
+        // it as `InvalidResponse` rather than silently widening.
         fabric_index
             .and_then(NonZeroU8::new)
-            .ok_or_else(|| ErrorCode::InvalidData.into())
-    }
-
-    /// Whether a failed phase-2 attempt is worth driving the whole sequence
-    /// again.
-    fn phase2_worth_retrying(err: &Error) -> bool {
-        err.is_peer_unresponsive()
-            || matches!(
-                err.code(),
-                ErrorCode::NotFound | ErrorCode::NoSession | ErrorCode::Busy
-            )
+            .ok_or_else(|| CommissionErrorCode::Request(ImClientErrorCode::InvalidResponse).into())
     }
 
     pub(crate) async fn commissioning_complete<H: CommissionHooks>(
@@ -809,7 +813,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         fab_idx: NonZeroU8,
         peer_node_id: NodeId,
         hooks: H,
-    ) -> Result<(), Error> {
+    ) -> Result<(), CommissionError> {
         hooks.step(CommissionStep::FindOperational);
 
         let exchange = cancellable(
@@ -838,7 +842,7 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
         handle.complete().await?;
 
         if code != CommissioningErrorEnum::OK {
-            return Err(ErrorCode::Failure.into());
+            return Err(CommissionErrorCode::Refused(code).into());
         }
 
         Ok(())
@@ -849,31 +853,51 @@ impl<'a, 'b, C: Crypto> Commissioner<'a, 'b, C> {
     /// Returns `Ok(())` iff `allow_test_attestation` is set; real
     /// verification (RequestAttestation → DCL chain validation) lands
     /// in a follow-up.
-    async fn verify_device_attestation(&self, opts: &CommissionOptions) -> Result<(), Error> {
+    async fn verify_device_attestation(
+        &self,
+        opts: &CommissionOptions,
+    ) -> Result<(), CommissionError> {
         if opts.allow_test_attestation {
             return Ok(());
         }
 
-        Err(ErrorCode::Failure.into())
+        Err(CommissionErrorCode::Attestation.into())
     }
 }
 
+/// Whether a failed phase-2 attempt is worth driving the whole sequence again: the device
+/// is not there yet, or it is busy.
+fn phase2_worth_retrying(err: &CommissionError) -> bool {
+    err.is_peer_unresponsive()
+        || matches!(
+            err.code(),
+            CommissionErrorCode::Session(
+                ScErrorCode::Transport(
+                    TransportErrorCode::NotFound | TransportErrorCode::NoSession
+                ) | ScErrorCode::StatusBusy
+            ) | CommissionErrorCode::Request(
+                ImClientErrorCode::TransportNoSession
+                    | ImClientErrorCode::Status(ImStatusErrorCode::Busy)
+            )
+        )
+}
+
 /// `fut`, unless `hooks` cancels it first.
-async fn cancellable<T, E, F, H>(fut: F, hooks: H) -> Result<T, Error>
+async fn cancellable<T, E, F, H>(fut: F, hooks: H) -> Result<T, CommissionError>
 where
-    E: Into<Error>,
+    E: Into<CommissionError>,
     F: Future<Output = Result<T, E>>,
     H: CommissionHooks,
 {
     match select(fut, hooks.cancelled()).await {
         Either::First(result) => result.map_err(Into::into),
-        Either::Second(()) => Err(ErrorCode::Cancelled.into()),
+        Either::Second(()) => Err(CommissionErrorCode::Cancelled.into()),
     }
 }
 
 /// Log a commissioning that failed at `step`. A cancel is not a failure.
-fn log_failure(step: CommissionStep, err: &Error) {
-    if err.code() != ErrorCode::Cancelled {
+fn log_failure(step: CommissionStep, err: &CommissionError) {
+    if err.code() != CommissionErrorCode::Cancelled {
         warn!("Commissioning failed at step {:?}: {:?}", step, err);
     }
 }
@@ -895,7 +919,7 @@ impl<H> StepTracker<H> {
     }
 
     /// Log a failure of the commissioning at the last step.
-    fn log_failure(&self, err: &Error) {
+    fn log_failure(&self, err: &CommissionError) {
         log_failure(self.step.lock(|step| *step), err);
     }
 }
@@ -911,5 +935,52 @@ where
 
     fn cancelled(&self) -> impl Future<Output = ()> + MaybeSend {
         self.hooks.cancelled()
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phase2_retried_if_the_device_may_answer_later() {
+        use CommissionErrorCode::*;
+
+        for (code, expected) in [
+            (
+                Session(ScErrorCode::Transport(TransportErrorCode::NotFound)),
+                true,
+            ),
+            (
+                Session(ScErrorCode::Transport(TransportErrorCode::NoSession)),
+                true,
+            ),
+            (
+                Session(ScErrorCode::Transport(TransportErrorCode::TxTimeout)),
+                true,
+            ),
+            (
+                Session(ScErrorCode::Transport(TransportErrorCode::Crypto)),
+                false,
+            ),
+            (Session(ScErrorCode::StatusBusy), true),
+            (Session(ScErrorCode::NotAuthenticated), false),
+            (Request(ImClientErrorCode::TransportRxTimeout), true),
+            (Request(ImClientErrorCode::TransportNoSession), true),
+            (
+                Request(ImClientErrorCode::Status(ImStatusErrorCode::Busy)),
+                true,
+            ),
+            (
+                Request(ImClientErrorCode::Status(ImStatusErrorCode::NotFound)),
+                false,
+            ),
+            (Request(ImClientErrorCode::InvalidResponse), false),
+            (Refused(CommissioningErrorEnum::NoFailSafe), false),
+            (Cancelled, false),
+        ] {
+            assert_eq!(phase2_worth_retrying(&code.into()), expected, "{code:?}");
+        }
     }
 }
