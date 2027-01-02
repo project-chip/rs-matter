@@ -109,7 +109,7 @@ use rs_matter::dm::{
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::PROTO_ID_INTERACTION_MODEL;
 use rs_matter::im::{ImStatusErrorCode, InteractionModel, InteractionModelState};
-use rs_matter::ota::{OtaImageHeader, OTA_IMAGE_DIGEST_SHA256};
+use rs_matter::ota::{OtaError, OtaErrorCode, OtaImageHeader, OTA_IMAGE_DIGEST_SHA256};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;
 use rs_matter::persist::KvBlobStoreAccess;
@@ -117,6 +117,7 @@ use rs_matter::respond::{ChainedExchangeHandler, Responder};
 use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::sc::SecureChannel;
+use rs_matter::tlv::TlvErrorCode;
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::init::InitMaybeUninit;
@@ -1532,22 +1533,20 @@ impl OtaImages for OtaFileImages {
         file_designator: &[u8],
         offset: u64,
         buf: &mut [u8],
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, OtaError> {
         use std::io::{Read, Seek, SeekFrom};
 
         if file_designator != OTA_FILE_DESIGNATOR.as_bytes() {
-            return Err(rs_matter::error::ErrorCode::NotFound.into());
+            return Err(OtaErrorCode::Read.into());
         }
         let Some(path) = &self.path else {
-            return Err(rs_matter::error::ErrorCode::NotFound.into());
+            return Err(OtaErrorCode::Read.into());
         };
 
-        let mut f = std::fs::File::open(path).map_err(|_| rs_matter::error::ErrorCode::NotFound)?;
+        let mut f = std::fs::File::open(path).map_err(|_| OtaErrorCode::Read)?;
         f.seek(SeekFrom::Start(offset))
-            .map_err(|_| rs_matter::error::ErrorCode::Invalid)?;
-        let n = f
-            .read(buf)
-            .map_err(|_| rs_matter::error::ErrorCode::Invalid)?;
+            .map_err(|_| OtaErrorCode::Read)?;
+        let n = f.read(buf).map_err(|_| OtaErrorCode::Read)?;
 
         Ok(n)
     }
@@ -1685,10 +1684,10 @@ async fn download_image(
             if resp.status()? != StatusEnum::UpdateAvailable {
                 return Ok(None);
             }
-            let uri = resp.image_uri()?.ok_or(ErrorCode::InvalidData)?.as_bytes();
+            let uri = resp.image_uri()?.ok_or(TlvErrorCode::NotFound)?.as_bytes();
             uri_buf
                 .get_mut(..uri.len())
-                .ok_or(ErrorCode::NoSpace)?
+                .ok_or(TlvErrorCode::CapacityExceeded)?
                 .copy_from_slice(uri);
 
             Ok(Some((uri.len(), resp.software_version()?)))

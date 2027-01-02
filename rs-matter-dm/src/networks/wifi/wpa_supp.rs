@@ -18,6 +18,7 @@
 //! Wifi network controller implementation based on the wpa-supplicant D-Bus service.
 
 use core::future::Future;
+use core::ops::ControlFlow;
 
 use std::collections::HashMap;
 
@@ -27,13 +28,12 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, OwnedValue, Value};
 use zbus::Connection;
 
 use crate::dm::clusters::net_comm::{
-    NetCtl, NetCtlError, NetworkScanInfo, NetworkType, WiFiBandEnum, WiFiSecurityBitmap,
-    WirelessCreds,
+    NetCtl, NetCtlError, NetCtlErrorCode, NetworkScanInfo, NetworkType, WiFiBandEnum,
+    WiFiSecurityBitmap, WirelessCreds,
 };
 use crate::dm::clusters::wifi_diag::{SecurityTypeEnum, WiFiVersionEnum, WifiDiag, WirelessDiag};
-use crate::dm::networks::NetChangeNotif;
+use crate::dm::networks::{poll_netifs_changed, NetChangeNotif};
 use crate::dm::DmError;
-use crate::error::{Error, ErrorCode};
 use crate::tlv::Nullable;
 use crate::utils::futures::{select, Either};
 use crate::utils::sync::{blocking, IfMultiMutex, MaybeSend, MaybeSendSync};
@@ -104,7 +104,7 @@ where
     /// Wait for the interface state as follows:
     /// - If `for_connection` is true, wait until the interface is connected to a network.
     /// - If `for_connection` is false, wait until the interface state changes (e.g., connected, disconnected or other change).
-    async fn wait(&self, for_connection: bool) -> Result<(), Error> {
+    async fn wait(&self, for_connection: bool) -> Result<(), zbus::Error> {
         let interface = self.interface().await?;
 
         let mut iface_state_changed = interface.receive_state_changed().await;
@@ -116,7 +116,7 @@ where
                 self.network_scan_info(&bss, |info| {
                     let info = info.map(WifiConnInfo::new);
 
-                    Ok(self.update_wifi_conn_info(info))
+                    self.update_wifi_conn_info(info)
                 })
                 .await?
             } else {
@@ -168,9 +168,9 @@ where
     }
 
     /// Get the network scan information for a given BSS object path.
-    async fn network_scan_info<F, R>(&self, bss: &ObjectPath<'_>, f: F) -> Result<R, Error>
+    async fn network_scan_info<F, R>(&self, bss: &ObjectPath<'_>, f: F) -> Result<R, zbus::Error>
     where
-        F: FnOnce(Option<&NetworkScanInfo>) -> Result<R, Error>,
+        F: FnOnce(Option<&NetworkScanInfo>) -> R,
     {
         let bss_info = BSSProxy::builder(self.connection)
             .path(bss)?
@@ -236,10 +236,10 @@ where
                 rssi: bss_info.signal().await?.min(i8::MIN as _).max(i8::MAX as _) as i8,
             };
 
-            f(Some(&network_scan_info))
+            Ok(f(Some(&network_scan_info)))
         } else {
             // Skip ad-hoc networks, we are only interested in infrastructure ones
-            f(None)
+            Ok(f(None))
         }
     }
 }
@@ -268,7 +268,7 @@ where
 
     async fn scan<F>(&self, network: Option<&[u8]>, mut f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         const SCAN_RETRIES: usize = 3;
         const SCAN_RETRIES_SLEEP_SEC: u64 = 5;
@@ -323,14 +323,13 @@ where
         let bsss = interface.bsss().await?;
 
         for bss in bsss {
-            self.network_scan_info(&bss, |info| {
-                if let Some(info) = info {
-                    f(info)?;
-                }
+            let flow = self
+                .network_scan_info(&bss, |info| info.map_or(ControlFlow::Continue(()), &mut f))
+                .await?;
 
-                Ok(())
-            })
-            .await?;
+            if flow.is_break() {
+                break;
+            }
         }
 
         Ok(())
@@ -343,7 +342,7 @@ where
         let mut network = self.network.lock().await;
 
         let WirelessCreds::Wifi { ssid, pass } = creds else {
-            return Err(NetCtlError::Other(ErrorCode::InvalidAction.into()));
+            return Err(NetCtlErrorCode::Other.into());
         };
 
         let interface = self.interface().await?;
@@ -355,7 +354,7 @@ where
         // For some reason, `wpa_supplicant` really wants the SSID and PSK to be
         // strings, even if in theory they can be any byte array.
 
-        let utf8_err = |_| NetCtlError::Other(ErrorCode::Invalid.into());
+        let utf8_err = |_| NetCtlErrorCode::Other;
 
         let arg_ssid = core::str::from_utf8(ssid).map_err(utf8_err)?.into();
         args.insert("ssid", &arg_ssid);
@@ -376,48 +375,47 @@ where
         let connected = self.wait(true);
         let timeout = Timer::after(Duration::from_secs(CONNECT_TIMEOUT_SECS));
 
-        match select(connected, timeout).await {
-            Either::First(_) => info!("Connected to Wifi network: {}", self.ifname),
+        let result = match select(connected, timeout).await {
+            Either::First(result) => result.map_err(NetCtlError::from),
             Either::Second(_) => {
                 error!(
                     "Connection to Wifi network timed out: {}, assuming auth failure",
                     self.ifname
                 );
 
-                if let Err(e2) = self.remove_network(&mut network).await {
-                    warn!(
-                        "Failed to remove network after connection timeout: {:?}",
-                        e2
-                    );
-                }
-                return Err(NetCtlError::AuthFailure);
+                Err(NetCtlErrorCode::AuthFailure.into())
             }
-        }
+        };
 
         // Then try to bring up the IP stack (e.g., via DHCP for IPv4 and SLAAC for IPv6)
 
-        match self.ip_stack_ctl.connect().await {
+        let result = match result {
             Ok(()) => {
-                info!("IP stack connected for network: {}", self.ifname);
+                info!("Connected to Wifi network: {}", self.ifname);
 
-                Ok(())
+                self.ip_stack_ctl.connect().await.inspect_err(|e| {
+                    error!(
+                        "Failed to connect IP stack for network {}: {:?}",
+                        self.ifname, e
+                    )
+                })
             }
-            Err(e) => {
-                error!(
-                    "Failed to connect IP stack for network {}: {:?}",
-                    self.ifname, e
-                );
+            Err(e) => Err(e),
+        };
 
-                // If the IP stack connection failed, remove the network
+        match &result {
+            Ok(()) => info!("IP stack connected for network: {}", self.ifname),
+            Err(_) => {
                 if let Err(e2) = self.remove_network(&mut network).await {
                     warn!(
-                        "Failed to remove network after IP stack connection failure: {:?}",
+                        "Failed to remove network after connection failure: {:?}",
                         e2
                     );
                 }
-                Err(e)
             }
         }
+
+        result
     }
 }
 
@@ -425,7 +423,7 @@ impl<T> WirelessDiag for WpaSuppCtl<'_, T>
 where
     T: IpStackCtl,
 {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         Ok(self.wifi_conn_info.lock(|ssid_info| {
             Self::connected(ssid_info.as_ref()) && self.ip_stack_ctl.is_connected().unwrap_or(false)
         }))
@@ -485,7 +483,16 @@ where
     T: IpStackCtl,
 {
     async fn wait_changed(&self) {
-        let wait_wifi = self.wait(false);
+        let wait_wifi = async {
+            if let Err(e) = self.wait(false).await {
+                warn!(
+                    "Cannot follow the state of interface {}: {:?}, polling it",
+                    self.ifname, e
+                );
+
+                poll_netifs_changed().await;
+            }
+        };
         let wait_ip = self.ip_stack_ctl.wait_changed();
 
         select(wait_wifi, wait_ip).await;
@@ -564,11 +571,5 @@ impl WifiConnInfo {
             channel: *channel,
             rssi: *rssi,
         }
-    }
-}
-
-impl From<zbus::Error> for NetCtlError {
-    fn from(value: zbus::Error) -> Self {
-        NetCtlError::Other(value.into())
     }
 }

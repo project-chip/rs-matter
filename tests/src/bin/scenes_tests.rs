@@ -51,7 +51,7 @@ use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_EXTENDED_COLOR_LIGHT;
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
-use rs_matter::dm::{Async, Cluster, DataModel, Dataver, Endpoint, Node};
+use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
@@ -403,7 +403,7 @@ impl LevelControlHooks for LevelControlDeviceLogic {
                 | CommandId::StopWithOnOff
         ));
 
-    fn set_device_level(&self, level: u8) -> Result<Option<u8>, ()> {
+    fn set_device_level(&self, level: u8) -> Result<Option<u8>, DmError> {
         // This is where business logic is implemented to physically change the level of the device.
         Ok(Some(level))
     }

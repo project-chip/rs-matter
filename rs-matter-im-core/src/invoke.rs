@@ -316,8 +316,9 @@ impl<'a> InvokeResp<'a> {
     ///
     /// - **`Ok(R)`** — `CmdResp::Cmd` entry; the embedded `data` is
     ///   decoded via `FromTLV` into `R`.
-    /// - **`Err(_)`** — `CmdResp::Status` entry; the `ImStatusCode` is
-    ///   converted to an [`ImErrorCode::Status`](crate::ImErrorCode::Status).
+    /// - **`Err(_)`** — `CmdResp::Status` entry; the status becomes an
+    ///   [`ImErrorCode::Status`](crate::ImErrorCode::Status), or one of
+    ///   `ImErrorCode::ClusterSpecific..`, as in [`Status::result`].
     ///   This covers access-check failures (`UnsupportedAccess` etc.) and all
     ///   `Unsupported*` cases (`UnsupportedEndpoint`, `UnsupportedCluster`,
     ///   `UnsupportedCommand`) uniformly — the peer echoes the requested path
@@ -364,8 +365,7 @@ impl<'a> InvokeResp<'a> {
     ///   given path (this is what a batched DefaultSuccess command
     ///   produces on the wire).
     /// - **`Err(_)`** — a non-`Success` `CmdResp::Status`, with the
-    ///   same `ImStatusCode`-to-[`ImError`] mapping as
-    ///   [`Self::responses`].
+    ///   same status-to-[`ImError`] mapping as [`Self::responses`].
     /// - `CmdResp::Cmd` entries (which would indicate the peer
     ///   replied with payload data for a command we asked to be
     ///   DefaultSuccess) are skipped silently.
@@ -395,8 +395,7 @@ impl<'a> InvokeResp<'a> {
                         return None;
                     }
                     let endpoint = s.path.endpoint?;
-                    let result = s.status.status.result().map_err(|status| status.into());
-                    Some((endpoint, result))
+                    Some((endpoint, s.status.result()))
                 }
                 CmdResp::Cmd(_) => None,
             })
@@ -427,7 +426,7 @@ where
                 return None;
             }
             let endpoint = s.path.endpoint?;
-            Some((endpoint, Err(ImError::for_status(s.status.status))))
+            Some((endpoint, Err(ImError::for_status(s.status))))
         }
     }
 }
@@ -558,6 +557,12 @@ mod tests {
                 None,
                 Some(3),
             ),
+            CmdResp::status_new(
+                cmd_path(3, 6, 2),
+                ImStatusErrorCode::Failure.into(),
+                NonZeroU8::new(0x10),
+                Some(4),
+            ),
             // Other command: filtered out of both iterators
             CmdResp::status_new(
                 cmd_path(1, 6, 9),
@@ -578,6 +583,12 @@ mod tests {
                 None,
                 None,
             ),
+            CmdResp::status_new(
+                cmd_path(4, 6, 1),
+                ImStatusErrorCode::Failure.into(),
+                NonZeroU8::new(2),
+                None,
+            ),
         ] {
             resp.to_tlv(&TLVTag::Anonymous, &mut wb).unwrap();
         }
@@ -590,7 +601,7 @@ mod tests {
         assert_eq!(resp.suppress_response, Some(false));
         assert_eq!(resp.more_chunks, Some(true));
         assert_eq!(resp.interaction_model_revision, Some(IM_REVISION));
-        assert_eq!(resp.invoke_responses.as_ref().unwrap().iter().count(), 6);
+        assert_eq!(resp.invoke_responses.as_ref().unwrap().iter().count(), 8);
 
         let mut responses = resp.responses::<TLVElement>(6, 1);
         let (endpoint, data) = responses.next().unwrap();
@@ -611,6 +622,9 @@ mod tests {
             data.unwrap_err().code(),
             ImErrorCode::Status(ImStatusErrorCode::UnsupportedEndpoint)
         );
+        let (endpoint, data) = responses.next().unwrap();
+        assert_eq!(endpoint, 4);
+        assert_eq!(data.unwrap_err().code(), ImErrorCode::ClusterSpecific02);
         assert!(responses.next().is_none());
 
         let mut statuses = resp.statuses(6, 2);
@@ -623,9 +637,12 @@ mod tests {
             result.unwrap_err().code(),
             ImErrorCode::Status(ImStatusErrorCode::Busy)
         );
+        let (endpoint, result) = statuses.next().unwrap();
+        assert_eq!(endpoint, 3);
+        assert_eq!(result.unwrap_err().code(), ImErrorCode::ClusterSpecific10);
         assert!(statuses.next().is_none());
 
         // `statuses` ignores data-bearing entries even for a matching path
-        assert_eq!(resp.statuses(6, 1).count(), 1);
+        assert_eq!(resp.statuses(6, 1).count(), 2);
     }
 }

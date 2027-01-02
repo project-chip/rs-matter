@@ -6,6 +6,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* Breaking: `rs-matter-dm` no longer returns the legacy `Error`. The network controllers return `NetCtlError`, the OTA images the new `OtaError`, and the clients the error of their protocol, e.g. `ImClientError` for the OTA requestor (#765)
+  * Breaking: `NetCtlError` has a one-byte `NetCtlErrorCode`, and is also the error of `NetCtlStatus` and `WirelessDiag`. `Busy` and `Unsupported` are new, and `Other` no longer holds an error
+  * Breaking: the callbacks of `NetCtl::scan` and `supported_wifi_bands` return `ControlFlow<()>`, and that of `NetCtlStatus::last_network_id` returns any value
+  * Breaking: the implementations of `OtaImages` and `OtaHttp` return `OtaError`, and those of `DiagLogsReceiver` return `BdxError`. A receiver ends the transfer with a status of its choice with `BdxErrorCode::Aborted`
+  * Breaking: the hooks of a cluster return `DmError`, e.g. `Err(ImStatusErrorCode::ResourceExhausted.into())`. `CamAvError`, `CamAvSettingsError`, `ZoneError`, `PushAvError` and `WebRtcError` are gone, and `set_device_level`, `set_fan` and `set_device_color` no longer return `()` as their error
+  * Breaking: a handler or a hook fails with a status code of its cluster by converting the generated enum, e.g. `Err(StatusCode::Busy.into())`. `cluster_status` and `set_cluster_status` of `AttrDetails` and `CmdDetails` are gone, and their `status` takes a `Status`
+  * Breaking: `ImErrorCode` and `ImClientErrorCode` keep the status code of the cluster that the peer failed with, as one of `ClusterSpecific..` rather than `Status(Failure)`. `StatusCode::from_cluster_status` of the generated enum gives its name. `ImStatusErrorCode` no longer converts to `ImError`
+  * Breaking: `ReportDataHandler::handle_report` returns `DmError` rather than a bare `ImStatusErrorCode`
+  * Breaking: the legacy `Error` no longer converts to `DmError` and `RunError`, nor the legacy `ErrorCode` to `ImStatusErrorCode`
+  * New: `ScError` converts to `ImClientError`, with the new code `Session` when the session for a request could not be established
+  * Fix: `ScanNetworks` is answered with `BUSY` while the node is commissioned over Bluetooth and cannot scan, and a failure of the platform with the networking status `UnknownError`. Both were `FAILURE`
+  * Fix: a scan that fails after its first results no longer looks like a successful one
+  * Fix: the Wi-Fi controllers for wpa_supplicant and NetworkManager no longer report a connection when D-Bus fails, and no longer wait for a change without a pause
+  * Fix: a network controller that cannot tell its status no longer ends the connection manager
+  * Fix: the time synchronization client no longer asks again for a time that it got but could not store
+  * Fix: the Push AV Stream Transport commands fail with the status codes of the cluster, e.g. `InvalidURL`. Those that allocate, modify, activate or trigger a transport fail with `InvalidTime` when the node does not know the time
+  * Fix: the colour attributes keep the last colour that the device took when `set_device_color` fails, rather than the requested one
 * Breaking: `rs-matter-im` and `rs-matter-respond` no longer return the legacy `Error`. The Interaction Model answers a request that fails with a status, and `InteractionModel::handle` returns only the `TransportError` of an exchange that failed (#764)
   * Breaking: `ExchangeHandler::handle` returns `TransportError`. A handler answers its peer itself, and logs what else went wrong
   * Breaking: `EventEmitter` and the generated `emit` and `emit_for` return the new `EventError`. It does not convert to `DmError`, as a handler emits an event when its work is done: log it

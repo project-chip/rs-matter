@@ -362,9 +362,14 @@ pub trait ColorControlHooks: MaybeSendSync {
     /// Drive the device to the requested colour. Called by the
     /// cluster on every colour-mutation step (commands, transitions,
     /// the colour loop, and scene recall), and on startup with the
-    /// restored colour. `Err(())` surfaces as `Failure`.
-    #[allow(clippy::result_unit_err)]
-    fn set_device_color(&self, target: SetDeviceColor) -> Result<(), ()>;
+    /// restored colour.
+    ///
+    /// On an error, the colour attributes keep the last colour that the device
+    /// took, and the transition or the colour loop ends. The client gets the
+    /// status of the error for `ColorLoopSet` and for the recall of a scene. Any
+    /// other command is answered before the device is driven, so its error is
+    /// only logged.
+    fn set_device_color(&self, target: SetDeviceColor) -> Result<(), DmError>;
 
     /// Background task for out-of-band notifications. The future MUST
     /// NOT return — implementers should loop or `pending::<()>().await`.
@@ -398,7 +403,7 @@ where
 
     const COUPLE_COLOR_TEMP_TO_LEVEL_MIN_MIREDS: u16 = T::COUPLE_COLOR_TEMP_TO_LEVEL_MIN_MIREDS;
 
-    fn set_device_color(&self, target: SetDeviceColor) -> Result<(), ()> {
+    fn set_device_color(&self, target: SetDeviceColor) -> Result<(), DmError> {
         (*self).set_device_color(target)
     }
 
@@ -611,6 +616,26 @@ impl ColorControlState {
             color_loop_time: self.color_loop_time,
             color_loop_start_enhanced_hue: self.color_loop_start_enhanced_hue,
             color_loop_stored_enhanced_hue: self.color_loop_stored_enhanced_hue,
+        }
+    }
+
+    /// The colour of the current colour mode.
+    fn device_color(&self) -> SetDeviceColor {
+        match self.enhanced_color_mode {
+            EnhancedColorModeEnum::CurrentXAndCurrentY => SetDeviceColor::Xy {
+                x: self.current_x,
+                y: self.current_y,
+            },
+            EnhancedColorModeEnum::ColorTemperatureMireds => SetDeviceColor::ColorTemperature {
+                mireds: self.color_temperature_mireds,
+            },
+            EnhancedColorModeEnum::CurrentHueAndCurrentSaturation
+            | EnhancedColorModeEnum::EnhancedCurrentHueAndCurrentSaturation => {
+                SetDeviceColor::HueSaturation {
+                    enhanced_hue: self.enhanced_current_hue,
+                    saturation: self.current_saturation,
+                }
+            }
         }
     }
 
@@ -901,36 +926,48 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
             None
         };
 
-        if let Some(mireds) = start_up_mireds {
-            let clamped = mireds.clamp(
-                H::COLOR_TEMP_PHYSICAL_MIN_MIREDS,
-                H::COLOR_TEMP_PHYSICAL_MAX_MIREDS,
-            );
-
-            self.with_state(|s| {
-                s.color_temperature_mireds = clamped;
-                s.color_mode = ColorModeEnum::ColorTemperatureMireds;
-                s.enhanced_color_mode = EnhancedColorModeEnum::ColorTemperatureMireds;
-                s.color_loop_active = false;
-            });
-
-            self.persist.mark_dirty();
-        }
-
-        // Put the device in the state the (restored) attributes represent.
         let color_loop = self.with_state(|s| {
+            if start_up_mireds.is_some() {
+                s.color_loop_active = false;
+            }
+
             s.color_loop_active
                 .then_some((s.color_loop_direction, s.color_loop_time))
         });
 
-        if let Some((direction, time_secs)) = color_loop {
-            self.drive_device_hue_saturation();
+        // Put the device in the state the (restored) attributes represent. If this
+        // fails, they keep their previous values.
+        let result = if let Some(mireds) = start_up_mireds {
+            let mireds = mireds.clamp(
+                H::COLOR_TEMP_PHYSICAL_MIN_MIREDS,
+                H::COLOR_TEMP_PHYSICAL_MAX_MIREDS,
+            );
+
+            self.persist.mark_dirty();
+
+            self.hooks
+                .set_device_color(SetDeviceColor::ColorTemperature { mireds })
+                .map(|()| {
+                    self.with_state(|s| {
+                        s.color_temperature_mireds = mireds;
+                        s.color_mode = ColorModeEnum::ColorTemperatureMireds;
+                        s.enhanced_color_mode = EnhancedColorModeEnum::ColorTemperatureMireds;
+                    })
+                })
+        } else if let Some((direction, time_secs)) = color_loop {
             self.task_signal.signal(Task::ColorLoop {
                 direction,
                 time_secs,
             });
+
+            self.set_device_hue(self.with_state(|s| s.enhanced_current_hue))
         } else {
-            self.drive_device();
+            self.hooks
+                .set_device_color(self.with_state(|s| s.device_color()))
+        };
+
+        if let Err(err) = result {
+            error!("Failed to set the device to the startup color: {:?}", err);
         }
 
         ctx.notify_cluster_changed(self.endpoint_id, Self::cluster_id());
@@ -966,18 +1003,6 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         })
     }
 
-    /// Drive the device to the colour of the current colour mode.
-    fn drive_device(&self) {
-        match self.with_state(|s| s.enhanced_color_mode) {
-            EnhancedColorModeEnum::CurrentXAndCurrentY => self.drive_device_xy(),
-            EnhancedColorModeEnum::ColorTemperatureMireds => self.drive_device_color_temperature(),
-            EnhancedColorModeEnum::CurrentHueAndCurrentSaturation
-            | EnhancedColorModeEnum::EnhancedCurrentHueAndCurrentSaturation => {
-                self.drive_device_hue_saturation()
-            }
-        }
-    }
-
     /// Notify every current-colour attribute (and the colour mode) the
     /// cluster exposes.
     fn notify_color_changed<N: AttrChangeNotifier>(&self, ctx: &N) {
@@ -998,6 +1023,29 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         }
     }
 
+    /// Save and report the colour that the device has when a transition or colour
+    /// loop ends before its time. Returns `true` if it was a colour loop.
+    fn transition_ended<N: AttrChangeNotifier>(&self, ctx: &N) -> bool {
+        let loop_was_active = self.with_state(|s| {
+            s.remaining_time = 0;
+            core::mem::replace(&mut s.color_loop_active, false)
+        });
+
+        self.persist.mark_dirty();
+
+        self.notify_color_changed(ctx);
+
+        if loop_was_active {
+            ctx.notify_attr_changed(
+                self.endpoint_id,
+                Self::cluster_id(),
+                AttributeId::ColorLoopActive as _,
+            );
+        }
+
+        loop_was_active
+    }
+
     fn handle_out_of_band_message<N: AttrChangeNotifier>(
         &self,
         ctx: &N,
@@ -1014,24 +1062,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
                 // transition or colour loop driven by the cluster.
                 self.task_signal.signal(Task::Stop);
 
-                let loop_was_active = self.with_state(|s| {
-                    let active = s.color_loop_active;
-                    s.color_loop_active = false;
-                    s.remaining_time = 0;
-                    active
-                });
-
-                self.persist.mark_dirty();
-
-                self.notify_color_changed(ctx);
-
-                if loop_was_active {
-                    ctx.notify_attr_changed(
-                        self.endpoint_id,
-                        Self::cluster_id(),
-                        AttributeId::ColorLoopActive as _,
-                    );
-                }
+                self.transition_ended(ctx);
 
                 self.notify_scenable_changed();
             }
@@ -1490,6 +1521,14 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         }
     }
 
+    /// Set the hue of the device, and keep its saturation.
+    fn set_device_hue(&self, enhanced_hue: u16) -> Result<(), DmError> {
+        self.hooks.set_device_color(SetDeviceColor::HueSaturation {
+            enhanced_hue,
+            saturation: self.with_state(|s| s.current_saturation),
+        })
+    }
+
     /// Update `EnhancedCurrentHue` and notify, with quiet reporting.
     /// `is_enhanced=true` notifies both `EnhancedCurrentHue` and
     /// `CurrentHue`; false notifies only `CurrentHue`.
@@ -1608,30 +1647,13 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         self.notify_scenable_changed();
     }
 
-    /// Push the latest enhanced hue + saturation values to the device.
-    /// Logs but does not propagate errors.
-    fn drive_device_hue_saturation(&self) {
-        let (enhanced_hue, saturation) =
-            self.with_state(|s| (s.enhanced_current_hue, s.current_saturation));
-        if self
-            .hooks
-            .set_device_color(SetDeviceColor::HueSaturation {
-                enhanced_hue,
-                saturation,
-            })
-            .is_err()
-        {
-            warn!("set_device_color (hue/saturation) failed");
-        }
-    }
-
     /// Linear interpolation along a signed hue delta and/or to a
     /// saturation target over `transition_ms`. The hue path is
     /// `start + delta * progress`, mod u16 — preserving long-way-
     /// round travel for `Direction::Longest`.
     async fn move_to_hue_saturation_transition(
         &self,
-        ctx: &impl HandlerContext,
+        ctx: &impl AttrChangeNotifier,
         hue_delta: Option<i32>,
         target_saturation: Option<u8>,
         transition_ms: u32,
@@ -1659,16 +1681,21 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
 
         let final_eh = ((start_eh as i64 + hue_delta_total as i64).rem_euclid(0x10000)) as u16;
 
+        let final_sat = target_saturation.unwrap_or(start_sat);
+
         if transition_ms == 0 || (hue_delta_total == 0 && sat_delta_total == 0) {
+            self.hooks.set_device_color(SetDeviceColor::HueSaturation {
+                enhanced_hue: final_eh,
+                saturation: final_sat,
+            })?;
+
             if hue_delta.is_some() {
                 self.set_hue(ctx, final_eh, true, is_enhanced);
             }
 
-            if let Some(t) = target_saturation {
-                self.set_saturation(ctx, t, true);
+            if target_saturation.is_some() {
+                self.set_saturation(ctx, final_sat, true);
             }
-
-            self.drive_device_hue_saturation();
 
             let notify_rt = self
                 .with_state(|s| s.write_remaining_time_quietly(Duration::from_millis(0), false));
@@ -1688,21 +1715,30 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
             let progress_milli = (elapsed_ms.saturating_mul(1000) / transition_ms as u64).min(1000);
             let is_end = progress_milli >= 1000;
 
+            let (cur_eh, cur_sat) = if is_end {
+                (final_eh, final_sat)
+            } else {
+                let hue_now = (hue_delta_total as i64) * progress_milli as i64 / 1000;
+                let sat_now = ((sat_delta_total as i64) * progress_milli as i64 / 1000) as i32;
+
+                (
+                    ((start_eh as i64 + hue_now).rem_euclid(0x10000)) as u16,
+                    (start_sat as i32 + sat_now).clamp(0, SATURATION_MAX as i32) as u8,
+                )
+            };
+
+            self.hooks.set_device_color(SetDeviceColor::HueSaturation {
+                enhanced_hue: cur_eh,
+                saturation: cur_sat,
+            })?;
+
             if hue_delta.is_some() {
-                let delta_now = (hue_delta_total as i64) * progress_milli as i64 / 1000;
-                let new_eh = ((start_eh as i64 + delta_now).rem_euclid(0x10000)) as u16;
-                let cur_eh = if is_end { final_eh } else { new_eh };
                 self.set_hue(ctx, cur_eh, is_end, is_enhanced);
             }
 
-            if let Some(t) = target_saturation {
-                let delta_now = ((sat_delta_total as i64) * progress_milli as i64 / 1000) as i32;
-                let new_sat = (start_sat as i32 + delta_now).clamp(0, SATURATION_MAX as i32) as u8;
-                let final_sat = if is_end { t } else { new_sat };
-                self.set_saturation(ctx, final_sat, is_end);
+            if target_saturation.is_some() {
+                self.set_saturation(ctx, cur_sat, is_end);
             }
-
-            self.drive_device_hue_saturation();
 
             // Update RemainingTime.
             let remaining = if is_end {
@@ -1740,7 +1776,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     /// task (or natural cancellation by a new signal).
     async fn hue_move_transition(
         &self,
-        ctx: &impl HandlerContext,
+        ctx: &impl AttrChangeNotifier,
         direction: MoveModeEnum,
         rate_enhanced_per_sec: u32,
         is_enhanced: bool,
@@ -1765,8 +1801,8 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
             let delta = signed_rate * elapsed_ms / 1000;
             let new_eh = ((start_eh as i64 + delta).rem_euclid(0x10000)) as u16;
 
+            self.set_device_hue(new_eh)?;
             self.set_hue(ctx, new_eh, false, is_enhanced);
-            self.drive_device_hue_saturation();
 
             Timer::after(TRANSITION_TICK).await;
         }
@@ -1776,7 +1812,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     /// Saturates at `[0, 254]` and terminates when the bound is hit.
     async fn saturation_move_transition(
         &self,
-        ctx: &impl HandlerContext,
+        ctx: &impl AttrChangeNotifier,
         direction: MoveModeEnum,
         rate_per_sec: u32,
     ) -> Result<(), DmError> {
@@ -1799,8 +1835,11 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
             let is_end =
                 (signed_rate > 0 && new_sat == SATURATION_MAX) || (signed_rate < 0 && new_sat == 0);
 
+            self.hooks.set_device_color(SetDeviceColor::HueSaturation {
+                enhanced_hue: self.with_state(|s| s.enhanced_current_hue),
+                saturation: new_sat,
+            })?;
             self.set_saturation(ctx, new_sat, is_end);
-            self.drive_device_hue_saturation();
 
             if is_end {
                 return Ok(());
@@ -1861,19 +1900,6 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         self.notify_scenable_changed();
     }
 
-    /// Drive the device with the latest xy values.
-    fn drive_device_xy(&self) {
-        let (x, y) = self.with_state(|s| (s.current_x, s.current_y));
-
-        if self
-            .hooks
-            .set_device_color(SetDeviceColor::Xy { x, y })
-            .is_err()
-        {
-            warn!("set_device_color (xy) failed");
-        }
-    }
-
     /// Update `ColorTemperatureMireds` and the colour-mode mirror,
     /// then notify with quiet reporting.
     fn set_color_temperature<N: AttrChangeNotifier>(
@@ -1924,23 +1950,10 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         self.notify_scenable_changed();
     }
 
-    /// Drive the device with the latest colour-temperature value.
-    fn drive_device_color_temperature(&self) {
-        let mireds = self.with_state(|s| s.color_temperature_mireds);
-
-        if self
-            .hooks
-            .set_device_color(SetDeviceColor::ColorTemperature { mireds })
-            .is_err()
-        {
-            warn!("set_device_color (mireds) failed");
-        }
-    }
-
     /// Linear interpolation to a target xy point.
     async fn move_to_xy_transition(
         &self,
-        ctx: &impl HandlerContext,
+        ctx: &impl AttrChangeNotifier,
         target_x: u16,
         target_y: u16,
         transition_ms: u32,
@@ -1962,9 +1975,11 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         }
 
         if transition_ms == 0 || (dx == 0 && dy == 0) {
+            self.hooks.set_device_color(SetDeviceColor::Xy {
+                x: target_x,
+                y: target_y,
+            })?;
             self.set_xy(ctx, target_x, target_y, true);
-
-            self.drive_device_xy();
 
             let notify_rt = self
                 .with_state(|s| s.write_remaining_time_quietly(Duration::from_millis(0), false));
@@ -1998,9 +2013,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
                     as u16
             };
 
+            self.hooks
+                .set_device_color(SetDeviceColor::Xy { x: cur_x, y: cur_y })?;
             self.set_xy(ctx, cur_x, cur_y, is_end);
-
-            self.drive_device_xy();
 
             let remaining = if is_end {
                 Duration::from_millis(0)
@@ -2032,7 +2047,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     /// when both axes hit their bounds (or stay clamped against them).
     async fn xy_move_transition(
         &self,
-        ctx: &impl HandlerContext,
+        ctx: &impl AttrChangeNotifier,
         rate_x: i32,
         rate_y: i32,
     ) -> Result<(), DmError> {
@@ -2061,9 +2076,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
 
             let is_end = x_done && y_done;
 
+            self.hooks
+                .set_device_color(SetDeviceColor::Xy { x: new_x, y: new_y })?;
             self.set_xy(ctx, new_x, new_y, is_end);
-
-            self.drive_device_xy();
 
             if is_end {
                 return Ok(());
@@ -2076,7 +2091,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     /// Linear interpolation to a target colour temperature in mireds.
     async fn move_to_color_temperature_transition(
         &self,
-        ctx: &impl HandlerContext,
+        ctx: &impl AttrChangeNotifier,
         target_mireds: u16,
         transition_ms: u32,
     ) -> Result<(), DmError> {
@@ -2100,8 +2115,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         }
 
         if transition_ms == 0 || delta == 0 {
+            self.hooks
+                .set_device_color(SetDeviceColor::ColorTemperature { mireds: target })?;
             self.set_color_temperature(ctx, target, true);
-            self.drive_device_color_temperature();
 
             let notify_rt = self
                 .with_state(|s| s.write_remaining_time_quietly(Duration::from_millis(0), false));
@@ -2130,8 +2146,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
                 ) as u16
             };
 
+            self.hooks
+                .set_device_color(SetDeviceColor::ColorTemperature { mireds: value })?;
             self.set_color_temperature(ctx, value, is_end);
-            self.drive_device_color_temperature();
 
             let remaining = if is_end {
                 Duration::from_millis(0)
@@ -2164,7 +2181,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     /// physical bounds).
     async fn color_temperature_move_transition(
         &self,
-        ctx: &impl HandlerContext,
+        ctx: &impl AttrChangeNotifier,
         rate_per_sec: i32,
         min_mireds: u16,
         max_mireds: u16,
@@ -2190,8 +2207,9 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
             let pinned =
                 (rate_per_sec > 0 && new_mireds == hi) || (rate_per_sec < 0 && new_mireds == lo);
 
+            self.hooks
+                .set_device_color(SetDeviceColor::ColorTemperature { mireds: new_mireds })?;
             self.set_color_temperature(ctx, new_mireds, pinned);
-            self.drive_device_color_temperature();
 
             if pinned {
                 return Ok(());
@@ -2210,7 +2228,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
     /// task signal.
     async fn color_loop_transition(
         &self,
-        ctx: &impl HandlerContext,
+        ctx: &impl AttrChangeNotifier,
         direction: ColorLoopDirectionEnum,
         time_secs: u16,
     ) -> Result<(), DmError> {
@@ -2250,8 +2268,8 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
 
             let new_eh = ((start_eh as i64 + snapped_delta).rem_euclid(0x10000)) as u16;
 
+            self.set_device_hue(new_eh)?;
             self.set_hue(ctx, new_eh, false, true);
-            self.drive_device_hue_saturation();
 
             // Sleep until either the next periodic tick or the next
             // revolution boundary, whichever comes sooner.
@@ -2264,109 +2282,77 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
         }
     }
 
-    async fn task_manager(&self, ctx: &impl HandlerContext, task: Task) {
-        match task {
+    async fn task_manager(&self, ctx: &impl AttrChangeNotifier, task: Task) {
+        let result = match task {
             Task::HueSaturationMoveTo {
                 hue_delta,
                 target_saturation,
                 transition_ms,
                 is_enhanced,
             } => {
-                if let Err(e) = self
-                    .move_to_hue_saturation_transition(
-                        ctx,
-                        hue_delta,
-                        target_saturation,
-                        transition_ms,
-                        is_enhanced,
-                    )
-                    .await
-                {
-                    error!("HueSaturationMoveTo: {:?}", e);
-                }
+                self.move_to_hue_saturation_transition(
+                    ctx,
+                    hue_delta,
+                    target_saturation,
+                    transition_ms,
+                    is_enhanced,
+                )
+                .await
             }
             Task::HueMove {
                 direction,
                 rate_enhanced_per_sec,
                 is_enhanced,
             } => {
-                if let Err(e) = self
-                    .hue_move_transition(ctx, direction, rate_enhanced_per_sec, is_enhanced)
+                self.hue_move_transition(ctx, direction, rate_enhanced_per_sec, is_enhanced)
                     .await
-                {
-                    error!("HueMove: {:?}", e);
-                }
             }
             Task::SaturationMove {
                 direction,
                 rate_per_sec,
             } => {
-                if let Err(e) = self
-                    .saturation_move_transition(ctx, direction, rate_per_sec)
+                self.saturation_move_transition(ctx, direction, rate_per_sec)
                     .await
-                {
-                    error!("SaturationMove: {:?}", e);
-                }
             }
             Task::XyMoveTo {
                 target_x,
                 target_y,
                 transition_ms,
             } => {
-                if let Err(e) = self
-                    .move_to_xy_transition(ctx, target_x, target_y, transition_ms)
+                self.move_to_xy_transition(ctx, target_x, target_y, transition_ms)
                     .await
-                {
-                    error!("XyMoveTo: {:?}", e);
-                }
             }
             Task::XyMove {
                 rate_x_per_sec,
                 rate_y_per_sec,
             } => {
-                if let Err(e) = self
-                    .xy_move_transition(ctx, rate_x_per_sec, rate_y_per_sec)
+                self.xy_move_transition(ctx, rate_x_per_sec, rate_y_per_sec)
                     .await
-                {
-                    error!("XyMove: {:?}", e);
-                }
             }
             Task::ColorTemperatureMoveTo {
                 target_mireds,
                 transition_ms,
             } => {
-                if let Err(e) = self
-                    .move_to_color_temperature_transition(ctx, target_mireds, transition_ms)
+                self.move_to_color_temperature_transition(ctx, target_mireds, transition_ms)
                     .await
-                {
-                    error!("ColorTemperatureMoveTo: {:?}", e);
-                }
             }
             Task::ColorTemperatureMove {
                 rate_mireds_per_sec,
                 min_mireds,
                 max_mireds,
             } => {
-                if let Err(e) = self
-                    .color_temperature_move_transition(
-                        ctx,
-                        rate_mireds_per_sec,
-                        min_mireds,
-                        max_mireds,
-                    )
-                    .await
-                {
-                    error!("ColorTemperatureMove: {:?}", e);
-                }
+                self.color_temperature_move_transition(
+                    ctx,
+                    rate_mireds_per_sec,
+                    min_mireds,
+                    max_mireds,
+                )
+                .await
             }
             Task::ColorLoop {
                 direction,
                 time_secs,
-            } => {
-                if let Err(e) = self.color_loop_transition(ctx, direction, time_secs).await {
-                    error!("ColorLoop: {:?}", e);
-                }
-            }
+            } => self.color_loop_transition(ctx, direction, time_secs).await,
             Task::Stop => {
                 let notify_rt = self.with_state(|s| {
                     s.write_remaining_time_quietly(Duration::from_millis(0), false)
@@ -2378,6 +2364,16 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
                         AttributeId::RemainingTime as _,
                     );
                 }
+
+                Ok(())
+            }
+        };
+
+        if let Err(err) = result {
+            error!("Failed to set the color of the device: {:?}", err);
+
+            if self.transition_ended(ctx) {
+                self.notify_scenable_changed();
             }
         }
     }
@@ -2988,6 +2984,8 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
                     // Restore the saved hue before stopping the loop.
                     let restore = self.with_state(|s| s.color_loop_stored_enhanced_hue);
 
+                    self.set_device_hue(restore)?;
+
                     self.task_signal.signal(Task::Stop);
 
                     self.with_state(|s| s.color_loop_active = false);
@@ -3001,11 +2999,21 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
                     // Set hue directly so the restored value shows up
                     // immediately rather than waiting on the next tick.
                     self.set_hue(&ctx, restore, true, true);
-                    self.drive_device_hue_saturation();
                 }
             }
             ColorLoopActionEnum::ActivateFromColorLoopStartEnhancedHue
             | ColorLoopActionEnum::ActivateFromEnhancedCurrentHue => {
+                // Seed EnhancedCurrentHue per the action.
+                let seed = match action {
+                    ColorLoopActionEnum::ActivateFromColorLoopStartEnhancedHue => {
+                        self.with_state(|s| s.color_loop_start_enhanced_hue)
+                    }
+                    // ActivateFromEnhancedCurrentHue keeps current value.
+                    _ => self.with_state(|s| s.enhanced_current_hue),
+                };
+
+                self.set_device_hue(seed)?;
+
                 // Save the current EnhancedCurrentHue before activating
                 // (only if not already active — otherwise we'd overwrite
                 // the pre-loop value with a mid-loop value).
@@ -3029,17 +3037,7 @@ impl<'a, H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
                     );
                 }
 
-                // Seed EnhancedCurrentHue per the action.
-                let seed = match action {
-                    ColorLoopActionEnum::ActivateFromColorLoopStartEnhancedHue => {
-                        self.with_state(|s| s.color_loop_start_enhanced_hue)
-                    }
-                    // ActivateFromEnhancedCurrentHue keeps current value.
-                    _ => self.with_state(|s| s.enhanced_current_hue),
-                };
-
                 self.set_hue(&ctx, seed, true, true);
-                self.drive_device_hue_saturation();
 
                 // Start (or restart) the loop task with the latest config.
                 self.task_signal.signal(Task::ColorLoop {
@@ -3712,16 +3710,17 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
                     return Ok(());
                 };
 
+                self.hooks.set_device_color(SetDeviceColor::Xy { x, y })?;
                 self.apply_xy(ctx, x, y, true);
-                self.drive_device_xy();
             }
             EnhancedColorModeEnum::ColorTemperatureMireds => {
                 let Some(mireds) = color_temperature_mireds else {
                     return Ok(());
                 };
 
+                self.hooks
+                    .set_device_color(SetDeviceColor::ColorTemperature { mireds })?;
                 self.apply_color_temperature(ctx, mireds, true);
-                self.drive_device_color_temperature();
             }
             EnhancedColorModeEnum::CurrentHueAndCurrentSaturation => {
                 // `CurrentHue` is the high byte of `EnhancedCurrentHue`.
@@ -3732,16 +3731,22 @@ impl<H: ColorControlHooks, OH: OnOffHooks, LH: LevelControlHooks>
                     return Ok(());
                 };
 
+                self.hooks.set_device_color(SetDeviceColor::HueSaturation {
+                    enhanced_hue: (hue as u16) << 8,
+                    saturation: sat,
+                })?;
                 self.apply_hue_saturation(ctx, hue, sat, true);
-                self.drive_device_hue_saturation();
             }
             EnhancedColorModeEnum::EnhancedCurrentHueAndCurrentSaturation => {
                 let (Some(hue), Some(sat)) = (enhanced_current_hue, current_saturation) else {
                     return Ok(());
                 };
 
+                self.hooks.set_device_color(SetDeviceColor::HueSaturation {
+                    enhanced_hue: hue,
+                    saturation: sat,
+                })?;
                 self.apply_enhanced_hue_saturation(ctx, hue, sat, true);
-                self.drive_device_hue_saturation();
             }
         }
 
@@ -3794,7 +3799,7 @@ pub mod test {
         ColorCapabilitiesBitmap, ColorControlHooks, SetDeviceColor,
     };
     use crate::dm::clusters::decl::color_control::{AttributeId, CommandId, Feature, FULL_CLUSTER};
-    use crate::dm::Cluster;
+    use crate::dm::{Cluster, DmError};
     use crate::utils::sync::blocking::CellMutex;
     use crate::with;
 
@@ -3895,7 +3900,7 @@ pub mod test {
         // Tests restart the device right after a change, so persist at once.
         const PERSIST_DELAY_MS: u32 = 0;
 
-        fn set_device_color(&self, target: SetDeviceColor) -> Result<(), ()> {
+        fn set_device_color(&self, target: SetDeviceColor) -> Result<(), DmError> {
             // Real devices would drive their LED here.
             self.color.lock(|color| *color = Some(target));
             Ok(())
@@ -3923,15 +3928,18 @@ mod tests {
     /// `MockHooks<F>` carries its feature bitmap at the type level so
     /// the cluster's `H::CLUSTER` const is feature-gated per
     /// instantiation. Use `MockHooks::<{Feature::XY.bits()}>::new()`.
-    /// It also records the last colour sent to the device.
+    /// It also records the last colour that the device took.
     struct MockHooks<const F: u32> {
         color: CellMutex<Option<SetDeviceColor>>,
+        /// How many more colours the device takes.
+        remaining: CellMutex<usize>,
     }
 
     impl<const F: u32> MockHooks<F> {
         fn new() -> Self {
             Self {
                 color: CellMutex::new(None),
+                remaining: CellMutex::new(usize::MAX),
             }
         }
     }
@@ -3958,7 +3966,7 @@ mod tests {
             saturation: 254,
         });
 
-        fn set_device_color(&self, _target: SetDeviceColor) -> Result<(), ()> {
+        fn set_device_color(&self, _target: SetDeviceColor) -> Result<(), DmError> {
             Ok(())
         }
     }
@@ -3975,7 +3983,15 @@ mod tests {
         const COLOR_TEMP_PHYSICAL_MIN_MIREDS: u16 = 153;
         const COLOR_TEMP_PHYSICAL_MAX_MIREDS: u16 = 500;
 
-        fn set_device_color(&self, target: SetDeviceColor) -> Result<(), ()> {
+        fn set_device_color(&self, target: SetDeviceColor) -> Result<(), DmError> {
+            self.remaining.lock(|remaining| {
+                *remaining = remaining
+                    .checked_sub(1)
+                    .ok_or(ImStatusErrorCode::ResourceExhausted)?;
+
+                Ok::<_, DmError>(())
+            })?;
+
             self.color.lock(|color| *color = Some(target));
             Ok(())
         }
@@ -4711,6 +4727,145 @@ mod tests {
                 y: 0x2000
             })
         );
+    }
+
+    // ---- a device that does not take the colour ----
+
+    const ALL: u32 = Feature::XY.bits()
+        | Feature::HUE_AND_SATURATION.bits()
+        | Feature::ENHANCED_HUE.bits()
+        | Feature::COLOR_LOOP.bits()
+        | Feature::COLOR_TEMPERATURE.bits();
+
+    /// The colour of the attributes, and `RemainingTime`.
+    fn attrs(
+        h: &ColorControlHandler<'_, MockHooks<ALL>, NoOnOff, NoLevelControl>,
+    ) -> (ColorAttrs, ColorModeEnum, u16) {
+        h.with_state(|s| (s.color(), s.color_mode, s.remaining_time))
+    }
+
+    #[test]
+    fn failed_command_keeps_color() {
+        for transition_ms in [0, 200] {
+            for task in [
+                Task::HueSaturationMoveTo {
+                    hue_delta: Some(0x1000),
+                    target_saturation: Some(100),
+                    transition_ms,
+                    is_enhanced: false,
+                },
+                Task::XyMoveTo {
+                    target_x: 0x1000,
+                    target_y: 0x2000,
+                    transition_ms,
+                },
+                Task::ColorTemperatureMoveTo {
+                    target_mireds: 400,
+                    transition_ms,
+                },
+                Task::HueMove {
+                    direction: MoveModeEnum::Up,
+                    rate_enhanced_per_sec: 1000,
+                    is_enhanced: true,
+                },
+                Task::SaturationMove {
+                    direction: MoveModeEnum::Up,
+                    rate_per_sec: 10,
+                },
+                Task::XyMove {
+                    rate_x_per_sec: 100,
+                    rate_y_per_sec: 0,
+                },
+                Task::ColorTemperatureMove {
+                    rate_mireds_per_sec: 10,
+                    min_mireds: 153,
+                    max_mireds: 500,
+                },
+            ] {
+                let h = handler::<ALL>();
+                let before = attrs(&h);
+
+                h.hooks.remaining.lock(|remaining| *remaining = 0);
+                futures_lite::future::block_on(h.task_manager(NULL_CTX, task));
+
+                assert!(attrs(&h) == before);
+            }
+        }
+    }
+
+    /// The attributes have the last colour that the device took.
+    #[test]
+    fn failed_transition_keeps_last_color() {
+        let h = handler::<ALL>();
+        let (x, y) = h.with_state(|s| (s.current_x, s.current_y));
+
+        h.hooks.remaining.lock(|remaining| *remaining = 2);
+        futures_lite::future::block_on(h.task_manager(
+            NULL_CTX,
+            Task::XyMoveTo {
+                target_x: 0,
+                target_y: 0,
+                transition_ms: 10_000,
+            },
+        ));
+
+        let now = h.with_state(|s| (s.current_x, s.current_y));
+        assert!(now.0 < x && now.1 < y);
+        assert_eq!(
+            h.hooks.color.lock(|v| *v),
+            Some(SetDeviceColor::Xy { x: now.0, y: now.1 })
+        );
+        assert_eq!(h.with_state(|s| s.remaining_time), 0);
+    }
+
+    #[test]
+    fn failed_color_loop_ends() {
+        let h = handler::<ALL>();
+        h.with_state(|s| s.color_loop_active = true);
+
+        h.hooks.remaining.lock(|remaining| *remaining = 0);
+        futures_lite::future::block_on(h.task_manager(
+            NULL_CTX,
+            Task::ColorLoop {
+                direction: ColorLoopDirectionEnum::Increment,
+                time_secs: 10,
+            },
+        ));
+
+        assert!(!h.with_state(|s| s.color_loop_active));
+    }
+
+    #[test]
+    fn failed_scene_recall_keeps_color() {
+        let h = handler::<ALL>();
+        let before = attrs(&h);
+
+        let mut buf = [0u8; 256];
+        let len = build_xy_avps(
+            &mut buf,
+            0x1000,
+            0x2000,
+            EnhancedColorModeEnum::CurrentXAndCurrentY,
+        );
+        let arr: TLVArray<'_, AttributeValuePairStruct<'_>> =
+            TLVArray::new(TLVElement::new(&buf[..len])).unwrap();
+
+        h.hooks.remaining.lock(|remaining| *remaining = 0);
+        let err = h.apply_inner(NULL_CTX, &arr, 0).unwrap_err();
+
+        assert_eq!(err.code(), ImStatusErrorCode::ResourceExhausted.into());
+        assert!(attrs(&h) == before);
+    }
+
+    #[test]
+    fn failed_startup_keeps_color() {
+        let h = handler::<ALL>();
+        let before = attrs(&h);
+
+        h.hooks.remaining.lock(|remaining| *remaining = 0);
+        h.startup(NULL_CTX, true);
+
+        assert!(attrs(&h) == before);
     }
 
     // ---- commands ----

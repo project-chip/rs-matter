@@ -4050,9 +4050,15 @@ pub(crate) mod tests {
         }
 
         #[test]
-        fn dm_error_has_the_status_of_the_legacy_code() {
+        fn statuses_for_the_peer() {
             for code in FABRIC_ERROR_CODES {
-                let status = ImStatusErrorCode::from(ErrorCode::from(code));
+                let status = match code {
+                    FabricErrorCode::NotFound => ImStatusErrorCode::NotFound,
+                    FabricErrorCode::TableFull => ImStatusErrorCode::ResourceExhausted,
+                    FabricErrorCode::InvalidValue => ImStatusErrorCode::ConstraintError,
+                    FabricErrorCode::NoFabric => ImStatusErrorCode::UnsupportedAccess,
+                    _ => ImStatusErrorCode::Failure,
+                };
 
                 assert_eq!(
                     DmError::from(FabricError::from(code)).code(),

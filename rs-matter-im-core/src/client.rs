@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -239,16 +239,11 @@ where
     let handle = tx.write_with(timed_timeout_ms, build).await?;
 
     for status in handle.response()?.write_responses.iter() {
-        // Closures, not `ImError::from`, so that the errors record this place
+        // A closure, not `ImError::from`, so that the error records this place
         // rather than one inside `map_err`
-        let status = status
-            .map_err(|err| -> ImError { err.into() })?
-            .status
-            .status;
+        let status = status.map_err(|err| -> ImError { err.into() })?;
 
-        status
-            .result()
-            .map_err(|status| -> ImError { status.into() })?;
+        status.status.result()?;
     }
 
     Ok(())
@@ -304,7 +299,7 @@ fn attr_data(resp: ReportDataResp<'_>) -> Result<Result<TLVElement<'_>, ImError>
 
     Ok(match attr_resp {
         AttrResp::Data(data) => Ok(data.data),
-        AttrResp::Status(status) => Err(ImError::for_status(status.status.status)),
+        AttrResp::Status(status) => Err(ImError::for_status(status.status)),
     })
 }
 
@@ -320,11 +315,7 @@ fn invoke_status(resp: &InvokeResp<'_>) -> Result<(), ImError> {
         .ok_or(ImErrorCode::InvalidResponse)??;
 
     match cmd_resp {
-        CmdResp::Status(status) => status
-            .status
-            .status
-            .result()
-            .map_err(|status| status.into()),
+        CmdResp::Status(status) => status.status.result(),
         // Data for a command that has none still means the peer ran it
         CmdResp::Cmd(_) => Ok(()),
     }
@@ -345,6 +336,6 @@ pub fn cmd_response<'a, R: FromTLV<'a>>(resp: Option<InvokeResp<'a>>) -> Result<
 
     match cmd_resp {
         CmdResp::Cmd(data) => Ok(R::from_tlv(&data.data)?),
-        CmdResp::Status(status) => Err(ImError::for_status(status.status.status)),
+        CmdResp::Status(status) => Err(ImError::for_status(status.status)),
     }
 }

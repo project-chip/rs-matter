@@ -92,7 +92,7 @@ use super::super::decl::camera_av_stream_management as decl;
 use super::cam_av_common::{
     build_stream_priorities, read_enum_array, write_audio_capabilities, write_audio_stream,
 };
-pub use super::cam_av_common::{AudioCapabilitiesConfig, AudioStream, CamAvError};
+pub use super::cam_av_common::{AudioCapabilitiesConfig, AudioStream};
 
 /// Static description of the camera image sensor.
 ///
@@ -156,6 +156,13 @@ pub struct VideoStream {
 /// reference-count protection on deallocate) is done by
 /// [`CameraAvStreamHandler`] before any of these methods run. Implementors
 /// only need to interact with their actual encoder / camera.
+///
+/// The controller gets the status of an error:
+/// - `RESOURCE_EXHAUSTED`: the encoder cannot accept another concurrent stream
+/// - `DYNAMIC_CONSTRAINT_ERROR`: the combination of parameters is unsupported at
+///   runtime (e.g. the codec cannot do the requested bitrate for the resolution)
+/// - `NOT_FOUND`: the stream does not exist
+/// - `FAILURE`: anything else
 pub trait CameraAvStreamHooks: MaybeSendSync {
     /// Called when a new video stream has been validated and assigned a
     /// stable ID. The implementation should provision encoder resources;
@@ -168,7 +175,7 @@ pub trait CameraAvStreamHooks: MaybeSendSync {
     fn allocate_video(
         &self,
         stream: &VideoStream,
-    ) -> impl Future<Output = Result<(), CamAvError>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 
     /// Called when a controller requests `VideoStreamModify`.
     ///
@@ -182,21 +189,21 @@ pub trait CameraAvStreamHooks: MaybeSendSync {
         video_stream_id: u16,
         watermark_enabled: Option<bool>,
         osd_enabled: Option<bool>,
-    ) -> impl Future<Output = Result<(), CamAvError>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 
     /// Called when a controller requests `VideoStreamDeallocate` AND
     /// the handler has confirmed the stream's reference count is zero.
     fn deallocate_video(
         &self,
         video_stream_id: u16,
-    ) -> impl Future<Output = Result<(), CamAvError>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 }
 
 impl<T> CameraAvStreamHooks for &T
 where
     T: CameraAvStreamHooks,
 {
-    fn allocate_video(&self, stream: &VideoStream) -> impl Future<Output = Result<(), CamAvError>> {
+    fn allocate_video(&self, stream: &VideoStream) -> impl Future<Output = Result<(), DmError>> {
         (*self).allocate_video(stream)
     }
 
@@ -205,14 +212,11 @@ where
         video_stream_id: u16,
         watermark_enabled: Option<bool>,
         osd_enabled: Option<bool>,
-    ) -> impl Future<Output = Result<(), CamAvError>> {
+    ) -> impl Future<Output = Result<(), DmError>> {
         (*self).modify_video(video_stream_id, watermark_enabled, osd_enabled)
     }
 
-    fn deallocate_video(
-        &self,
-        video_stream_id: u16,
-    ) -> impl Future<Output = Result<(), CamAvError>> {
+    fn deallocate_video(&self, video_stream_id: u16) -> impl Future<Output = Result<(), DmError>> {
         (*self).deallocate_video(video_stream_id)
     }
 }

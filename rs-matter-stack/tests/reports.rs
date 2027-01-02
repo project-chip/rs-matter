@@ -43,8 +43,8 @@ use rs_matter_dm_core::{
 };
 use rs_matter_im::encoding::ReportDataResp;
 use rs_matter_im::{
-    AttrPath, AttrResp, GenericPath, ImClient, ImStatusErrorCode, InteractionModel,
-    InteractionModelState, ReportContext, ReportDataHandler, SubscribeOutcome, TxOutcome,
+    AttrPath, AttrResp, GenericPath, ImClient, InteractionModel, InteractionModelState,
+    ReportContext, ReportDataHandler, SubscribeOutcome, TxOutcome,
 };
 use rs_matter_node::acl::{AclEntry, AuthMode};
 use rs_matter_node::Matter;
@@ -345,7 +345,7 @@ impl ReportDataHandler for Heard {
         &self,
         _ctx: impl ReportContext,
         report: &ReportDataResp<'_>,
-    ) -> Result<(), ImStatusErrorCode> {
+    ) -> Result<(), DmError> {
         for attr in report.attr_reports.iter().flat_map(|a| a.iter()).flatten() {
             if let AttrResp::Data(data) = attr {
                 *self.value.lock().unwrap() = Nullable::<i16>::from_tlv(&data.data)

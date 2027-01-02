@@ -45,14 +45,14 @@ use crate::dm::{
     EventEmitter, HandlerContext, InvokeContext, LifecycleOp, ReadContext, WriteContext,
 };
 use crate::dm::{AttrId, EndptId, NodeId};
-use crate::error::{Error, ErrorCode};
 use crate::fabric::MAX_FABRICS;
-use crate::im::ImStatusErrorCode;
+use crate::im::{ImClientError, ImStatusErrorCode};
+use crate::ota::{OtaError, OtaErrorCode};
 use crate::persist::{
     KvBlobStore, KvBlobStoreAccess, Persist, PersistError, OTA_PROVIDERS_KEY, RUNNING_VERSION_KEY,
 };
 use crate::sc::ExchangeInitiator as _;
-use crate::tlv::{FromTLV, Nullable, Octets, TLVArray, TLVBuilderParent, ToTLV};
+use crate::tlv::{FromTLV, Nullable, Octets, TLVArray, TLVBuilderParent, TlvError, ToTLV};
 use crate::transport::exchange::Exchange;
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
@@ -112,7 +112,8 @@ impl Provider {
     /// Opens a CASE exchange to the provider, sends `QueryImage`, and invokes `f`
     /// with the [`QueryImageResponse`] *before* the exchange is released - so `f`
     /// reads `image_uri`/`software_version`/`update_token` straight off the RX
-    /// buffer without copying them onto the stack. `f`'s return value is returned.
+    /// buffer without copying them onto the stack. `f`'s return value is returned; an
+    /// error of it means that the response is not valid.
     ///
     /// `query` does not interpret the response (it checks neither `status` nor the
     /// returned version); that is left to `f`. On a `bdx://` `image_uri`, use
@@ -130,10 +131,10 @@ impl Provider {
         current_version: Option<u32>,
         requestor_can_consent: bool,
         f: F,
-    ) -> impl Future<Output = Result<R, Error>> + MaybeSend + use<'a, 'm, C, F, R>
+    ) -> impl Future<Output = Result<R, ImClientError>> + MaybeSend + use<'a, 'm, C, F, R>
     where
         C: Crypto,
-        F: FnOnce(&QueryImageResponse<'_>) -> Result<R, Error> + MaybeSend,
+        F: FnOnce(&QueryImageResponse<'_>) -> Result<R, TlvError> + MaybeSend,
         R: MaybeSend,
     {
         async move {
@@ -178,7 +179,7 @@ impl Provider {
 
             handle.complete().await?;
 
-            result
+            Ok(result?)
         }
     }
 
@@ -202,7 +203,7 @@ impl Provider {
         crypto: C,
         update_token: &'a [u8],
         new_version: u32,
-    ) -> impl Future<Output = Result<OtaApplyOutcome, Error>> + MaybeSend + use<'a, 'm, C>
+    ) -> impl Future<Output = Result<OtaApplyOutcome, ImClientError>> + MaybeSend + use<'a, 'm, C>
     where
         C: Crypto,
     {
@@ -246,7 +247,7 @@ impl Provider {
         crypto: C,
         update_token: &'a [u8],
         software_version: u32,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + use<'a, 'm, C>
+    ) -> impl Future<Output = Result<(), ImClientError>> + MaybeSend + use<'a, 'm, C>
     where
         C: Crypto,
     {
@@ -1016,14 +1017,14 @@ impl ClusterHandler for OtaRequestorHandler<'_> {
 /// Parse a `bdx://<node-id>/<file-designator>` image URI into its `(node id, file
 /// designator)` pair. The node id is hex-encoded, as minted by an OTA Provider's
 /// `QueryImage` response.
-pub fn parse_bdx_url(url: &str) -> Result<(NodeId, &str), Error> {
-    let rest = url.strip_prefix("bdx://").ok_or(ErrorCode::InvalidData)?;
-    let (node, fd) = rest.split_once('/').ok_or(ErrorCode::InvalidData)?;
+pub fn parse_bdx_url(url: &str) -> Result<(NodeId, &str), OtaError> {
+    let rest = url.strip_prefix("bdx://").ok_or(OtaErrorCode::InvalidUrl)?;
+    let (node, fd) = rest.split_once('/').ok_or(OtaErrorCode::InvalidUrl)?;
     if fd.is_empty() {
         // A BDX transfer needs a non-empty file designator to identify the file.
-        return Err(ErrorCode::InvalidData.into());
+        return Err(OtaErrorCode::InvalidUrl.into());
     }
-    let node_id = u64::from_str_radix(node, 16).map_err(|_| ErrorCode::InvalidData)?;
+    let node_id = u64::from_str_radix(node, 16).map_err(|_| OtaErrorCode::InvalidUrl)?;
 
     Ok((node_id, fd))
 }

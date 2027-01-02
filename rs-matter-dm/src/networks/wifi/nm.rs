@@ -21,6 +21,8 @@
 // the `NetifDiag` trait (with some caching, as it is non-async), thus getting rid of the `UnixNetifs` type
 // when NM is used.
 
+use core::ops::ControlFlow;
+
 use std::collections::HashMap;
 
 use futures_lite::StreamExt;
@@ -30,14 +32,13 @@ use zbus::zvariant::{ObjectPath, OwnedObjectPath, Value};
 use zbus::Connection;
 
 use crate::dm::clusters::net_comm::{
-    NetCtl, NetCtlError, NetworkScanInfo, NetworkType, WiFiBandEnum, WiFiSecurityBitmap,
-    WirelessCreds,
+    NetCtl, NetCtlError, NetCtlErrorCode, NetworkScanInfo, NetworkType, WiFiBandEnum,
+    WiFiSecurityBitmap, WirelessCreds,
 };
 use crate::dm::clusters::wifi_diag::{SecurityTypeEnum, WiFiVersionEnum, WifiDiag, WirelessDiag};
 use crate::dm::networks::wifi::band::{band_and_channel, signal_strength_to_rssi};
-use crate::dm::networks::NetChangeNotif;
+use crate::dm::networks::{poll_netifs_changed, NetChangeNotif};
 use crate::dm::DmError;
-use crate::error::{Error, ErrorCode};
 use crate::tlv::Nullable;
 use crate::utils::futures::{select, select3, Either, Either3};
 use crate::utils::storage;
@@ -95,7 +96,7 @@ impl<'a> NetMgrCtl<'a> {
     /// Wait for the interface state as follows:
     /// - If `for_connection` is true, wait until the interface is connected to a network.
     /// - If `for_connection` is false, wait until the interface state changes (e.g., connected, disconnected or other change).
-    async fn wait(&self, for_connection: bool) -> Result<(), Error> {
+    async fn wait(&self, for_connection: bool) -> Result<(), NetCtlError> {
         let device = self.device().await?;
 
         let interface = DeviceProxy::new(self.connection, &device).await?;
@@ -112,7 +113,7 @@ impl<'a> NetMgrCtl<'a> {
                 self.network_scan_info(&bss, |info| {
                     let info = info.map(|info| WifiConnInfo::new(info, connected));
 
-                    Ok(self.update_wifi_conn_info(info))
+                    self.update_wifi_conn_info(info)
                 })
                 .await?
             } else {
@@ -169,9 +170,9 @@ impl<'a> NetMgrCtl<'a> {
     }
 
     /// Get the network scan information for a given BSS object path.
-    async fn network_scan_info<F, R>(&self, bss: &ObjectPath<'_>, f: F) -> Result<R, Error>
+    async fn network_scan_info<F, R>(&self, bss: &ObjectPath<'_>, f: F) -> Result<R, NetCtlError>
     where
-        F: FnOnce(Option<&NetworkScanInfo>) -> Result<R, Error>,
+        F: FnOnce(Option<&NetworkScanInfo>) -> R,
     {
         let bss_info = AccessPointProxy::new(self.connection, bss).await?;
 
@@ -223,7 +224,7 @@ impl<'a> NetMgrCtl<'a> {
                     .map(|s| u8::from_str_radix(s, 16))
                     .collect();
 
-                result.map_err(|_| Error::from(ErrorCode::Invalid))?
+                result.map_err(|_| NetCtlErrorCode::Other)?
             };
 
             let network_scan_info = NetworkScanInfo::Wifi {
@@ -235,10 +236,10 @@ impl<'a> NetMgrCtl<'a> {
                 rssi: signal_strength_to_rssi(bss_info.strength().await?),
             };
 
-            f(Some(&network_scan_info))
+            Ok(f(Some(&network_scan_info)))
         } else {
             // Skip ad-hoc networks, we are only interested in infrastructure ones
-            f(None)
+            Ok(f(None))
         }
     }
 }
@@ -261,7 +262,7 @@ impl NetCtl for NetMgrCtl<'_> {
 
     async fn scan<F>(&self, network: Option<&[u8]>, mut f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         const SCAN_DONE_TIMEOUT_SEC: u64 = 3;
 
@@ -309,14 +310,13 @@ impl NetCtl for NetMgrCtl<'_> {
         let bsss = wifi.access_points().await?;
 
         for bss in bsss {
-            self.network_scan_info(&bss, |info| {
-                if let Some(info) = info {
-                    f(info)?;
-                }
+            let flow = self
+                .network_scan_info(&bss, |info| info.map_or(ControlFlow::Continue(()), &mut f))
+                .await?;
 
-                Ok(())
-            })
-            .await?;
+            if flow.is_break() {
+                break;
+            }
         }
 
         Ok(())
@@ -329,14 +329,12 @@ impl NetCtl for NetMgrCtl<'_> {
         let mut net_conn = self.net_conn.lock().await;
 
         let WirelessCreds::Wifi { ssid, pass } = creds else {
-            return Err(NetCtlError::Other(ErrorCode::InvalidAction.into()));
+            return Err(NetCtlErrorCode::Other.into());
         };
 
         let mgr = self.mgr().await?;
 
         self.remove_net_conn(&mut net_conn).await?;
-
-        let utf8_err = |_| NetCtlError::Other(ErrorCode::Invalid.into());
 
         let conn_uuid = Uuid::new_v4().hyphenated().to_string();
 
@@ -345,7 +343,9 @@ impl NetCtl for NetMgrCtl<'_> {
         let arg_security = "wpa-psk".into();
         let arg_ssid = (*ssid).into();
         // For some reason, `NetworkManager` wants the PSK to be a string
-        let arg_pass = core::str::from_utf8(pass).map_err(utf8_err)?.into();
+        let arg_pass = core::str::from_utf8(pass)
+            .map_err(|_| NetCtlErrorCode::Other)?
+            .into();
         let arg_ipv4_method = "auto".into();
         let arg_ipv6_method = "auto".into();
 
@@ -390,30 +390,36 @@ impl NetCtl for NetMgrCtl<'_> {
         let connected = self.wait(true);
         let timeout = Timer::after(Duration::from_secs(CONNECT_TIMEOUT_SECS));
 
-        match select(connected, timeout).await {
-            Either::First(_) => info!("Connected to Wifi network: {}", self.ifname),
+        let result = match select(connected, timeout).await {
+            Either::First(result) => result,
             Either::Second(_) => {
                 error!(
                     "Connection to Wifi network timed out: {}, assuming auth failure",
                     self.ifname
                 );
 
+                Err(NetCtlErrorCode::AuthFailure.into())
+            }
+        };
+
+        match &result {
+            Ok(()) => info!("Connected to Wifi network: {}", self.ifname),
+            Err(_) => {
                 if let Err(e2) = self.remove_net_conn(&mut net_conn).await {
                     warn!(
-                        "Failed to remove network after connection timeout: {:?}",
+                        "Failed to remove network after connection failure: {:?}",
                         e2
                     );
                 }
-                return Err(NetCtlError::AuthFailure);
             }
         }
 
-        Ok(())
+        result
     }
 }
 
 impl WirelessDiag for NetMgrCtl<'_> {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         Ok(self
             .wifi_conn_info
             .lock(|ssid_info| Self::connected(ssid_info.as_ref())))
@@ -467,7 +473,14 @@ impl WifiDiag for NetMgrCtl<'_> {
 
 impl NetChangeNotif for NetMgrCtl<'_> {
     async fn wait_changed(&self) {
-        let _ = self.wait(false).await;
+        if let Err(e) = self.wait(false).await {
+            warn!(
+                "Cannot follow the state of interface {}: {:?}, polling it",
+                self.ifname, e
+            );
+
+            poll_netifs_changed().await;
+        }
     }
 }
 

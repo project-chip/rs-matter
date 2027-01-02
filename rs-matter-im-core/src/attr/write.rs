@@ -116,9 +116,11 @@ impl<'a> WriteResp<'a> {
     ///
     /// - **`Ok(())`** — the per-attribute write succeeded
     ///   (`ImStatusCode::Success`).
-    /// - **`Err(_)`** — non-`Success` status; the `ImStatusErrorCode`
-    ///   becomes an [`ImErrorCode::Status`](crate::ImErrorCode::Status), covering access-check and
-    ///   `Unsupported{Endpoint,Cluster,Attribute}` failures uniformly.
+    /// - **`Err(_)`** — non-`Success` status; it becomes an
+    ///   [`ImErrorCode::Status`](crate::ImErrorCode::Status), or one of
+    ///   `ImErrorCode::ClusterSpecific..`, as in [`Status::result`](crate::Status::result).
+    ///   This covers access-check and `Unsupported{Endpoint,Cluster,Attribute}`
+    ///   failures uniformly.
     /// - Entries with non-matching cluster/attr are skipped.
     /// - Entries with an absent endpoint in the path are skipped.
     ///
@@ -148,8 +150,7 @@ fn filter_attr_status(
         return None;
     }
     let endpoint = s.path.endpoint?;
-    let result = s.status.status.result().map_err(|status| status.into());
-    Some((endpoint, result))
+    Some((endpoint, s.status.result()))
 }
 
 /// Create a new `WriteResp` from a `TLVElement`.

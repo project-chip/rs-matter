@@ -373,7 +373,7 @@ impl NetCtl for EnabledRecorder {
         self.net_ctl.supports_background_connect()
     }
 
-    fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&self, enabled: bool) -> Result<(), NetCtlError> {
         self.enabled.lock().unwrap().push(enabled);
 
         Ok(())
@@ -381,7 +381,7 @@ impl NetCtl for EnabledRecorder {
 
     async fn scan<F>(&self, network: Option<&[u8]>, f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         self.net_ctl.scan(network, f).await
     }
@@ -392,18 +392,20 @@ impl NetCtl for EnabledRecorder {
 }
 
 impl NetCtlStatus for EnabledRecorder {
-    fn last_networking_status(&self) -> Result<Option<NetworkCommissioningStatusEnum>, Error> {
+    fn last_networking_status(
+        &self,
+    ) -> Result<Option<NetworkCommissioningStatusEnum>, NetCtlError> {
         self.net_ctl.last_networking_status()
     }
 
-    fn last_network_id<F, R>(&self, f: F) -> Result<R, Error>
+    fn last_network_id<F, R>(&self, f: F) -> Result<R, NetCtlError>
     where
-        F: FnOnce(Option<&[u8]>) -> Result<R, Error>,
+        F: FnOnce(Option<&[u8]>) -> R,
     {
         self.net_ctl.last_network_id(f)
     }
 
-    fn last_connect_error_value(&self) -> Result<Option<i32>, Error> {
+    fn last_connect_error_value(&self) -> Result<Option<i32>, NetCtlError> {
         self.net_ctl.last_connect_error_value()
     }
 }

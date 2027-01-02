@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -16,10 +16,8 @@
  */
 
 use core::fmt;
-use core::num::NonZeroU8;
 
-use crate::im::{CmdPath, CmdStatus, ImStatusCode, ImStatusErrorCode};
-use crate::utils::sync::blocking::CellMutex;
+use crate::im::{CmdPath, CmdStatus, ImStatusCode, ImStatusErrorCode, Status};
 
 use super::{Access, ClusterId, CmdId, EndptId};
 
@@ -100,24 +98,10 @@ pub struct CmdDetails {
     /// The CommandRef from the originating `CommandDataIB`, if any.
     /// Echoed back in the response so the requester can correlate batched invokes.
     pub command_ref: Option<u16>,
-    /// Cluster-specific status to stamp into the response `StatusIB.clusterStatus`
-    /// when the handler returns `Err`, or `None` for no cluster status.
-    ///
-    /// `NonZeroU8` because the spec reserves `0x00` for the global `SUCCESS`
-    /// code and places cluster-scoped codes in `0x02..=0x10`, so zero is never
-    /// a valid cluster status (`Interaction-Model.adoc`, "Interaction Model
-    /// Status Codes").
-    ///
-    /// Cluster handlers set this via `ctx.cmd().set_cluster_status(..)`
-    /// before returning an error. Stored here rather than on `Error` so that
-    /// `Result<T, Error>` keeps its compact 1-byte error payload across the
-    /// codebase.
-    pub cluster_status: CellMutex<Option<NonZeroU8>>,
 }
 
 impl CmdDetails {
-    /// Construct a new `CmdDetails`. Initializes `cluster_status` to `None`
-    /// (no cluster-specific status to report).
+    /// Construct a new `CmdDetails`.
     pub const fn new(
         endpoint_id: EndptId,
         cluster_id: ClusterId,
@@ -133,28 +117,9 @@ impl CmdDetails {
             fab_idx,
             wildcard,
             command_ref,
-            cluster_status: CellMutex::new(None),
         }
     }
 
-    /// Stamp a cluster-specific status code onto this invoke, or `None` to
-    /// clear it. The value is echoed in `StatusIB.clusterStatus` when the
-    /// handler returns `Err`.
-    ///
-    /// Callers holding a raw code convert at the call site with
-    /// `NonZeroU8::new(code)`, which maps the reserved `0x00` (global
-    /// `SUCCESS`) to `None` visibly rather than silently.
-    pub fn set_cluster_status(&self, cluster_status: Option<NonZeroU8>) {
-        self.cluster_status.lock(|status| *status = cluster_status);
-    }
-
-    /// The currently stashed cluster-specific status, if any.
-    pub fn cluster_status(&self) -> Option<NonZeroU8> {
-        self.cluster_status.lock(|status| *status)
-    }
-}
-
-impl CmdDetails {
     /// Return the path with which this command invocation request
     /// should be replied, for the case where the command generates a simple
     /// status message as opposed to a true command reply.
@@ -166,18 +131,15 @@ impl CmdDetails {
         )
     }
 
-    pub fn status(&self, status: ImStatusCode) -> Option<CmdStatus> {
-        if self.should_report(status) {
-            Some(CmdStatus::new(
-                CmdPath::new(
-                    Some(self.endpoint_id),
-                    Some(self.cluster_id),
-                    Some(self.cmd_id),
-                ),
+    /// Return the reply to this command with the given status, or `None` if the
+    /// status is not to be reported.
+    pub fn status(&self, status: Status) -> Option<CmdStatus> {
+        if self.should_report(status.status) {
+            Some(CmdStatus {
+                path: self.reply_path(),
                 status,
-                self.cluster_status(),
-                self.command_ref,
-            ))
+                command_ref: self.command_ref,
+            })
         } else {
             None
         }

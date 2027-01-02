@@ -63,6 +63,7 @@ use rs_matter::error::{Error, ErrorCode};
 use rs_matter::ota::{OtaImageHeader, OTA_IMAGE_DIGEST_SHA256};
 use rs_matter::persist::DirKvBlobStore;
 use rs_matter::sc::ExchangeInitiator as _;
+use rs_matter::tlv::TlvErrorCode;
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::utils::futures::select;
 use rs_matter::utils::init::InitMaybeUninit;
@@ -318,16 +319,16 @@ impl OtaUpdater<'_> {
                     // Copy out the image URI and the update token (both borrow the RX
                     // buffer, which is gone once `query` returns). The token is opaque and
                     // must be echoed back on ApplyUpdateRequest / NotifyUpdateApplied.
-                    let uri = resp.image_uri()?.ok_or(ErrorCode::InvalidData)?.as_bytes();
+                    let uri = resp.image_uri()?.ok_or(TlvErrorCode::NotFound)?.as_bytes();
                     uri_buf
                         .get_mut(..uri.len())
-                        .ok_or(ErrorCode::NoSpace)?
+                        .ok_or(TlvErrorCode::CapacityExceeded)?
                         .copy_from_slice(uri);
 
-                    let token = resp.update_token()?.ok_or(ErrorCode::InvalidData)?.0;
+                    let token = resp.update_token()?.ok_or(TlvErrorCode::NotFound)?.0;
                     token_buf
                         .get_mut(..token.len())
-                        .ok_or(ErrorCode::NoSpace)?
+                        .ok_or(TlvErrorCode::CapacityExceeded)?
                         .copy_from_slice(token);
 
                     Ok(Some((version, uri.len(), token.len())))

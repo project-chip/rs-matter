@@ -32,7 +32,8 @@ crate::utils::error_type!(
     ///
     /// Not for what concerns a single path of the request: that one gets its status in the
     /// response, and the interaction goes on. So neither `DmError` nor `TlvError` converts
-    /// into it. See [`undecodable`], [`unwritable`] and [`request_failed`].
+    /// into it. See [`undecodable`], [`unwritable`], [`request_failed`] and
+    /// [`report_failed`].
     pub(crate) InteractionError, InteractionErrorCode
 );
 
@@ -140,6 +141,26 @@ pub(crate) fn request_failed(err: DmError) -> InteractionError {
     err.convert(code).into()
 }
 
+/// For the `DmError` of a [`ReportDataHandler`](crate::ReportDataHandler).
+///
+/// Unlike for [`request_failed`], a TLV error is about the data of the peer, so it is
+/// answered as for [`undecodable`].
+pub(crate) fn report_failed(err: DmError) -> InteractionError {
+    match err.code() {
+        DmErrorCode::TlvMalformed
+        | DmErrorCode::TlvTypeMismatch
+        | DmErrorCode::TlvNotFound
+        | DmErrorCode::TlvUnexpectedNull
+        | DmErrorCode::TlvInvalidValue
+        | DmErrorCode::TlvCapacityExceeded => err
+            .convert(InteractionErrorCode::Status(
+                ImStatusErrorCode::InvalidAction,
+            ))
+            .into(),
+        _ => request_failed(err),
+    }
+}
+
 // TODO: Remove this bridge together with the legacy `Error`. Only `error_type!` needs it.
 impl From<InteractionErrorCode> for ErrorCode {
     fn from(code: InteractionErrorCode) -> Self {
@@ -204,6 +225,18 @@ mod tests {
         assert_eq!(
             status(request_failed(DmErrorCode::NoTransaction.into())),
             Err(TransportErrorCode::NoSession)
+        );
+        assert_eq!(
+            status(report_failed(ImStatusErrorCode::InvalidSubscription.into())),
+            Ok(ImStatusErrorCode::InvalidSubscription)
+        );
+        assert_eq!(
+            status(report_failed(DmErrorCode::TlvTypeMismatch.into())),
+            Ok(ImStatusErrorCode::InvalidAction)
+        );
+        assert_eq!(
+            status(report_failed(no_space().into())),
+            Ok(ImStatusErrorCode::Failure)
         );
     }
 }

@@ -85,16 +85,16 @@ use rand::Rng;
 
 use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::cam_av_settings::{
-    CamAvSettingsConfig, CamAvSettingsError, CamAvSettingsHandler, CamAvSettingsHooks, DptzView,
-    Mptz, CLUSTER_DPTZ_ONLY,
+    CamAvSettingsConfig, CamAvSettingsHandler, CamAvSettingsHooks, DptzView, Mptz,
+    CLUSTER_DPTZ_ONLY,
 };
 use rs_matter::dm::clusters::app::cam_av_stream::{
-    CamAvError, CameraAvStreamConfig, CameraAvStreamHandler, CameraAvStreamHooks,
-    RateDistortionPoint, StreamUsageEnum, VideoCodecEnum, VideoSensorParams, VideoStream,
+    CameraAvStreamConfig, CameraAvStreamHandler, CameraAvStreamHooks, RateDistortionPoint,
+    StreamUsageEnum, VideoCodecEnum, VideoSensorParams, VideoStream,
 };
 use rs_matter::dm::clusters::app::webrtc_prov::{
     AnswerOutcome, HandlerAsyncAdaptor as WebRtcAdaptor, IceCandidateSink, OfferParams,
-    OutboundWork, SolicitOutcome, WebRtcError, WebRtcHooks, WebRtcProvHandler,
+    OutboundWork, SolicitOutcome, WebRtcHooks, WebRtcProvHandler,
 };
 use rs_matter::dm::clusters::app::zone_mgmt::{
     HandlerAsyncAdaptor as ZoneMgmtAdaptor, ZoneMgmtConfig, ZoneMgmtHandler, ZoneMgmtHooks,
@@ -108,9 +108,9 @@ use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TES
 use rs_matter::dm::devices::DEV_TYPE_CAMERA;
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::unix::UnixNetifs;
-use rs_matter::dm::{Cluster, DataModel, Dataver, Endpoint, Node};
+use rs_matter::dm::{Cluster, DataModel, Dataver, DmError, Endpoint, Node};
 use rs_matter::error::Error;
-use rs_matter::im::{InteractionModel, InteractionModelState};
+use rs_matter::im::{ImStatusErrorCode, InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;
 use rs_matter::persist::DirKvBlobStore;
@@ -183,7 +183,7 @@ const CAM_AV_NV: usize = 2;
 struct Str0mCamHooks;
 
 impl CameraAvStreamHooks for Str0mCamHooks {
-    async fn allocate_video(&self, stream: &VideoStream) -> Result<(), CamAvError> {
+    async fn allocate_video(&self, stream: &VideoStream) -> Result<(), DmError> {
         info!(
             "cam-av: allocate video #{} {}x{}@{}fps",
             stream.video_stream_id, stream.max_width, stream.max_height, stream.max_frame_rate
@@ -196,7 +196,7 @@ impl CameraAvStreamHooks for Str0mCamHooks {
         id: u16,
         watermark: Option<bool>,
         osd: Option<bool>,
-    ) -> Result<(), CamAvError> {
+    ) -> Result<(), DmError> {
         info!(
             "cam-av: modify video #{} watermark={:?} osd={:?}",
             id, watermark, osd
@@ -204,7 +204,7 @@ impl CameraAvStreamHooks for Str0mCamHooks {
         Ok(())
     }
 
-    async fn deallocate_video(&self, id: u16) -> Result<(), CamAvError> {
+    async fn deallocate_video(&self, id: u16) -> Result<(), DmError> {
         info!("cam-av: deallocate video #{}", id);
         Ok(())
     }
@@ -226,7 +226,7 @@ impl ZoneMgmtHooks<ZONE_NV> for DemoZoneHooks {
     async fn zone_created(
         &self,
         zone: &rs_matter::dm::clusters::app::zone_mgmt::Zone<ZONE_NV>,
-    ) -> Result<(), rs_matter::dm::clusters::app::zone_mgmt::ZoneError> {
+    ) -> Result<(), DmError> {
         info!(
             "zone-mgmt: zone #{} created ({} vertices)",
             zone.zone_id,
@@ -235,10 +235,7 @@ impl ZoneMgmtHooks<ZONE_NV> for DemoZoneHooks {
         Ok(())
     }
 
-    async fn zone_removed(
-        &self,
-        id: u16,
-    ) -> Result<(), rs_matter::dm::clusters::app::zone_mgmt::ZoneError> {
+    async fn zone_removed(&self, id: u16) -> Result<(), DmError> {
         info!("zone-mgmt: zone #{} removed", id);
         Ok(())
     }
@@ -246,7 +243,7 @@ impl ZoneMgmtHooks<ZONE_NV> for DemoZoneHooks {
     async fn trigger_set(
         &self,
         t: &rs_matter::dm::clusters::app::zone_mgmt::Trigger,
-    ) -> Result<(), rs_matter::dm::clusters::app::zone_mgmt::ZoneError> {
+    ) -> Result<(), DmError> {
         info!(
             "zone-mgmt: trigger set zone=#{} initial={}s max={}s blind={}s",
             t.zone_id, t.initial_duration, t.max_duration, t.blind_duration
@@ -819,12 +816,12 @@ impl WebRtcHooks for Str0mHooks {
         &self,
         session_id: u16,
         _params: &OfferParams,
-    ) -> Result<SolicitOutcome, WebRtcError> {
+    ) -> Result<SolicitOutcome, DmError> {
         warn!(
             "webrtc_camera: SolicitOffer (session {session_id}) rejected — \
              camera-initiated flow not implemented in this example"
         );
-        Err(WebRtcError::Failure)
+        Err(ImStatusErrorCode::Failure.into())
     }
 
     async fn on_offer(
@@ -832,7 +829,7 @@ impl WebRtcHooks for Str0mHooks {
         session_id: u16,
         sdp: &str,
         _params: &OfferParams,
-    ) -> Result<AnswerOutcome, WebRtcError> {
+    ) -> Result<AnswerOutcome, DmError> {
         info!(
             "webrtc_camera: ProvideOffer session {session_id}, offer len {} B",
             sdp.len()
@@ -840,17 +837,17 @@ impl WebRtcHooks for Str0mHooks {
 
         let offer = SdpOffer::from_sdp_string(sdp).map_err(|e| {
             warn!("webrtc_camera: SDP offer parse failed: {e}");
-            WebRtcError::DynamicConstraint
+            ImStatusErrorCode::DynamicConstraintError
         })?;
 
         let bind_addr: SocketAddr = ([0u8, 0, 0, 0], 0u16).into();
         let socket = Async::<UdpSocket>::bind(bind_addr).map_err(|e| {
             warn!("webrtc_camera: udp bind failed: {e}");
-            WebRtcError::Failure
+            ImStatusErrorCode::Failure
         })?;
         let local_addr = socket.as_ref().local_addr().map_err(|e| {
             warn!("webrtc_camera: local_addr failed: {e}");
-            WebRtcError::Failure
+            ImStatusErrorCode::Failure
         })?;
 
         // The socket is bound to 0.0.0.0 so it can receive from any interface,
@@ -868,21 +865,21 @@ impl WebRtcHooks for Str0mHooks {
             .filter(|ip| !ip.is_unspecified())
             .ok_or_else(|| {
                 warn!("webrtc_camera: could not determine local routable IP");
-                WebRtcError::Failure
+                ImStatusErrorCode::Failure
             })?;
         let host_addr = SocketAddr::new(host_ip, local_addr.port());
 
         let mut rtc = Rtc::new(Instant::now());
         let cand = Candidate::host(host_addr, "udp").map_err(|e| {
             warn!("webrtc_camera: Candidate::host failed: {e}");
-            WebRtcError::Failure
+            ImStatusErrorCode::Failure
         })?;
         let local_cand_sdp = cand.to_sdp_string();
         rtc.add_local_candidate(cand);
 
         let answer = rtc.sdp_api().accept_offer(offer).map_err(|e| {
             warn!("webrtc_camera: accept_offer failed: {e}");
-            WebRtcError::DynamicConstraint
+            ImStatusErrorCode::DynamicConstraintError
         })?;
         let answer_sdp = answer.to_sdp_string();
 
@@ -932,7 +929,7 @@ impl WebRtcHooks for Str0mHooks {
             .await
             .map_err(|e| {
                 warn!("webrtc_camera: new_session enqueue failed: {e}");
-                WebRtcError::Failure
+                ImStatusErrorCode::Failure
             })?;
 
         // Push the SDP Answer to the controller's WebRTCTransportRequestor.
@@ -961,16 +958,16 @@ impl WebRtcHooks for Str0mHooks {
         })
     }
 
-    async fn on_answer(&self, session_id: u16, _sdp: &str) -> Result<(), WebRtcError> {
+    async fn on_answer(&self, session_id: u16, _sdp: &str) -> Result<(), DmError> {
         warn!("webrtc_camera: unexpected ProvideAnswer for session {session_id}");
-        Err(WebRtcError::InvalidInState)
+        Err(ImStatusErrorCode::InvalidInState.into())
     }
 
     async fn on_ice_candidates(
         &self,
         session_id: u16,
         candidates: &TLVArray<'_, ICECandidateStruct<'_>>,
-    ) -> Result<(), WebRtcError> {
+    ) -> Result<(), DmError> {
         // Collect parsed candidates without holding the inner borrow.
         let mut parsed: Vec<Candidate> = Vec::new();
         for cand in candidates.iter() {
@@ -999,7 +996,7 @@ impl WebRtcHooks for Str0mHooks {
             let inner = self.shared.inner.borrow();
             let Some(s) = inner.sessions.get(&session_id) else {
                 warn!("webrtc_camera: remote ICE for unknown session {session_id}");
-                return Err(WebRtcError::InvalidInState);
+                return Err(ImStatusErrorCode::InvalidInState.into());
             };
             s.remote_cand_tx.clone()
         };
@@ -1016,7 +1013,7 @@ impl WebRtcHooks for Str0mHooks {
         &self,
         session_id: u16,
         reason: WebRTCEndReasonEnum,
-    ) -> Result<(), WebRtcError> {
+    ) -> Result<(), DmError> {
         let ctrl = self.shared.inner.borrow_mut().sessions.remove(&session_id);
         if let Some(ctrl) = ctrl {
             let _ = ctrl.shutdown_tx.try_send(());
@@ -1043,7 +1040,7 @@ impl WebRtcHooks for Str0mHooks {
         &self,
         session_id: u16,
         out: &mut dyn IceCandidateSink,
-    ) -> Result<(), WebRtcError> {
+    ) -> Result<(), DmError> {
         // Snapshot-and-consume the trickle buffer. The handler will
         // iterate `out` inside a sync FnMut build closure that MRP
         // may re-run on retransmit — but the closure works off the
@@ -1060,21 +1057,17 @@ impl WebRtcHooks for Str0mHooks {
         Ok(())
     }
 
-    async fn take_answer_sdp(
-        &self,
-        session_id: u16,
-        sdp_out: &mut [u8],
-    ) -> Result<usize, WebRtcError> {
+    async fn take_answer_sdp(&self, session_id: u16, sdp_out: &mut [u8]) -> Result<usize, DmError> {
         let sdp = {
             let inner = self.shared.inner.borrow();
             let Some(s) = inner.sessions.get(&session_id) else {
                 warn!("webrtc_camera: take_answer_sdp for unknown session {session_id}");
-                return Err(WebRtcError::InvalidInState);
+                return Err(ImStatusErrorCode::InvalidInState.into());
             };
             let taken = s.answer_sdp.borrow_mut().take();
             taken.ok_or_else(|| {
                 warn!("webrtc_camera: take_answer_sdp: no Answer queued for session {session_id}");
-                WebRtcError::InvalidInState
+                ImStatusErrorCode::InvalidInState
             })?
         };
         if sdp.len() > sdp_out.len() {
@@ -1083,7 +1076,7 @@ impl WebRtcHooks for Str0mHooks {
                 sdp.len(),
                 sdp_out.len()
             );
-            return Err(WebRtcError::ResourceExhausted);
+            return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
         sdp_out[..sdp.len()].copy_from_slice(sdp.as_bytes());
         Ok(sdp.len())
@@ -1115,7 +1108,7 @@ const CAM_AV_SETTINGS_NS: usize = 2;
 struct DemoCamAvSettingsHooks;
 
 impl CamAvSettingsHooks for DemoCamAvSettingsHooks {
-    async fn dptz_apply(&self, view: &DptzView) -> Result<(), CamAvSettingsError> {
+    async fn dptz_apply(&self, view: &DptzView) -> Result<(), DmError> {
         info!(
             "cam-av-settings: dptz stream=#{} viewport=({},{})-({},{})",
             view.video_stream_id, view.x1, view.y1, view.x2, view.y2

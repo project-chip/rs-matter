@@ -1270,7 +1270,7 @@ impl LevelControlHooks for NoLevelControl {
     const FASTEST_RATE: u8 = 1;
     const CLUSTER: Cluster<'static> = level_control::FULL_CLUSTER;
 
-    fn set_device_level(&self, _: u8) -> Result<Option<u8>, ()> {
+    fn set_device_level(&self, _: u8) -> Result<Option<u8>, DmError> {
         panic!("NoLevelControl: set_device_level called unexpectedly - this phantom type should not be used for LevelControl functionality")
     }
 }

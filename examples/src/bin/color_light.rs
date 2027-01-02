@@ -54,7 +54,7 @@ use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TES
 use rs_matter::dm::devices::DEV_TYPE_EXTENDED_COLOR_LIGHT;
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
-use rs_matter::dm::{Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node};
+use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, EmptyHandler, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::utils::futures::{select, Coalesce};
 use rs_matter::{clusters, devices, root_endpoint, with, Matter};
@@ -364,7 +364,7 @@ impl ColorControlHooks for ColorControlDeviceLogic {
         saturation: 254,
     });
 
-    fn set_device_color(&self, target: SetDeviceColor) -> Result<(), ()> {
+    fn set_device_color(&self, target: SetDeviceColor) -> Result<(), DmError> {
         // This is where business logic is implemented to physically change
         // the colour of the device. The level (brightness) comes separately,
         // from LevelControl. A colour temperature arrives here as its point
@@ -444,7 +444,7 @@ impl LevelControlHooks for LevelControlDeviceLogic {
                 | CommandId::StopWithOnOff
         ));
 
-    fn set_device_level(&self, level: u8) -> Result<Option<u8>, ()> {
+    fn set_device_level(&self, level: u8) -> Result<Option<u8>, DmError> {
         // This is where business logic is implemented to physically change the level of the device.
         info!("LevelControlDeviceLogic: setting level to {}", level);
         Ok(Some(level))

@@ -21,10 +21,10 @@ use core::ops::ControlFlow;
 use core::pin::pin;
 
 use crate::dm::clusters::net_comm::{
-    self, NetCtlError, Networks, NetworksCell, NetworksErrorCode, WirelessCreds,
+    self, NetCtlError, NetCtlErrorCode, Networks, NetworksCell, NetworksError, NetworksErrorCode,
+    WirelessCreds,
 };
 use crate::dm::clusters::wifi_diag;
-use crate::error::{Error, ErrorCode};
 use crate::utils::futures::{select, Coalesce, Either};
 use crate::utils::timers::{Duration, Instant, Timer};
 
@@ -101,7 +101,10 @@ where
     /// and will retry multiple times the current network in case of a failure, prior to
     /// moving to the next network. After a round in which it could connect to none of them,
     /// it waits for longer and longer before the next round.
-    pub async fn run(&mut self) -> Result<(), Error> {
+    ///
+    /// Fails only if the stored networks do. A failure of the controller counts as not
+    /// being connected.
+    pub async fn run(&mut self) -> Result<(), NetworksError> {
         loop {
             // Stay hands-off while the store is unmanaged: either the device
             // was never commissioned (store empty), or network changes are
@@ -113,7 +116,11 @@ where
 
             // The store became managed (commit or revert), so start trying to
             // connect to the networks. Do it while the networks don't change.
-            let mut changed = pin!(Self::wait_while_not_changed(self.networks));
+            let mut changed = pin!(async {
+                self.networks.wait_changed().await;
+
+                Ok(())
+            });
             let mut connect = pin!(Self::run_connect(
                 self.networks,
                 self.net_ctl,
@@ -130,7 +137,7 @@ where
         net_ctl: &T,
         buf: &mut [u8],
         mut on_connection: impl FnMut(bool),
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworksError> {
         // Try to connect to the networks in a round-robin fashion until we succeed or the commissioning status changes.
 
         // A "connected" device parks the manager here - but only while the
@@ -152,7 +159,7 @@ where
         // manager in `wait_while_inactive` instead of here.
         if Self::connected_network_stored(networks, net_ctl)? {
             on_connection(true);
-            Self::wait_while_connected_status(net_ctl, true).await?;
+            Self::wait_while_connected(net_ctl).await;
             on_connection(false);
         }
 
@@ -185,12 +192,12 @@ where
                     WirelessCreds::Wifi { ssid, .. } => {
                         network_id
                             .extend_from_slice(ssid)
-                            .map_err(|_| ErrorCode::InvalidData)?;
+                            .map_err(|_| NetworksError::new(NetworksErrorCode::InvalidValue))?;
                     }
                     WirelessCreds::Thread { dataset_tlv } => {
                         network_id
                             .extend_from_slice(Thread::dataset_ext_pan_id(dataset_tlv)?)
-                            .map_err(|_| ErrorCode::InvalidData)?;
+                            .map_err(|_| NetworksError::new(NetworksErrorCode::InvalidValue))?;
                     }
                 }
 
@@ -206,7 +213,7 @@ where
 
                     // The link may already be down. Count this as a failed attempt
                     // so we back off after a round instead of retrying without yielding.
-                    if !net_ctl.connected()? {
+                    if !Self::connected(net_ctl) {
                         break;
                     }
 
@@ -214,7 +221,7 @@ where
                     round_delay_ms = MGR_ROUND_DELAY_MIN_MS;
 
                     on_connection(true);
-                    Self::wait_while_connected_status(net_ctl, true).await?;
+                    Self::wait_while_connected(net_ctl).await;
                     on_connection(false);
                 }
 
@@ -241,25 +248,25 @@ where
     }
 
     /// Look up the credentials for a specific `network_id`, copying them into
-    /// `buf` and returning a `WirelessCreds` borrowing from it (or `None` if no
-    /// such network is recorded). Mirrors [`WirelessMgr::next_creds`] but selects
-    /// a network by ID rather than by round-robin position.
+    /// `buf` and returning a `WirelessCreds` borrowing from it. Mirrors
+    /// [`WirelessMgr::next_creds`] but selects a network by ID rather than by
+    /// round-robin position.
     #[cfg(test)]
     fn creds<'d>(
         networks: &NetworksCell<N>,
         network_id: &[u8],
         buf: &'d mut [u8],
-    ) -> Result<Option<WirelessCreds<'d>>, Error> {
+    ) -> Result<WirelessCreds<'d>, NetworksError> {
         let offsets = networks.access(|networks| creds_offsets(networks, network_id, buf))?;
 
-        Ok(offsets.map(|offsets| rebuild_creds(buf, offsets)))
+        Ok(rebuild_creds(buf, offsets))
     }
 
     fn next_creds<'d>(
         networks: &NetworksCell<N>,
         last_network_id: Option<&[u8]>,
         buf: &'d mut [u8],
-    ) -> Result<Option<WirelessCreds<'d>>, Error> {
+    ) -> Result<Option<WirelessCreds<'d>>, NetworksError> {
         let mut copied = None;
 
         networks.access(|networks| {
@@ -285,56 +292,63 @@ where
     /// so a scan of a foreign network while connected can make this
     /// spuriously return `false` once - the resulting reconnect to the
     /// current network is benign.
-    fn connected_network_stored(networks: &NetworksCell<N>, net_ctl: &T) -> Result<bool, Error> {
-        net_ctl.last_network_id(|id| {
-            let Some(id) = id else {
+    fn connected_network_stored(
+        networks: &NetworksCell<N>,
+        net_ctl: &T,
+    ) -> Result<bool, NetworksError> {
+        let stored = net_ctl.last_network_id(|id| {
+            let Some(id) = id.filter(|id| !id.is_empty()) else {
                 return Ok(false);
             };
 
-            if id.is_empty() {
-                return Ok(false);
-            }
-
             let mut found = false;
 
-            networks.access(|networks| {
-                networks.networks(&mut |network_id| {
-                    found |= network_id == id;
+            networks
+                .access(|networks| {
+                    networks.networks(&mut |network_id| {
+                        found |= network_id == id;
 
-                    ControlFlow::Continue(())
+                        ControlFlow::Continue(())
+                    })
                 })
-            })?;
+                .map(|()| found)
+        });
 
-            Ok(found)
+        stored.unwrap_or_else(|e| {
+            // As good as an unknown last network
+            warn!("Cannot get the last connected network: {:?}", e);
+
+            Ok(false)
         })
     }
 
-    async fn wait_while_connected_status(net_ctl: &T, connected: bool) -> Result<(), Error> {
-        loop {
-            if connected != net_ctl.connected()? {
-                break Ok(());
-            }
+    /// Whether the node is connected. Not if the controller cannot tell, so that the
+    /// manager tries to connect, with its usual pauses.
+    fn connected(net_ctl: &T) -> bool {
+        net_ctl.connected().unwrap_or_else(|e| {
+            warn!("Cannot get the connection status: {:?}", e);
 
+            false
+        })
+    }
+
+    async fn wait_while_connected(net_ctl: &T) {
+        while Self::connected(net_ctl) {
             net_ctl.wait_changed().await;
         }
     }
 
-    async fn wait_while_inactive(networks: &NetworksCell<N>) -> Result<(), Error> {
+    async fn wait_while_inactive(networks: &NetworksCell<N>) -> Result<(), NetworksError> {
         loop {
-            let active = networks
-                .access(|networks| Ok::<_, Error>(networks.managed()? && networks.enabled()?))?;
+            let active = networks.access(|networks| {
+                Ok::<_, NetworksError>(networks.managed()? && networks.enabled()?)
+            })?;
             if active {
                 break Ok(());
             }
 
-            Self::wait_while_not_changed(networks).await?;
+            networks.wait_changed().await;
         }
-    }
-
-    async fn wait_while_not_changed(networks: &NetworksCell<N>) -> Result<(), Error> {
-        networks.wait_changed().await;
-
-        Ok(())
     }
 }
 
@@ -351,32 +365,23 @@ pub async fn connect_once<N, T>(
     net_ctl: T,
     network_id: &[u8],
     buf: &mut [u8; MAX_CREDS_SIZE],
-) -> Result<(), Error>
+) -> Result<(), NetCtlError>
 where
     N: Networks,
     T: net_comm::NetCtl,
 {
-    let Some(offsets) = creds_offsets(&networks, network_id, buf)? else {
-        warn!("No network with the requested ID found; cannot perform the deferred connect");
-        return Err(ErrorCode::InvalidData.into());
-    };
+    let offsets = creds_offsets(&networks, network_id, buf)
+        .inspect_err(|e| error!("Cannot get the credentials to connect with: {:?}", e))?;
 
     let timeout_ms = u32::from(net_ctl.connect_max_time_seconds()) * 1000;
 
-    match connect_with_retries(
+    connect_with_retries(
         net_ctl,
         &rebuild_creds(buf, offsets),
         CONNECT_NETWORK_DELAYS_MS,
         Some(timeout_ms),
     )
     .await
-    {
-        Ok(()) => Ok(()),
-        // Surface the underlying error verbatim, or map a typed connection
-        // failure to a generic "no network interface" error.
-        Err(NetCtlError::Other(e)) => Err(e),
-        Err(_) => Err(ErrorCode::NoNetworkInterface.into()),
-    }
 }
 
 /// Connect `net_ctl` to the network of `creds`, retrying a failed attempt after each of the
@@ -406,7 +411,9 @@ where
             Either::First(result) => result,
             // Out of time: why the previous attempt failed says more than the timeout
             Either::Second(()) => {
-                break Err(last_err.unwrap_or(NetCtlError::OtherConnectionFailure))
+                break Err(
+                    last_err.unwrap_or_else(|| NetCtlErrorCode::OtherConnectionFailure.into())
+                )
             }
         };
 
@@ -440,25 +447,19 @@ where
 }
 
 /// Copy the credentials of the network with ID `network_id` into `buf`,
-/// returning their offsets (see [`copy_creds`]), or `None` if there is no such
-/// network.
+/// returning their offsets (see [`copy_creds`]).
+///
+/// Fails with `NetworkIdNotFound` if there is no such network.
 fn creds_offsets(
     networks: &dyn Networks,
     network_id: &[u8],
     buf: &mut [u8],
-) -> Result<Option<(usize, Option<usize>)>, Error> {
-    let mut copied = None;
+) -> Result<(usize, Option<usize>), NetworksError> {
+    let mut copied = Err(NetworksErrorCode::NetworkIdNotFound.into());
 
-    let found = networks.creds(network_id, &mut |creds| {
-        copied = Some(copy_creds(buf, creds));
-    });
+    networks.creds(network_id, &mut |creds| copied = copy_creds(buf, creds))?;
 
-    match found {
-        Ok(_) => copied.transpose(),
-        // A missing network is not an error here - the caller decides what to do.
-        Err(err) if err.code() == NetworksErrorCode::NetworkIdNotFound => Ok(None),
-        Err(err) => Err(err.into()),
-    }
+    copied
 }
 
 /// Copy the credentials yielded by a `Networks` accessor into `buf`,
@@ -470,12 +471,15 @@ fn creds_offsets(
 /// credentials be used (e.g. passed to `connect`) outside the lock. Pair with
 /// [`rebuild_creds`] to turn the offsets back into a borrowing
 /// `WirelessCreds`.
-fn copy_creds(buf: &mut [u8], creds: &WirelessCreds) -> Result<(usize, Option<usize>), Error> {
+fn copy_creds(
+    buf: &mut [u8],
+    creds: &WirelessCreds,
+) -> Result<(usize, Option<usize>), NetworksError> {
     match creds {
         WirelessCreds::Wifi { ssid, pass } => {
             if ssid.len() + pass.len() > buf.len() {
                 error!("SSID and password too large");
-                return Err(ErrorCode::InvalidData.into());
+                return Err(NetworksErrorCode::InvalidValue.into());
             }
 
             buf[..ssid.len()].copy_from_slice(ssid);
@@ -486,7 +490,7 @@ fn copy_creds(buf: &mut [u8], creds: &WirelessCreds) -> Result<(usize, Option<us
         WirelessCreds::Thread { dataset_tlv } => {
             if dataset_tlv.len() > buf.len() {
                 error!("Dataset TLV too large");
-                return Err(ErrorCode::InvalidData.into());
+                return Err(NetworksErrorCode::InvalidValue.into());
             }
 
             buf[..dataset_tlv.len()].copy_from_slice(dataset_tlv);
@@ -517,16 +521,15 @@ mod tests {
     use super::*;
 
     use core::cell::Cell;
+    use core::ops::ControlFlow;
 
     use crate::dm::clusters::net_comm::{
-        self, NetCtlError, NetCtlStatus, NetworkScanInfo, NetworkType, Networks, NetworksCell,
-        WirelessCreds,
+        self, NetCtlError, NetCtlErrorCode, NetCtlStatus, NetworkScanInfo, NetworkType, Networks,
+        NetworksCell, NetworksErrorCode, WirelessCreds,
     };
     use crate::dm::clusters::wifi_diag;
     use crate::dm::networks::wireless::wifi::WifiNetworks;
     use crate::dm::networks::NetChangeNotif;
-    use crate::dm::DmError;
-    use crate::error::{Error, ErrorCode};
     use crate::utils::futures::{block_on, yield_now};
     use crate::utils::storage::Vec;
     use crate::utils::sync::blocking::{CellMutex, Mutex};
@@ -563,6 +566,8 @@ mod tests {
         connect_fails_remaining: CellMutex<u32>,
         connect_hangs: bool,
         drop_first_connection: bool,
+        /// Whether the controller cannot tell its status
+        status_fails: bool,
         connect_calls: CellMutex<u32>,
         /// The SSID of the last `connect` call (successful or not) - what a
         /// `NetCtlWithStatusImpl` would report as `LastNetworkID`. Seedable
@@ -578,6 +583,7 @@ mod tests {
                 connect_fails_remaining: CellMutex::new(0),
                 connect_hangs: false,
                 drop_first_connection: false,
+                status_fails: false,
                 connect_calls: CellMutex::new(0),
                 last_network_id: Mutex::new(Vec::new()),
             }
@@ -602,9 +608,9 @@ mod tests {
 
         async fn scan<F>(&self, _network: Option<&[u8]>, _f: F) -> Result<(), NetCtlError>
         where
-            F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+            F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
         {
-            Err(NetCtlError::Other(ErrorCode::InvalidAction.into()))
+            Err(NetCtlErrorCode::Busy.into())
         }
 
         async fn connect(&self, creds: &WirelessCreds<'_>) -> Result<(), NetCtlError> {
@@ -626,7 +632,7 @@ mod tests {
             });
 
             if failed {
-                Err(NetCtlError::AuthFailure)
+                Err(NetCtlErrorCode::AuthFailure.into())
             } else if self.connect_hangs {
                 core::future::pending().await
             } else {
@@ -640,25 +646,34 @@ mod tests {
     impl net_comm::NetCtlStatus for FakeNetCtl {
         fn last_networking_status(
             &self,
-        ) -> Result<Option<net_comm::NetworkCommissioningStatusEnum>, Error> {
+        ) -> Result<Option<net_comm::NetworkCommissioningStatusEnum>, NetCtlError> {
             Ok(None)
         }
 
-        fn last_network_id<F, R>(&self, f: F) -> Result<R, Error>
+        fn last_network_id<F, R>(&self, f: F) -> Result<R, NetCtlError>
         where
-            F: FnOnce(Option<&[u8]>) -> Result<R, Error>,
+            F: FnOnce(Option<&[u8]>) -> R,
         {
-            self.last_network_id
-                .lock(|last| f((!last.is_empty()).then_some(last.as_slice())))
+            if self.status_fails {
+                return Err(NetCtlErrorCode::Other.into());
+            }
+
+            Ok(self
+                .last_network_id
+                .lock(|last| f((!last.is_empty()).then_some(last.as_slice()))))
         }
 
-        fn last_connect_error_value(&self) -> Result<Option<i32>, Error> {
+        fn last_connect_error_value(&self) -> Result<Option<i32>, NetCtlError> {
             Ok(None)
         }
     }
 
     impl wifi_diag::WirelessDiag for FakeNetCtl {
-        fn connected(&self) -> Result<bool, DmError> {
+        fn connected(&self) -> Result<bool, NetCtlError> {
+            if self.status_fails {
+                return Err(NetCtlErrorCode::Other.into());
+            }
+
             Ok(self.connected.lock(|v| *v))
         }
     }
@@ -832,7 +847,7 @@ mod tests {
 
         block_on(async {
             let result = connect_with_retries(&net_ctl, &creds, &[10, 10], None).await;
-            assert!(matches!(result, Err(NetCtlError::AuthFailure)));
+            assert_eq!(result.unwrap_err().code(), NetCtlErrorCode::AuthFailure);
         });
 
         assert_eq!(net_ctl.connect_calls.lock(|v| *v), 3);
@@ -851,7 +866,7 @@ mod tests {
 
         block_on(async {
             let result = connect_with_retries(&net_ctl, &creds, &[200], Some(100)).await;
-            assert!(matches!(result, Err(NetCtlError::AuthFailure)));
+            assert_eq!(result.unwrap_err().code(), NetCtlErrorCode::AuthFailure);
         });
 
         assert_eq!(net_ctl.connect_calls.lock(|v| *v), 1);
@@ -868,7 +883,10 @@ mod tests {
 
         block_on(async {
             let result = connect_with_retries(&net_ctl, &creds, &[10], Some(100)).await;
-            assert!(matches!(result, Err(NetCtlError::OtherConnectionFailure)));
+            assert_eq!(
+                result.unwrap_err().code(),
+                NetCtlErrorCode::OtherConnectionFailure
+            );
         });
     }
 
@@ -886,7 +904,7 @@ mod tests {
 
         block_on(async {
             let result = connect_with_retries(&net_ctl, &creds, &[10], Some(200)).await;
-            assert!(matches!(result, Err(NetCtlError::AuthFailure)));
+            assert_eq!(result.unwrap_err().code(), NetCtlErrorCode::AuthFailure);
         });
 
         assert_eq!(net_ctl.connect_calls.lock(|v| *v), 2);
@@ -911,10 +929,8 @@ mod tests {
         let net_ctl = FakeNetCtl::new();
 
         block_on(async {
-            // wait_while_connected_status(net_ctl, true) breaks when connected() != true
-            // Since FakeNetCtl starts disconnected, this should return immediately.
-            let result = TestMgr::wait_while_connected_status(&net_ctl, true).await;
-            assert!(result.is_ok());
+            // FakeNetCtl starts disconnected, so this returns immediately.
+            TestMgr::wait_while_connected(&net_ctl).await;
         });
     }
 
@@ -957,6 +973,25 @@ mod tests {
     }
 
     #[test]
+    fn run_connect_goes_on_when_the_controller_cannot_tell_its_status() {
+        let networks = make_networks(&[(b"Stored", b"Pass")], true);
+        let mut net_ctl = FakeNetCtl::with_connected_to(b"Stored");
+        net_ctl.status_fails = true;
+        let mut buf = [0u8; MAX_CREDS_SIZE];
+
+        block_on(async {
+            let connect = pin!(TestMgr::run_connect(&networks, &net_ctl, &mut buf, |_| {
+                panic!("Reported a connection that is not known")
+            }));
+
+            drive_until(connect, || net_ctl.connect_calls.lock(|calls| *calls > 0)).await;
+        });
+
+        // Backed off after the attempt
+        assert_eq!(net_ctl.connect_calls.lock(|calls| *calls), 1);
+    }
+
+    #[test]
     fn run_connect_reconnects_when_connected_network_not_stored() {
         // The device is attached to a network that is NOT in the store: the
         // `TC_CNET_4_12` ending, where a staged `ConnectNetwork` moved the
@@ -978,7 +1013,7 @@ mod tests {
 
             drive_until(connect, || {
                 net_ctl
-                    .last_network_id(|id| Ok(id == Some(b"Stored".as_slice())))
+                    .last_network_id(|id| id == Some(b"Stored".as_slice()))
                     .unwrap()
             })
             .await;
@@ -1015,7 +1050,7 @@ mod tests {
     // ── creds-by-id / connect_once tests (deferred non-concurrent connect) ──
 
     #[test]
-    fn creds_by_id_returns_matching_or_none() {
+    fn creds_by_id_returns_the_matching_network() {
         let networks = make_networks(
             &[(b"MySSID", b"MyPass"), (b"OtherSSID", b"OtherPass")],
             false,
@@ -1023,9 +1058,7 @@ mod tests {
         let mut buf = [0u8; MAX_CREDS_SIZE];
 
         // An existing network is looked up by id.
-        let creds = TestMgr::creds(&networks, b"MySSID", &mut buf)
-            .unwrap()
-            .unwrap();
+        let creds = TestMgr::creds(&networks, b"MySSID", &mut buf).unwrap();
         match creds {
             WirelessCreds::Wifi { ssid, pass } => {
                 assert_eq!(ssid, b"MySSID");
@@ -1034,10 +1067,8 @@ mod tests {
             _ => panic!("Expected WiFi creds"),
         }
 
-        // A missing network is `Ok(None)` (not found), not an error.
-        assert!(TestMgr::creds(&networks, b"NonExistent", &mut buf)
-            .unwrap()
-            .is_none());
+        let err = TestMgr::creds(&networks, b"NonExistent", &mut buf).unwrap_err();
+        assert_eq!(err.code(), NetworksErrorCode::NetworkIdNotFound);
     }
 
     #[test]
@@ -1064,7 +1095,7 @@ mod tests {
     }
 
     #[test]
-    fn connect_once_unknown_network_is_invalid_data() {
+    fn connect_once_fails_for_an_unknown_network() {
         let mut networks = WifiNetworks::<4>::new();
         let net_ctl = FakeNetCtl::new();
         let mut buf = [0u8; MAX_CREDS_SIZE];
@@ -1074,7 +1105,7 @@ mod tests {
             let err = connect_once(&mut networks, &net_ctl, b"MySSID", &mut buf)
                 .await
                 .unwrap_err();
-            assert!(matches!(err.code(), ErrorCode::InvalidData));
+            assert_eq!(err.code(), NetCtlErrorCode::Other);
         });
     }
 }

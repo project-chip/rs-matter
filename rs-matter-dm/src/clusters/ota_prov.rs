@@ -43,9 +43,9 @@ use core::num::NonZeroU8;
 
 use crate::bdx::{BdxError, BdxHandler, BdxResponder, BdxStatusErrorCode};
 use crate::dm::{Cluster, Dataver, DmError, InvokeContext, NodeId};
-use crate::error::{Error, ErrorCode};
 use crate::im::ImStatusErrorCode;
 use crate::ota::MAX_SOFTWARE_VERSION_STR_LEN;
+use crate::ota::{OtaError, OtaErrorCode};
 use crate::tlv::{Octets, TLVBuilderParent};
 use crate::utils::storage::pooled::ByteBuffers;
 use crate::utils::storage::{String, Vec};
@@ -282,13 +282,13 @@ pub trait OtaImages: MaybeSendSync {
 
     /// Read up to `buf.len()` bytes of the image identified by `file_designator`
     /// at `offset`, returning the number of bytes read (`0` marks the end). An
-    /// unknown designator should return an error.
+    /// unknown designator should return `OtaErrorCode::Read`, as a failure to read should.
     fn read(
         &self,
         file_designator: &[u8],
         offset: u64,
         buf: &mut [u8],
-    ) -> impl Future<Output = Result<usize, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<usize, OtaError>> + MaybeSend;
 }
 
 impl<T> OtaImages for &T
@@ -304,7 +304,7 @@ where
         file_designator: &[u8],
         offset: u64,
         buf: &mut [u8],
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, OtaError> {
         T::read(self, file_designator, offset, buf).await
     }
 }
@@ -535,7 +535,7 @@ impl<B, I: OtaImages> OtaBdxHandler<B, I> {
     /// Fill `buf` from the image `fd` starting at `offset`, looping until it is
     /// full or the image ends, so that only the final block of a transfer is ever
     /// short. Returns the number of bytes read (`< buf.len()` only at end-of-image).
-    async fn fill(&self, fd: &[u8], offset: u64, buf: &mut [u8]) -> Result<usize, Error> {
+    async fn fill(&self, fd: &[u8], offset: u64, buf: &mut [u8]) -> Result<usize, OtaError> {
         let mut filled = 0;
 
         while filled < buf.len() {
@@ -543,7 +543,7 @@ impl<B, I: OtaImages> OtaBdxHandler<B, I> {
             // start offset sit near `u64::MAX`, where `offset + filled` overflows.
             let read_offset = offset
                 .checked_add(filled as u64)
-                .ok_or(ErrorCode::Invalid)?;
+                .ok_or(OtaErrorCode::Read)?;
             let n = self
                 .images
                 .read(fd, read_offset, &mut buf[filled..])
@@ -555,7 +555,7 @@ impl<B, I: OtaImages> OtaBdxHandler<B, I> {
             // the slice it was handed - otherwise `filled` overruns `buf` and the
             // next `&mut buf[filled..]` panics.
             if n > buf.len() - filled {
-                return Err(ErrorCode::Invalid.into());
+                return Err(OtaErrorCode::Read.into());
             }
 
             filled += n;

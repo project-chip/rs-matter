@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -22,12 +22,12 @@ use core::num::NonZeroU8;
 use crate::tlv::{FromTLV, TagType, TlvError, ToTLV};
 use crate::utils::storage::WriteBuf;
 
-use super::{ImStatusCode, IM_REVISION};
+use super::{ImStatusCode, ImStatusErrorCode, IM_REVISION};
 
 /// An IM status structure that contains an `ImStatusCode` and an optional cluster status code.
 ///
 /// Corresponds to the `StatusIB` block in the Matter Interaction Model.
-#[derive(Debug, Clone, PartialEq, Eq, Hash, FromTLV, ToTLV)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, FromTLV, ToTLV)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Status {
     /// The status code of the IM operation.
@@ -47,6 +47,18 @@ impl Status {
             status,
             cluster_status,
         }
+    }
+}
+
+impl From<ImStatusCode> for Status {
+    fn from(status: ImStatusCode) -> Self {
+        Self::new(status, None)
+    }
+}
+
+impl From<ImStatusErrorCode> for Status {
+    fn from(status: ImStatusErrorCode) -> Self {
+        Self::new(ImStatusCode::Error(status), None)
     }
 }
 

@@ -18,13 +18,15 @@
 //! A `NetCtl`, `WirelessDiag`, `ThreadDiag` and `NetChangeNotif` implementation
 //! based on the OpenThread Border Router (`otbr-agent`) D-Bus API.
 
+use core::ops::ControlFlow;
+
 use alloc::string::String;
 use alloc::vec::Vec;
 
 use zbus::Connection;
 
 use crate::dm::clusters::net_comm::{
-    NetCtl, NetCtlError, NetworkScanInfo, NetworkType, WirelessCreds,
+    NetCtl, NetCtlError, NetCtlErrorCode, NetworkScanInfo, NetworkType, WirelessCreds,
 };
 use crate::dm::clusters::thread_diag::{
     MacCounters as DiagMacCounters, NeighborTable, RoutingRoleEnum, ThreadDiag,
@@ -32,7 +34,6 @@ use crate::dm::clusters::thread_diag::{
 use crate::dm::clusters::wifi_diag::WirelessDiag;
 use crate::dm::networks::NetChangeNotif;
 use crate::dm::DmError;
-use crate::error::Error;
 use crate::utils::futures::{select, Either};
 use crate::utils::sync::{blocking, MaybeSend};
 use crate::utils::timers::{Duration, Timer};
@@ -177,11 +178,11 @@ impl NetCtl for OtbrCtl<'_> {
 
     async fn scan<F>(&self, network: Option<&[u8]>, mut f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
-        let proxy = self.proxy().await.map_err(Error::from)?;
+        let proxy = self.proxy().await?;
 
-        let results = proxy.scan().await.map_err(Error::from)?;
+        let results = proxy.scan().await?;
 
         for result in &results {
             // A directed Thread scan filters on the Extended PAN ID
@@ -192,7 +193,7 @@ impl NetCtl for OtbrCtl<'_> {
                 }
             }
 
-            f(&NetworkScanInfo::Thread {
+            let flow = f(&NetworkScanInfo::Thread {
                 pan_id: result.panid,
                 ext_pan_id: result.ext_panid,
                 network_name: &result.network_name,
@@ -201,7 +202,11 @@ impl NetCtl for OtbrCtl<'_> {
                 ext_addr: &result.ext_address.to_be_bytes(),
                 rssi: result.rssi.clamp(i8::MIN as i16, i8::MAX as i16) as i8,
                 lqi: result.lqi,
-            })?;
+            });
+
+            if flow.is_break() {
+                break;
+            }
         }
 
         Ok(())
@@ -209,12 +214,10 @@ impl NetCtl for OtbrCtl<'_> {
 
     async fn connect(&self, creds: &WirelessCreds<'_>) -> Result<(), NetCtlError> {
         let WirelessCreds::Thread { dataset_tlv } = creds else {
-            return Err(NetCtlError::Other(
-                crate::error::ErrorCode::InvalidAction.into(),
-            ));
+            return Err(NetCtlErrorCode::Other.into());
         };
 
-        let proxy = self.proxy().await.map_err(Error::from)?;
+        let proxy = self.proxy().await?;
 
         // `AttachAllNodesTo` is the one attach verb whose D-Bus reply arrives
         // only once the attach has actually completed, and it handles the two
@@ -238,7 +241,7 @@ impl NetCtl for OtbrCtl<'_> {
             .unwrap_or(false);
 
         if !same {
-            proxy.factory_reset().await.map_err(Error::from)?;
+            proxy.factory_reset().await?;
         }
 
         let connect = proxy.attach_all_nodes_to(dataset_tlv);
@@ -246,14 +249,14 @@ impl NetCtl for OtbrCtl<'_> {
 
         match select(connect, timeout).await {
             Either::First(result) => {
-                result.map_err(Error::from)?;
+                result?;
             }
             Either::Second(_) => {
                 error!(
                     "Attaching to the Thread network timed out after {}s",
                     Self::CONNECT_TIMEOUT_SECS
                 );
-                return Err(NetCtlError::OtherConnectionFailure);
+                return Err(NetCtlErrorCode::OtherConnectionFailure.into());
             }
         }
 
@@ -265,7 +268,7 @@ impl NetCtl for OtbrCtl<'_> {
 }
 
 impl WirelessDiag for OtbrCtl<'_> {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         Ok(self.state.lock(|state| Self::role_attached(state.role)))
     }
 }

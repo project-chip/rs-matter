@@ -121,6 +121,7 @@ On top of pattern B, this pattern provides a `<Cluster>Hooks` trait, delegating 
 
 1.  Follow all instruction for pattern B.
 2. Implement a `<Cluster>Hooks` trait for delegating business logic implementation to the SDK consumer.
+3. A method of the trait that can fail returns `DmError`, which the handler passes on. The implementation then picks the status that the client gets, e.g. `Err(ImStatusErrorCode::ResourceExhausted.into())`, or one that only this cluster has, e.g. `Err(StatusCodeEnum::InvalidURL.into())`.
 
 ![Pattern B1](assets/pattern_B1.png)
 
@@ -137,6 +138,7 @@ use rs_matter::dm::clusters::app::fan_control::{
     self, CurrentSpeed, FanControlHandler, FanControlHooks, FanModeSequenceEnum, FanSetting,
     Feature,
 };
+use rs_matter::dm::DmError;
 
 // Create device logic functionality
 struct FanDeviceLogic {
@@ -173,7 +175,7 @@ impl FanControlHooks for FanDeviceLogic {
     // Implement delegated logic: the handler keeps FanMode, PercentSetting and
     // SpeedSetting consistent and persists them; the device only has to drive
     // the fan and say what it is doing
-    fn set_fan(&self, setting: FanSetting) -> Result<(), ()> {
+    fn set_fan(&self, setting: FanSetting) -> Result<(), DmError> {
         self.fan_controller.set(setting);
         Ok(())
     }

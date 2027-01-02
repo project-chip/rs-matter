@@ -27,7 +27,7 @@ use nix::net::if_::InterfaceFlags;
 
 use crate::dm::clusters::gen_diag::{InterfaceTypeEnum, NetifDiag, NetifInfo};
 use crate::dm::DmError;
-use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 
 use super::NetChangeNotif;
 
@@ -40,10 +40,10 @@ pub struct UnixNetifs;
 
 impl UnixNetifs {
     /// Get all network interfaces
-    pub fn get(&self) -> Result<Vec<UnixNetif>, Error> {
+    pub fn get(&self) -> std::io::Result<Vec<UnixNetif>> {
         let mut netifs: Vec<UnixNetif> = Vec::new();
 
-        for ia in nix::ifaddrs::getifaddrs().map_err(|_| ErrorCode::NoNetworkInterface)? {
+        for ia in nix::ifaddrs::getifaddrs()? {
             let netif_index =
                 nix::net::if_::if_nametoindex(ia.interface_name.as_str()).unwrap_or(0);
 
@@ -51,7 +51,7 @@ impl UnixNetifs {
                 .iter_mut()
                 .find(|netif| netif.name == ia.interface_name)
             {
-                netif.load(&ia, netif_index)?;
+                netif.load(&ia, netif_index);
             } else {
                 let mut netif = UnixNetif {
                     name: String::new(),
@@ -63,7 +63,7 @@ impl UnixNetifs {
                     netif_type: netif_type(&ia.interface_name),
                 };
 
-                netif.load(&ia, netif_index)?;
+                netif.load(&ia, netif_index);
 
                 netifs.push(netif);
             }
@@ -75,7 +75,15 @@ impl UnixNetifs {
 
 impl NetifDiag for UnixNetifs {
     fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
-        for netif in self.get()? {
+        let netifs = self.get().map_err(|e| {
+            error!(
+                "Listing the network interfaces failed: {}",
+                display2format!(e)
+            );
+            ImStatusErrorCode::Failure
+        })?;
+
+        for netif in netifs {
             f(&netif.to_netif_info())?;
         }
 
@@ -136,7 +144,7 @@ impl UnixNetif {
 
     /// Augment the information of the network interface with
     /// the provided `InterfaceAddress`.
-    fn load(&mut self, ia: &InterfaceAddress, index: u32) -> Result<(), Error> {
+    fn load(&mut self, ia: &InterfaceAddress, index: u32) {
         self.name = ia.interface_name.clone();
         self.operational |= ia.flags.contains(InterfaceFlags::IFF_RUNNING);
         self.netif_index = index;
@@ -153,8 +161,6 @@ impl UnixNetif {
                 self.ipv4addrs.push(ipv4_addr.ip());
             }
         }
-
-        Ok(())
     }
 }
 

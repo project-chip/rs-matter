@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2025-2026 Project CHIP Authors
+ * Copyright (c) 2025-2027 Project CHIP Authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -17,7 +17,7 @@
 //! A module for generating Rust types corresponding to enum definitions in an IDL cluster.
 
 use proc_macro2::{Literal, TokenStream};
-use quote::quote;
+use quote::{format_ident, quote};
 
 use super::id::{ident, idl_id_to_enum_variant_name};
 use super::parser::Enum;
@@ -52,6 +52,7 @@ fn enumeration(e: &Enum, context: &IdlGenerateContext) -> TokenStream {
         )
     });
     let krate = context.rs_matter_crate.clone();
+    let cluster_status = is_cluster_status(e).then(|| cluster_status_error(e, context));
 
     quote!(
         #[derive(Debug, PartialEq, Eq, Copy, Clone, Hash, #krate::tlv::FromTLV, #krate::tlv::ToTLV)]
@@ -60,6 +61,67 @@ fn enumeration(e: &Enum, context: &IdlGenerateContext) -> TokenStream {
         #[repr(#base_type)]
         pub enum #name {
             #(#items),*
+        }
+
+        #cluster_status
+    )
+}
+
+/// Whether the enum has the status codes that only its cluster uses.
+///
+/// Such an enum has one of the two names below, and its values are in the range for these codes.
+/// The RVC mode clusters have an enum of this name too, but its values are for the response of
+/// their command.
+fn is_cluster_status(e: &Enum) -> bool {
+    matches!(e.id.as_str(), "StatusCode" | "StatusCodeEnum")
+        && e.entries.iter().all(|c| (0x02..=0x10).contains(&c.code))
+}
+
+/// Create the conversions of the status codes of a cluster into `DmErrorCode` and `DmError`, so
+/// that a handler or a hook can fail with one of them, e.g. `Err(StatusCode::Busy.into())`, and
+/// the way back for a client, which gets the code of `ImClientErrorCode::cluster_status`.
+fn cluster_status_error(e: &Enum, context: &IdlGenerateContext) -> TokenStream {
+    let krate = context.rs_matter_crate.clone();
+    let name = ident(&e.id);
+
+    let arms = e.entries.iter().map(|c| {
+        let status = ident(&idl_id_to_enum_variant_name(&c.id));
+        let code = format_ident!("ClusterSpecific{:02X}", c.code);
+        quote!(#name::#status => Self::#code)
+    });
+    let arms_back = e.entries.iter().map(|c| {
+        let status = ident(&idl_id_to_enum_variant_name(&c.id));
+        let value = Literal::i64_unsuffixed(c.code as i64);
+        quote!(#value => Some(Self::#status))
+    });
+
+    quote!(
+        impl #name {
+            /// The status code that the peer failed an operation on this cluster with, from
+            /// the `cluster_status` of an error or of a response. `None` if this cluster has
+            /// no such code.
+            pub const fn from_cluster_status(status: ::core::num::NonZeroU8) -> Option<Self> {
+                match status.get() {
+                    #(#arms_back,)*
+                    _ => None,
+                }
+            }
+        }
+
+        impl From<#name> for #krate::dm::DmErrorCode {
+            fn from(status: #name) -> Self {
+                match status {
+                    #(#arms),*
+                }
+            }
+        }
+
+        impl From<#name> for #krate::dm::DmError {
+            #krate::utils::__error_track_caller! {
+                fn from(status: #name) -> Self {
+                    Self::new(status.into())
+                }
+            }
         }
     )
 }
@@ -203,5 +265,95 @@ mod test {
                 }
             )
         );
+    }
+
+    #[test]
+    fn test_cluster_status() {
+        let idl = parse_idl(
+            "
+              cluster AdministratorCommissioning = 60 {
+                revision 1;
+
+                enum StatusCode : enum8 {
+                  kBusy = 2;
+                  kLast = 16;
+                }
+              }
+              cluster RvcRunMode = 84 {
+                revision 1;
+
+                enum StatusCode : enum8 {
+                  kStuck = 65;
+                }
+              }
+        ",
+        );
+        let context = IdlGenerateContext::new("rs_matter_crate");
+        let generated = |name: &str| {
+            let cluster = get_cluster_named(&idl, name).expect("Cluster exists");
+
+            enums(&cluster.entities.enums, &context)
+        };
+
+        assert_tokenstreams_eq!(
+            &generated("AdministratorCommissioning"),
+            &quote!(
+                #[derive(
+                    Debug,
+                    PartialEq,
+                    Eq,
+                    Copy,
+                    Clone,
+                    Hash,
+                    rs_matter_crate :: tlv :: FromTLV,
+                    rs_matter_crate :: tlv :: ToTLV,
+                )]
+                #[tlvargs(datatype = "u8")]
+                #[cfg_attr(feature = "defmt", derive(rs_matter_crate::reexport::defmt::Format))]
+                #[repr(u8)]
+                pub enum StatusCode {
+                    #[enumval(2)]
+                    Busy = 2,
+                    #[enumval(16)]
+                    Last = 16,
+                }
+
+                impl StatusCode {
+                    /// The status code that the peer failed an operation on this cluster with, from
+                    /// the `cluster_status` of an error or of a response. `None` if this cluster has
+                    /// no such code.
+                    pub const fn from_cluster_status(
+                        status: ::core::num::NonZeroU8,
+                    ) -> Option<Self> {
+                        match status.get() {
+                            2 => Some(Self::Busy),
+                            16 => Some(Self::Last),
+                            _ => None,
+                        }
+                    }
+                }
+
+                impl From<StatusCode> for rs_matter_crate::dm::DmErrorCode {
+                    fn from(status: StatusCode) -> Self {
+                        match status {
+                            StatusCode::Busy => Self::ClusterSpecific02,
+                            StatusCode::Last => Self::ClusterSpecific10,
+                        }
+                    }
+                }
+
+                impl From<StatusCode> for rs_matter_crate::dm::DmError {
+                    rs_matter_crate::utils::__error_track_caller! {
+                        fn from(status: StatusCode) -> Self {
+                            Self::new(status.into())
+                        }
+                    }
+                }
+            )
+        );
+
+        // Not in the range for the status codes of a cluster
+        let rvc = generated("RvcRunMode").to_string();
+        assert!(!rvc.contains("DmError") && !rvc.contains("from_cluster_status"));
     }
 }

@@ -16,12 +16,15 @@
  */
 
 use core::marker::PhantomData;
+use core::ops::ControlFlow;
 use core::pin::pin;
 
 use rs_matter_crypto::Crypto;
 use rs_matter_dm::clusters::gen_comm::CommPolicy;
 use rs_matter_dm::clusters::gen_diag::{GenDiag, NetifDiag};
-use rs_matter_dm::clusters::net_comm::{self, NetCtlError, NetworkType, WirelessCreds};
+use rs_matter_dm::clusters::net_comm::{
+    self, NetCtlError, NetCtlErrorCode, NetworkType, WirelessCreds,
+};
 use rs_matter_dm::clusters::wifi_diag::WirelessDiag;
 use rs_matter_dm::clusters::{thread_diag, wifi_diag};
 use rs_matter_dm::networks::wireless::NetCtlState;
@@ -67,7 +70,7 @@ pub const BTP_BUMP_SIZE: usize = core::mem::size_of::<Btp>() + core::mem::align_
 /// is identical across phases and the dispatch tree monomorphizes once.
 ///
 /// The `Commissioning` variant reproduces the behavior of the former
-/// `NoopWirelessNetCtl`: `scan` errors with `InvalidAction`, `connect` only
+/// `NoopWirelessNetCtl`: `scan` errors with `Busy`, `connect` only
 /// checks the creds match the network type, and every diag returns its default.
 /// It refuses to disable the interface being commissioned.
 /// The `Operational` variant delegates to the real controller `Q`.
@@ -116,9 +119,9 @@ where
         }
     }
 
-    fn supported_wifi_bands<F>(&self, f: F) -> Result<(), Error>
+    fn supported_wifi_bands<F>(&self, f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(net_comm::WiFiBandEnum) -> Result<(), Error>,
+        F: FnMut(net_comm::WiFiBandEnum) -> ControlFlow<()>,
     {
         match self {
             Self::Commissioning(_) => Ok(()),
@@ -140,23 +143,21 @@ where
         }
     }
 
-    fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&self, enabled: bool) -> Result<(), NetCtlError> {
         match self {
             Self::Commissioning(_) if enabled => Ok(()),
-            Self::Commissioning(_) => Err(rs_matter_utils::error::ErrorCode::InvalidAction.into()),
+            Self::Commissioning(_) => Err(NetCtlErrorCode::Unsupported.into()),
             Self::Operational(q) => q.set_enabled(enabled),
         }
     }
 
     async fn scan<F>(&self, network: Option<&[u8]>, f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&net_comm::NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&net_comm::NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         match self {
-            // Matches the former `NoopWirelessNetCtl::scan`.
-            Self::Commissioning(_) => Err(NetCtlError::Other(
-                rs_matter_utils::error::ErrorCode::InvalidAction.into(),
-            )),
+            // The radio is busy with the commissioning
+            Self::Commissioning(_) => Err(NetCtlErrorCode::Busy.into()),
             Self::Operational(q) => q.scan(network, f).await,
         }
     }
@@ -186,7 +187,7 @@ impl<Q> WirelessDiag for WirelessNetCtl<'_, Q>
 where
     Q: WirelessDiag,
 {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         match self {
             Self::Commissioning(_) => Ok(false),
             Self::Operational(q) => q.connected(),

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -46,9 +46,8 @@ use crate::dm::clusters::decl::time_synchronization::{
     TimeSynchronizationAttrResponses as _,
 };
 use crate::dm::endpoints::ROOT_ENDPOINT_ID;
-use crate::dm::{AttrChangeNotifier, EventEmitter};
-use crate::error::Error;
-use crate::im::ImClient as _;
+use crate::dm::{AttrChangeNotifier, EventEmitter, RunError};
+use crate::im::{ImClient as _, ImClientError};
 use crate::persist::{KvBlobStoreAccess, Persist};
 use crate::sc::ExchangeInitiator as _;
 use crate::transport::exchange::Exchange;
@@ -105,7 +104,7 @@ impl<'a, C: Crypto> TimeSyncClient<'a, C> {
     /// With no Trusted Time Source configured, it waits for one - no timer
     /// runs. Setting or changing it refreshes at once. Never returns under
     /// normal operation.
-    pub async fn run<S, N>(&self, period: Duration, kv: S, notify: &N) -> Result<(), Error>
+    pub async fn run<S, N>(&self, period: Duration, kv: S, notify: &N) -> Result<(), RunError>
     where
         S: KvBlobStoreAccess,
         N: AttrChangeNotifier + EventEmitter,
@@ -176,7 +175,7 @@ impl<'a, C: Crypto> TimeSyncClient<'a, C> {
     /// Having got no time, it emits `TimeFailure`; with no source configured,
     /// or one that does not answer, also `MissingTrustedTimeSource`; each at
     /// most once an hour by this client, so reuse it across refreshes.
-    pub async fn refresh_once<S, N>(&self, kv: S, notify: &N) -> Result<(), Error>
+    pub async fn refresh_once<S, N>(&self, kv: S, notify: &N) -> Result<(), ImClientError>
     where
         S: KvBlobStoreAccess,
         N: AttrChangeNotifier + EventEmitter,
@@ -185,7 +184,7 @@ impl<'a, C: Crypto> TimeSyncClient<'a, C> {
     }
 
     /// [`Self::refresh_once`], answering what it got.
-    async fn attempt<S, N>(&self, kv: S, notify: &N) -> Result<Refresh, Error>
+    async fn attempt<S, N>(&self, kv: S, notify: &N) -> Result<Refresh, ImClientError>
     where
         S: KvBlobStoreAccess,
         N: AttrChangeNotifier + EventEmitter,
@@ -219,7 +218,7 @@ impl<'a, C: Crypto> TimeSyncClient<'a, C> {
 
     /// Get the time from the Trusted Time Source; an error if it could not
     /// be reached.
-    async fn refresh<S, N>(&self, kv: S, notify: &N) -> Result<Refresh, Error>
+    async fn refresh<S, N>(&self, kv: S, notify: &N) -> Result<Refresh, ImClientError>
     where
         S: KvBlobStoreAccess,
         N: AttrChangeNotifier,
@@ -286,17 +285,23 @@ impl<'a, C: Crypto> TimeSyncClient<'a, C> {
         if let Some(utc_us) = utc_time.flatten() {
             let mut persist = Persist::new(kv);
 
-            self.matter.with_state(|state| {
-                state.rtc.set_utc_time_persist(
-                    utc_us,
-                    granularity_from_cluster(granularity),
-                    TimeSource::NodeTimeCluster,
-                    &mut persist,
-                    notify,
-                )
-            })?;
+            let persisted = self
+                .matter
+                .with_state(|state| {
+                    state.rtc.set_utc_time_persist(
+                        utc_us,
+                        granularity_from_cluster(granularity),
+                        TimeSource::NodeTimeCluster,
+                        &mut persist,
+                        notify,
+                    )
+                })
+                .and_then(|()| persist.run());
 
-            persist.run()?;
+            // The time is applied nevertheless
+            if let Err(e) = persisted {
+                error!("TimeSync client: failed to persist UTCTime: {}", e);
+            }
 
             info!(
                 "TimeSync client: applied UTCTime = {} \u{00b5}s from trusted source",

@@ -21,13 +21,11 @@ use core::future::pending;
 use core::ops::ControlFlow;
 
 use crate::dm::clusters::net_comm::{
-    self, NetCtl, NetCtlError, NetCtlStatus, NetworkCommissioningStatusEnum, NetworkScanInfo,
-    NetworkType, NetworksError, NetworksErrorCode, WirelessCreds,
+    self, NetCtl, NetCtlError, NetCtlErrorCode, NetCtlStatus, NetworkCommissioningStatusEnum,
+    NetworkScanInfo, NetworkType, NetworksError, NetworksErrorCode, WirelessCreds,
 };
 use crate::dm::clusters::wifi_diag::WirelessDiag;
 use crate::dm::networks::NetChangeNotif;
-use crate::dm::DmError;
-use crate::error::{Error, ErrorCode};
 use crate::utils::sync::MaybeSend;
 
 /// A fixed `Networks` trait implementation for Ethernet.
@@ -161,37 +159,39 @@ impl NetCtl for EthNetCtl<'_> {
 
     async fn scan<F>(&self, _network: Option<&[u8]>, _f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
-        Err(NetCtlError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetCtlErrorCode::Unsupported.into())
     }
 
     async fn connect(&self, _creds: &WirelessCreds<'_>) -> Result<(), NetCtlError> {
-        Err(NetCtlError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetCtlErrorCode::Unsupported.into())
     }
 }
 
 impl NetCtlStatus for EthNetCtl<'_> {
-    fn last_networking_status(&self) -> Result<Option<NetworkCommissioningStatusEnum>, Error> {
+    fn last_networking_status(
+        &self,
+    ) -> Result<Option<NetworkCommissioningStatusEnum>, NetCtlError> {
         // The wired interface is up whenever this can be read at all, so the
         // last (implicit) network operation is always a successful one.
         Ok(Some(NetworkCommissioningStatusEnum::Success))
     }
 
-    fn last_network_id<F, R>(&self, f: F) -> Result<R, Error>
+    fn last_network_id<F, R>(&self, f: F) -> Result<R, NetCtlError>
     where
-        F: FnOnce(Option<&[u8]>) -> Result<R, Error>,
+        F: FnOnce(Option<&[u8]>) -> R,
     {
-        f(Some(self.network_id.as_bytes()))
+        Ok(f(Some(self.network_id.as_bytes())))
     }
 
-    fn last_connect_error_value(&self) -> Result<Option<i32>, Error> {
+    fn last_connect_error_value(&self) -> Result<Option<i32>, NetCtlError> {
         Ok(None)
     }
 }
 
 impl WirelessDiag for EthNetCtl<'_> {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         // The wired interface is up whenever this can be asked at all
         Ok(true)
     }

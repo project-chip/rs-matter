@@ -34,7 +34,7 @@ use rand::Rng;
 use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::audio_av_stream::{
     AudioAvStreamConfig, AudioAvStreamHandler, AudioAvStreamHooks, AudioCapabilitiesConfig,
-    AudioCodecEnum, AudioLevelConfig, AudioStream, CamAvError, TwoWayTalkSupportTypeEnum,
+    AudioCodecEnum, AudioLevelConfig, AudioStream, TwoWayTalkSupportTypeEnum,
 };
 use rs_matter::dm::clusters::basic_info::{
     BasicInfoConfig, PairingHintFlags, ProductAppearance, ProductColor, ProductFinish,
@@ -48,7 +48,7 @@ use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_DET};
 use rs_matter::dm::devices::{DEV_TYPE_AUDIO_DOORBELL, DEV_TYPE_POWER_SOURCE, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
-use rs_matter::dm::{Async, Cluster, DataModel, Dataver, Endpoint, Node};
+use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::im::InteractionModel;
 use rs_matter::im::InteractionModelState;
@@ -79,11 +79,11 @@ mod logging;
 struct StubAudioHooks;
 
 impl AudioAvStreamHooks for StubAudioHooks {
-    async fn on_audio_allocated(&self, _stream: &AudioStream) -> Result<(), CamAvError> {
+    async fn on_audio_allocated(&self, _stream: &AudioStream) -> Result<(), DmError> {
         Ok(())
     }
 
-    async fn on_audio_deallocated(&self, _stream_id: u16) -> Result<(), CamAvError> {
+    async fn on_audio_deallocated(&self, _stream_id: u16) -> Result<(), DmError> {
         Ok(())
     }
 }

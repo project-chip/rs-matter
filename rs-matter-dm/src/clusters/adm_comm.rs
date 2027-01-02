@@ -17,8 +17,6 @@
 
 //! This module contains the implementation of the Administrative Commissioning cluster and its handler.
 
-use core::num::NonZeroU8;
-
 use rand_core::Rng;
 
 use crate::crypto::Crypto;
@@ -45,27 +43,19 @@ const MAX_PAKE_SALT_LEN: usize = 32;
 /// (Matter Core spec).
 const PAKE_VERIFIER_LEN: usize = 97;
 
-/// Stash an `AdministratorCommissioning` cluster-specific status on the
-/// invoke context so the IM layer surfaces it in `StatusIB.clusterStatus`,
-/// then build the matching `Failure(0x01)` error to return from the handler.
-fn cluster_status_err(ctx: &impl InvokeContext, status: StatusCode) -> DmError {
-    ctx.cmd().set_cluster_status(NonZeroU8::new(status as u8));
-    ImStatusErrorCode::Failure.into()
-}
-
 /// Fail with `Busy` while the fail-safe is armed: another commissioner is
 /// then likely about to commission the node.
 ///
 /// Looks at the expiry time, as an expired fail-safe stays armed until the
 /// next timeout check.
-fn check_failsafe_disarmed(ctx: &impl InvokeContext, state: &MatterState) -> Result<(), DmError> {
+fn check_failsafe_disarmed(state: &MatterState) -> Result<(), DmError> {
     let armed = state
         .failsafe
         .expires_at()
         .is_some_and(|expires_at| Instant::now() < expires_at);
 
     if armed {
-        Err(cluster_status_err(ctx, StatusCode::Busy))
+        Err(StatusCode::Busy.into())
     } else {
         Ok(())
     }
@@ -201,22 +191,22 @@ impl ClusterHandler for AdminCommHandler<'_> {
         // spec).
         let iterations = request.iterations()?;
         if !(SPAKE2P_ITERATIONS_MIN..=SPAKE2P_ITERATIONS_MAX).contains(&iterations) {
-            return Err(cluster_status_err(&ctx, StatusCode::PAKEParameterError));
+            return Err(StatusCode::PAKEParameterError.into());
         }
 
         let salt = request.salt()?;
         if !(MIN_PAKE_SALT_LEN..=MAX_PAKE_SALT_LEN).contains(&salt.0.len()) {
-            return Err(cluster_status_err(&ctx, StatusCode::PAKEParameterError));
+            return Err(StatusCode::PAKEParameterError.into());
         }
 
         let verifier = request.pake_passcode_verifier()?;
         let verifier: &[u8; PAKE_VERIFIER_LEN] = verifier
             .0
             .try_into()
-            .map_err(|_| cluster_status_err(&ctx, StatusCode::PAKEParameterError))?;
+            .map_err(|_| StatusCode::PAKEParameterError)?;
 
         ctx.transaction_id().with_state(self.matter, |state| {
-            check_failsafe_disarmed(&ctx, state)?;
+            check_failsafe_disarmed(state)?;
 
             state
                 .pase
@@ -239,7 +229,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
                     notify_mdns,
                     notify_change,
                 )
-                .map_err(|err| map_open_window_err(&ctx, err))
+                .map_err(map_open_window_err)
         })
     }
 
@@ -252,7 +242,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         let notify_change = |_, _| ctx.notify_own_cluster_changed();
 
         ctx.transaction_id().with_state(self.matter, |state| {
-            check_failsafe_disarmed(&ctx, state)?;
+            check_failsafe_disarmed(state)?;
 
             state
                 .pase
@@ -280,7 +270,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
                     notify_mdns,
                     notify_change,
                 )
-                .map_err(|err| map_open_window_err(&ctx, err))
+                .map_err(map_open_window_err)
         })
     }
 
@@ -347,7 +337,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         if was_open {
             Ok(())
         } else {
-            Err(cluster_status_err(&ctx, StatusCode::WindowNotOpen))
+            Err(StatusCode::WindowNotOpen.into())
         }
     }
 }
@@ -356,9 +346,9 @@ impl ClusterHandler for AdminCommHandler<'_> {
 ///
 /// The cluster has a status of its own for `Busy`. The other errors are about a field of
 /// the command, and are answered with an IM status.
-fn map_open_window_err(ctx: &impl InvokeContext, err: CommWindowError) -> DmError {
+fn map_open_window_err(err: CommWindowError) -> DmError {
     match err.code() {
-        CommWindowErrorCode::Busy => cluster_status_err(ctx, StatusCode::Busy),
+        CommWindowErrorCode::Busy => StatusCode::Busy.into(),
         CommWindowErrorCode::InvalidTimeout => ImStatusErrorCode::InvalidCommand.into(),
         CommWindowErrorCode::InvalidSalt => ImStatusErrorCode::ConstraintError.into(),
         CommWindowErrorCode::Crypto => ImStatusErrorCode::Failure.into(),

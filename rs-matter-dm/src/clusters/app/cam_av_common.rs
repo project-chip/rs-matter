@@ -100,34 +100,6 @@ impl AudioStreamParams {
     }
 }
 
-/// Errors an AV stream hooks implementation can surface back to the cluster.
-/// Each maps to a Matter cluster-status code.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum CamAvError {
-    /// `RESOURCE_EXHAUSTED` — encoder cannot accept another concurrent stream.
-    ResourceExhausted,
-    /// `DYNAMIC_CONSTRAINT_ERROR` — combination of params is unsupported
-    /// at runtime (e.g. requested bitrate exceeds what the codec can do
-    /// for the requested resolution/audio parameters).
-    DynamicConstraint,
-    /// `NOT_FOUND` — referenced stream ID does not exist.
-    NotFound,
-    /// `FAILURE` — any other hooks-level failure.
-    Failure,
-}
-
-impl From<CamAvError> for DmError {
-    fn from(e: CamAvError) -> Self {
-        match e {
-            CamAvError::ResourceExhausted => ImStatusErrorCode::ResourceExhausted.into(),
-            CamAvError::DynamicConstraint => ImStatusErrorCode::DynamicConstraintError.into(),
-            CamAvError::NotFound => ImStatusErrorCode::NotFound.into(),
-            CamAvError::Failure => ImStatusErrorCode::Failure.into(),
-        }
-    }
-}
-
 /// Validates that a requested stream allocation conforms to the Matter spec.
 pub fn validate_audio_allocate(
     params: &AudioStreamParams,

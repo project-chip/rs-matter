@@ -40,9 +40,7 @@ use super::cam_av_common::{
     build_stream_priorities, read_enum_array, validate_audio_allocate, write_audio_capabilities,
     write_audio_stream, AudioStreamTable, StreamAllocation, MAX_STREAM_USAGES,
 };
-pub use super::cam_av_common::{
-    AudioCapabilitiesConfig, AudioStream, AudioStreamParams, CamAvError,
-};
+pub use super::cam_av_common::{AudioCapabilitiesConfig, AudioStream, AudioStreamParams};
 pub use decl::{
     AudioCapabilitiesStructBuilder, AudioCodecEnum, AudioStreamAllocateRequest,
     AudioStreamAllocateResponseBuilder, AudioStreamDeallocateRequest,
@@ -156,7 +154,7 @@ pub trait AudioAvStreamHooks: MaybeSendSync {
     fn on_audio_allocated(
         &self,
         stream: &AudioStream,
-    ) -> impl Future<Output = Result<(), CamAvError>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 
     /// Called when an audio stream has reached a reference count of zero, before removing it
     /// from `AllocatedAudioStreams`. If this hook returns an error, the stream remains allocated
@@ -164,7 +162,7 @@ pub trait AudioAvStreamHooks: MaybeSendSync {
     fn on_audio_deallocated(
         &self,
         stream_id: u16,
-    ) -> impl Future<Output = Result<(), CamAvError>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 
     /// Called when microphone or speaker volume or mute states change via Matter write attributes.
     fn on_volume_or_mute_changed(
@@ -173,7 +171,7 @@ pub trait AudioAvStreamHooks: MaybeSendSync {
         _mic_volume_level: u8,
         _speaker_muted: bool,
         _speaker_volume_level: u8,
-    ) -> impl Future<Output = Result<(), CamAvError>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         core::future::ready(Ok(()))
     }
 }
@@ -182,14 +180,14 @@ impl<T: AudioAvStreamHooks> AudioAvStreamHooks for &T {
     fn on_audio_allocated(
         &self,
         stream: &AudioStream,
-    ) -> impl Future<Output = Result<(), CamAvError>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         (*self).on_audio_allocated(stream)
     }
 
     fn on_audio_deallocated(
         &self,
         stream_id: u16,
-    ) -> impl Future<Output = Result<(), CamAvError>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         (*self).on_audio_deallocated(stream_id)
     }
 
@@ -199,7 +197,7 @@ impl<T: AudioAvStreamHooks> AudioAvStreamHooks for &T {
         mic_volume_level: u8,
         speaker_muted: bool,
         speaker_volume_level: u8,
-    ) -> impl Future<Output = Result<(), CamAvError>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         (*self).on_volume_or_mute_changed(
             mic_muted,
             mic_volume_level,
@@ -286,7 +284,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> AudioAvStreamHandler<'a, H, NA>
                 self.with_state_mut(|s| {
                     s.table.remove(stream.audio_stream_id);
                 });
-                return Err(e.into());
+                return Err(e);
             }
             self.dataver.changed();
             self.notify_change.notify();
@@ -297,10 +295,7 @@ impl<'a, H: AudioAvStreamHooks, const NA: usize> AudioAvStreamHandler<'a, H, NA>
 
     pub async fn deallocate_stream(&self, audio_stream_id: u16) -> Result<(), DmError> {
         self.with_state(|s| s.table.can_deallocate(audio_stream_id))?;
-        self.hooks
-            .on_audio_deallocated(audio_stream_id)
-            .await
-            .map_err(DmError::from)?;
+        self.hooks.on_audio_deallocated(audio_stream_id).await?;
         self.with_state_mut(|s| s.table.deallocate(audio_stream_id))?;
         self.dataver.changed();
         self.notify_change.notify();
@@ -757,14 +752,14 @@ mod tests {
     }
 
     impl AudioAvStreamHooks for AudioAvStreamHooksMock {
-        async fn on_audio_allocated(&self, stream: &AudioStream) -> Result<(), CamAvError> {
+        async fn on_audio_allocated(&self, stream: &AudioStream) -> Result<(), DmError> {
             self.allocated.set(stream.audio_stream_id);
             Ok(())
         }
 
-        async fn on_audio_deallocated(&self, stream_id: u16) -> Result<(), CamAvError> {
+        async fn on_audio_deallocated(&self, stream_id: u16) -> Result<(), DmError> {
             if self.should_fail_deallocate.get() {
-                return Err(CamAvError::Failure);
+                return Err(ImStatusErrorCode::Failure.into());
             }
             self.deallocated.set(stream_id);
             Ok(())
@@ -776,7 +771,7 @@ mod tests {
             mic_vol: u8,
             spk_muted: bool,
             spk_vol: u8,
-        ) -> Result<(), CamAvError> {
+        ) -> Result<(), DmError> {
             self.last_volumes
                 .set((mic_muted, mic_vol, spk_muted, spk_vol));
             Ok(())

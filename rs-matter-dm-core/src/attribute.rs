@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -17,17 +17,15 @@
 #![allow(clippy::bad_bit_mask)]
 
 use core::fmt::{self, Debug};
-use core::num::NonZeroU8;
 
 use strum::FromRepr;
 
 use crate::attribute_enum;
-use crate::im::{AttrPath, AttrStatus, ImStatusCode, ImStatusErrorCode};
+use crate::im::{AttrPath, AttrStatus, ImStatusCode, ImStatusErrorCode, Status};
 use crate::tlv::{
     AsNullable, FromTLV, Nullable, TLVBuilder, TLVBuilderParent, TLVElement, TLVTag, TlvError,
 };
 use crate::utils::maybe::Maybe;
-use crate::utils::sync::blocking::CellMutex;
 use crate::{DmError, DmErrorCode, Metadata};
 
 use super::{Access, AttrId, Cluster, ClusterId, EndptId, Quality};
@@ -279,19 +277,6 @@ pub struct AttrDetails {
     pub wildcard: bool,
     /// Whether the attribute is an array
     pub array: bool,
-    /// Cluster-specific status to stamp into the response `StatusIB.clusterStatus`
-    /// for this attribute read or write, or `None` for no cluster status.
-    ///
-    /// `NonZeroU8` because the spec reserves `0x00` for the global `SUCCESS`
-    /// code, so zero is never a valid cluster status.
-    ///
-    /// Mirrors the same field on `CmdDetails`. Kept off `Error` so that
-    /// `Result<T, Error>` stays a compact 1-byte error payload across the
-    /// codebase. Cluster
-    /// handlers set this via `ReadContext::attr().set_cluster_status(...)` /
-    /// `WriteContext::attr().set_cluster_status(...)` before returning an
-    /// error.
-    pub cluster_status: CellMutex<Option<NonZeroU8>>,
 }
 
 impl AttrDetails {
@@ -343,29 +328,14 @@ impl AttrDetails {
         })
     }
 
-    /// Stamp a cluster-specific status code onto this attribute access, or
-    /// `None` to clear it. The value is echoed in `StatusIB.clusterStatus`
-    /// when the read or write returns `Err`.
-    ///
-    /// Callers holding a raw code convert at the call site with
-    /// `NonZeroU8::new(code)`, which maps the reserved `0x00` (global
-    /// `SUCCESS`) to `None` visibly rather than silently.
-    pub fn set_cluster_status(&self, cluster_status: Option<NonZeroU8>) {
-        self.cluster_status.lock(|status| *status = cluster_status);
-    }
-
-    /// The currently stashed cluster-specific status, if any.
-    pub fn cluster_status(&self) -> Option<NonZeroU8> {
-        self.cluster_status.lock(|status| *status)
-    }
-
-    pub fn status(&self, status: ImStatusCode) -> Option<AttrStatus> {
-        if self.should_report(status) {
-            Some(AttrStatus::new(
-                self.reply_path(),
+    /// Return the reply to this read or write with the given status, or `None` if
+    /// the status is not to be reported.
+    pub fn status(&self, status: Status) -> Option<AttrStatus> {
+        if self.should_report(status.status) {
+            Some(AttrStatus {
+                path: self.reply_path(),
                 status,
-                self.cluster_status(),
-            ))
+            })
         } else {
             None
         }

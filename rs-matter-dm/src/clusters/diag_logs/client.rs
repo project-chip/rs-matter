@@ -26,8 +26,7 @@
 
 use core::future::Future;
 
-use crate::bdx::{BdxError, BdxHandler, BdxReader, BdxResponder, BdxStatusErrorCode};
-use crate::error::Error;
+use crate::bdx::{BdxError, BdxErrorCode, BdxHandler, BdxReader, BdxResponder, BdxStatusErrorCode};
 use crate::utils::storage::Vec;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 
@@ -45,13 +44,13 @@ pub trait DiagLogsReceiver: MaybeSendSync {
     /// client named in its `RetrieveLogsRequest` (use it to correlate the
     /// transfer with that request). Read from `reader` until it returns `0`.
     ///
-    /// On an error, the device is told that the transfer failed. To give it another
-    /// status, call [`BdxReader::abort`] first.
+    /// To end the transfer, e.g. because the log cannot be stored, fail with
+    /// [`BdxErrorCode::Aborted`] and the status that the device is to get.
     fn receive(
         &self,
         file_designator: &[u8],
         reader: &mut BdxReader<'_>,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), BdxError>> + MaybeSend;
 }
 
 impl<T> DiagLogsReceiver for &T
@@ -62,7 +61,7 @@ where
         &self,
         file_designator: &[u8],
         reader: &mut BdxReader<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), BdxError> {
         T::receive(self, file_designator, reader).await
     }
 }
@@ -117,9 +116,13 @@ impl<R: DiagLogsReceiver> BdxHandler for DiagLogsBdxHandler<R> {
         if let Err(err) = self.receiver.receive(&fd, &mut reader).await {
             error!("Cannot receive the log: {:?}", err);
 
-            return Err(reader
-                .abort(BdxStatusErrorCode::TransferFailedUnknownError)
-                .await);
+            let status = match err.code() {
+                BdxErrorCode::Aborted(status) => status,
+                _ => BdxStatusErrorCode::TransferFailedUnknownError,
+            };
+
+            // Sends nothing if the transfer is already over
+            return Err(reader.abort(status).await);
         }
 
         Ok(())

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -41,7 +41,7 @@ use rs_matter::dm::clusters::app::cam_av_settings::{
     CLUSTER_DPTZ_ONLY,
 };
 use rs_matter::dm::clusters::app::cam_av_stream::{
-    self, AudioCapabilitiesConfig, AudioCodecEnum, AudioStream, CamAvError, CameraAvStreamConfig,
+    self, AudioCapabilitiesConfig, AudioCodecEnum, AudioStream, CameraAvStreamConfig,
     CameraAvStreamHandler, CameraAvStreamHooks, RateDistortionPoint, StreamUsageEnum,
     VideoCodecEnum, VideoSensorParams, VideoStream,
 };
@@ -58,14 +58,13 @@ use rs_matter::dm::clusters::app::on_off::{
     self, test::TestOnOffDeviceLogic, NoLevelControl, OnOffHandler, OnOffHooks as _,
 };
 use rs_matter::dm::clusters::app::push_av_stream::{
-    self, AllocatePushTransportRequest, ContainerFormatEnum, IngestMethodsEnum, PushAvError,
-    PushAvStreamConfig, PushAvStreamHandler, PushAvStreamHooks, SupportedFormat,
+    self, AllocatePushTransportRequest, ContainerFormatEnum, IngestMethodsEnum, PushAvStreamConfig, PushAvStreamHandler, PushAvStreamHooks, SupportedFormat,
 };
 use rs_matter::dm::clusters::app::thermostat::{
     self, test::TestThermostatDeviceLogic, ThermostatHandler, ThermostatHooks as _,
 };
 use rs_matter::dm::clusters::app::webrtc_prov::{
-    self, AnswerOutcome, OfferParams, SolicitOutcome, WebRtcError, WebRtcHooks, WebRtcProvHandler,
+    self, AnswerOutcome, OfferParams, SolicitOutcome, WebRtcHooks, WebRtcProvHandler,
 };
 use rs_matter::dm::clusters::app::zone_mgmt::{
     self, ZoneMgmtConfig, ZoneMgmtHandler, ZoneMgmtHooks,
@@ -107,6 +106,7 @@ use rs_matter::dm::endpoints::EthSysHandlerBuilder;
 use rs_matter::dm::{Async, Cluster, Dataver, DmError, Endpoint, Node};
 use rs_matter::im::FabricIndex;
 use rs_matter::persist::VENDOR_KEYS_START;
+use rs_matter::rtc::{TimeGranularity, TimeSource};
 use rs_matter::tlv::TLVArray;
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::init::InitMaybeUninit;
@@ -228,6 +228,16 @@ pub fn run(data: &[u8], observe: impl FnMut(u16, u8, &[u8])) {
     let mut rand = crypto.rand().unwrap();
 
     let matter = harness::new_matter(&crypto);
+
+    // Some commands need to know the time
+    matter.with_state(|state| {
+        state.rtc.set_utc_time(
+            900_000_000_000_000,
+            TimeGranularity::Seconds,
+            TimeSource::Admin,
+            &(),
+        )
+    });
 
     // Endpoint 0
     let user_labels = UserLabels::<1, 4>::new();
@@ -772,7 +782,7 @@ impl DiagLogs for Logs {
 struct CamHooks<'a>(&'a CamSettings);
 
 impl CameraAvStreamHooks for CamHooks<'_> {
-    async fn allocate_video(&self, stream: &VideoStream) -> Result<(), CamAvError> {
+    async fn allocate_video(&self, stream: &VideoStream) -> Result<(), DmError> {
         let _ = self
             .0
             .add_preallocated_dptz(full_view(stream.video_stream_id));
@@ -785,11 +795,11 @@ impl CameraAvStreamHooks for CamHooks<'_> {
         _id: u16,
         _watermark: Option<bool>,
         _osd: Option<bool>,
-    ) -> Result<(), CamAvError> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 
-    async fn deallocate_video(&self, id: u16) -> Result<(), CamAvError> {
+    async fn deallocate_video(&self, id: u16) -> Result<(), DmError> {
         let _ = self.0.remove_dptz_stream(id);
 
         Ok(())
@@ -812,7 +822,7 @@ impl PushAvStreamHooks for AcceptPush {
         _connection_id: u16,
         _fabric_index: FabricIndex,
         _request: &AllocatePushTransportRequest<'_>,
-    ) -> Result<(), PushAvError> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 }
@@ -824,7 +834,7 @@ impl WebRtcHooks for AcceptWebRtc {
         &self,
         _session_id: u16,
         _params: &OfferParams,
-    ) -> Result<SolicitOutcome, WebRtcError> {
+    ) -> Result<SolicitOutcome, DmError> {
         Ok(SolicitOutcome {
             deferred: true,
             video_stream_id: None,
@@ -837,14 +847,14 @@ impl WebRtcHooks for AcceptWebRtc {
         _session_id: u16,
         _sdp: &str,
         _params: &OfferParams,
-    ) -> Result<AnswerOutcome, WebRtcError> {
+    ) -> Result<AnswerOutcome, DmError> {
         Ok(AnswerOutcome {
             video_stream_id: None,
             audio_stream_id: None,
         })
     }
 
-    async fn on_answer(&self, _session_id: u16, _sdp: &str) -> Result<(), WebRtcError> {
+    async fn on_answer(&self, _session_id: u16, _sdp: &str) -> Result<(), DmError> {
         Ok(())
     }
 
@@ -852,7 +862,7 @@ impl WebRtcHooks for AcceptWebRtc {
         &self,
         _session_id: u16,
         _candidates: &TLVArray<'_, ICECandidateStruct<'_>>,
-    ) -> Result<(), WebRtcError> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 
@@ -860,7 +870,7 @@ impl WebRtcHooks for AcceptWebRtc {
         &self,
         _session_id: u16,
         _reason: WebRTCEndReasonEnum,
-    ) -> Result<(), WebRtcError> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 }

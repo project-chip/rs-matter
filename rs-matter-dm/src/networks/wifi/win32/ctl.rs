@@ -17,6 +17,7 @@
 
 use core::ffi::c_void;
 use core::mem::{offset_of, size_of};
+use core::ops::ControlFlow;
 use core::{ptr, slice};
 
 use async_channel::{Receiver, Sender};
@@ -51,13 +52,12 @@ use windows::Win32::NetworkManagement::WiFi::{
 };
 
 use crate::dm::clusters::net_comm::{
-    NetCtl, NetCtlError, NetworkScanInfo, NetworkType, WiFiBandEnum, WirelessCreds,
+    NetCtl, NetCtlError, NetCtlErrorCode, NetworkScanInfo, NetworkType, WiFiBandEnum, WirelessCreds,
 };
 use crate::dm::clusters::wifi_diag::{SecurityTypeEnum, WiFiVersionEnum, WifiDiag, WirelessDiag};
 use crate::dm::networks::wifi::band::band_and_channel;
 use crate::dm::networks::{poll_netifs_changed, NetChangeNotif};
 use crate::dm::DmError;
-use crate::error::{Error, ErrorCode};
 use crate::tlv::Nullable;
 use crate::utils::futures::{select, Either};
 use crate::utils::sync::{blocking, IfMultiMutex, MaybeSend};
@@ -103,12 +103,12 @@ pub struct Win32WifiCtl {
 
 impl Win32WifiCtl {
     /// Create an instance for the first Wi-Fi interface of the system.
-    pub fn new() -> Result<Self, Error> {
+    pub fn new() -> Result<Self, NetCtlError> {
         Self::open(None)
     }
 
     /// Create an instance for the Wi-Fi interface with GUID `interface`.
-    pub fn with_interface(interface: u128) -> Result<Self, Error> {
+    pub fn with_interface(interface: u128) -> Result<Self, NetCtlError> {
         Self::open(Some(GUID::from_u128(interface)))
     }
 
@@ -117,7 +117,7 @@ impl Win32WifiCtl {
         self.interface.to_u128()
     }
 
-    fn open(interface: Option<GUID>) -> Result<Self, Error> {
+    fn open(interface: Option<GUID>) -> Result<Self, NetCtlError> {
         let client = Client::open()?;
         let interface = client.interface(interface)?;
 
@@ -143,7 +143,7 @@ impl Win32WifiCtl {
     ) -> Result<(), NetCtlError> {
         let Some(profile) = profile_xml(ssid_bytes(ssid), pass, auth) else {
             warn!("Wi-Fi: the key cannot be put in a profile");
-            return Err(NetCtlError::Other(ErrorCode::Invalid.into()));
+            return Err(NetCtlErrorCode::Other.into());
         };
 
         let profile = profile
@@ -173,7 +173,7 @@ impl Win32WifiCtl {
 
         if err == ERROR_BAD_PROFILE.0 {
             warn!("Wi-Fi: Windows does not take a {:?} profile", auth);
-            return Err(NetCtlError::UnsupportedSecurity);
+            return Err(NetCtlErrorCode::UnsupportedSecurity.into());
         }
 
         check(err, "connect")?;
@@ -210,7 +210,7 @@ impl Win32WifiCtl {
                 notifications
                     .with_handle(|handle| unsafe { WlanDisconnect(handle, &self.interface, None) });
 
-                Err(NetCtlError::OtherConnectionFailure)
+                Err(NetCtlErrorCode::OtherConnectionFailure.into())
             }
         }
     }
@@ -274,9 +274,9 @@ impl NetCtl for Win32WifiCtl {
         NetworkType::Wifi
     }
 
-    fn supported_wifi_bands<F>(&self, mut f: F) -> Result<(), Error>
+    fn supported_wifi_bands<F>(&self, mut f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(WiFiBandEnum) -> Result<(), Error>,
+        F: FnMut(WiFiBandEnum) -> ControlFlow<()>,
     {
         let capability = self
             .client
@@ -295,7 +295,7 @@ impl NetCtl for Win32WifiCtl {
         let has = |types: &[DOT11_PHY_TYPE]| phys.iter().any(|phy| types.contains(phy));
 
         // Without the capabilities, only 2.4 GHz, as by default
-        if phys.is_empty()
+        let v2g4 = phys.is_empty()
             || has(&[
                 dot11_phy_type_dsss,
                 dot11_phy_type_hrdsss,
@@ -303,13 +303,14 @@ impl NetCtl for Win32WifiCtl {
                 dot11_phy_type_ht,
                 dot11_phy_type_he,
                 dot11_phy_type_eht,
-            ])
-        {
-            f(WiFiBandEnum::V2G4)?;
-        }
+            ]);
 
-        if has(&[dot11_phy_type_ofdm, dot11_phy_type_vht]) {
-            f(WiFiBandEnum::V5G)?;
+        let v5g = has(&[dot11_phy_type_ofdm, dot11_phy_type_vht]);
+
+        for (band, supported) in [(WiFiBandEnum::V2G4, v2g4), (WiFiBandEnum::V5G, v5g)] {
+            if supported && f(band).is_break() {
+                break;
+            }
         }
 
         Ok(())
@@ -317,12 +318,12 @@ impl NetCtl for Win32WifiCtl {
 
     async fn scan<F>(&self, network: Option<&[u8]>, mut f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         let _guard = self.op.lock().await;
 
         let ssid = network
-            .map(|network| dot11_ssid(network).ok_or(NetCtlError::NetworkNotFound))
+            .map(|network| dot11_ssid(network).ok_or(NetCtlErrorCode::NetworkNotFound))
             .transpose()?;
 
         let notifications = Notifications::new(self.interface)?;
@@ -368,7 +369,7 @@ impl NetCtl for Win32WifiCtl {
                 let entry_ssid = ssid_bytes(&entry.dot11Ssid);
 
                 if network.is_some_and(|network| network != entry_ssid) {
-                    return Ok(());
+                    return ControlFlow::Continue(());
                 }
 
                 // Report a network also when its band and channel are not known
@@ -398,11 +399,11 @@ impl NetCtl for Win32WifiCtl {
         const PSK_OR_SAE: &[Auth] = &[Auth::Wpa2Psk, Auth::Wpa3Sae];
 
         let WirelessCreds::Wifi { ssid, pass } = creds else {
-            return Err(NetCtlError::Other(ErrorCode::InvalidAction.into()));
+            return Err(NetCtlErrorCode::Other.into());
         };
 
         let Some(ssid) = dot11_ssid(ssid) else {
-            return Err(NetCtlError::Other(ErrorCode::Invalid.into()));
+            return Err(NetCtlErrorCode::Other.into());
         };
 
         let _guard = self.op.lock().await;
@@ -419,7 +420,7 @@ impl NetCtl for Win32WifiCtl {
             Seen::Auth(auth) => (slice::from_ref(auth), false),
             Seen::Unsupported => {
                 warn!("Wi-Fi: the security of the network is not supported");
-                return Err(NetCtlError::UnsupportedSecurity);
+                return Err(NetCtlErrorCode::UnsupportedSecurity.into());
             }
             Seen::Unseen if pass.is_empty() => (OPEN, true),
             Seen::Unseen if core::str::from_utf8(pass).is_ok_and(is_raw_psk) => (PSK, true),
@@ -427,7 +428,7 @@ impl NetCtl for Win32WifiCtl {
         };
 
         if pass.is_empty() && auths != OPEN {
-            return Err(NetCtlError::AuthFailure);
+            return Err(NetCtlErrorCode::AuthFailure.into());
         }
 
         let timeout_secs = CONNECT_TIMEOUT_SECS / auths.len() as u64;
@@ -439,19 +440,26 @@ impl NetCtl for Win32WifiCtl {
                 .await
             {
                 Ok(()) => return Ok(()),
-                Err(e @ (NetCtlError::NetworkNotFound | NetCtlError::Other(_))) => return Err(e),
+                Err(e)
+                    if matches!(
+                        e.code(),
+                        NetCtlErrorCode::NetworkNotFound | NetCtlErrorCode::Other
+                    ) =>
+                {
+                    return Err(e)
+                }
                 Err(e) => {
                     failure.get_or_insert(e);
                 }
             }
         }
 
-        Err(failure.unwrap_or(NetCtlError::OtherConnectionFailure))
+        Err(failure.unwrap_or_else(|| NetCtlErrorCode::OtherConnectionFailure.into()))
     }
 }
 
 impl WirelessDiag for Win32WifiCtl {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         let connected = self.query_connected();
 
         self.connected.lock(|s| *s = connected);
@@ -564,7 +572,7 @@ struct Client(HANDLE);
 unsafe impl Send for Client {}
 
 impl Client {
-    fn open() -> Result<Self, Error> {
+    fn open() -> Result<Self, NetCtlError> {
         let mut version = 0;
         let mut handle = HANDLE(ptr::null_mut());
 
@@ -577,7 +585,7 @@ impl Client {
     }
 
     /// The interface with GUID `wanted`, or the first one if `None`.
-    fn interface(&self, wanted: Option<GUID>) -> Result<GUID, Error> {
+    fn interface(&self, wanted: Option<GUID>) -> Result<GUID, NetCtlError> {
         let mut list = ptr::null_mut();
         let err = unsafe { WlanEnumInterfaces(self.0, None, &mut list) };
         let list = WlanMem::<WLAN_INTERFACE_INFO_LIST>(list);
@@ -596,7 +604,7 @@ impl Client {
             .find(|interface| wanted.is_none_or(|wanted| interface.InterfaceGuid == wanted))
         else {
             warn!("Wi-Fi: no such interface");
-            return Err(ErrorCode::NoNetworkInterface.into());
+            return Err(NetCtlErrorCode::Other.into());
         };
 
         let description = interface.strInterfaceDescription;
@@ -658,9 +666,9 @@ impl Client {
     }
 
     /// Call `f` with each BSS of the scan results, and its information elements.
-    fn bss_entries<F>(&self, interface: &GUID, mut f: F) -> Result<(), Error>
+    fn bss_entries<F>(&self, interface: &GUID, mut f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&WLAN_BSS_ENTRY, &[u8]) -> Result<(), Error>,
+        F: FnMut(&WLAN_BSS_ENTRY, &[u8]) -> ControlFlow<()>,
     {
         let mut list = ptr::null_mut();
         let err = unsafe {
@@ -700,7 +708,9 @@ impl Client {
                 &[]
             };
 
-            f(entry, ies)?;
+            if f(entry, ies).is_break() {
+                break;
+            }
         }
 
         Ok(())
@@ -775,7 +785,7 @@ struct Notifications {
 }
 
 impl Notifications {
-    fn new(interface: GUID) -> Result<Self, Error> {
+    fn new(interface: GUID) -> Result<Self, NetCtlError> {
         let client = Client::open()?;
         let (sender, events) = async_channel::bounded(EVENTS_QUEUED);
         let sender = Box::new(sender);
@@ -913,7 +923,7 @@ unsafe fn items<'a, T>(first: *const T, count: u32) -> &'a [T] {
 }
 
 /// Fail, logging what failed, unless `err` is `ERROR_SUCCESS`.
-fn check(err: u32, what: &str) -> Result<(), Error> {
+fn check(err: u32, what: &str) -> Result<(), NetCtlError> {
     if err == ERROR_SUCCESS.0 {
         return Ok(());
     }
@@ -927,17 +937,19 @@ fn check(err: u32, what: &str) -> Result<(), Error> {
         warn!("Wi-Fi: cannot {}: error {}", what, err);
     }
 
-    Err(ErrorCode::NoNetworkInterface.into())
+    Err(NetCtlErrorCode::Other.into())
 }
 
 fn connect_error(reason: u32) -> NetCtlError {
-    match reason {
+    let code = match reason {
         WLAN_REASON_CODE_NETWORK_NOT_AVAILABLE | WLAN_REASON_CODE_NOT_VISIBLE => {
-            NetCtlError::NetworkNotFound
+            NetCtlErrorCode::NetworkNotFound
         }
-        WLAN_REASON_CODE_MSMSEC_BASE..=WLAN_REASON_CODE_MSMSEC_END => NetCtlError::AuthFailure,
-        _ => NetCtlError::OtherConnectionFailure,
-    }
+        WLAN_REASON_CODE_MSMSEC_BASE..=WLAN_REASON_CODE_MSMSEC_END => NetCtlErrorCode::AuthFailure,
+        _ => NetCtlErrorCode::OtherConnectionFailure,
+    };
+
+    code.into()
 }
 
 fn security_type(security: &WLAN_SECURITY_ATTRIBUTES) -> SecurityTypeEnum {

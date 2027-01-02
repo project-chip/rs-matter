@@ -33,10 +33,12 @@
 
 use crate::context::{InvokeContextInstance, ReadContextInstance, WriteContextInstance};
 use crate::dm::{
-    AsyncHandler, AttrDetails, CmdDetails, DmError, DmErrorCode, HandlerContext,
-    InvokeReplyInstance, ReadReplyInstance,
+    AsyncHandler, AttrDetails, ClusterId, CmdDetails, DmError, DmErrorCode, EndptId,
+    HandlerContext, InvokeReplyInstance, ReadReplyInstance,
 };
-use crate::encoding::{AttrResp, AttrStatus, CmdResp, CmdStatus, ImStatusCode, ImStatusErrorCode};
+use crate::encoding::{
+    AttrResp, AttrStatus, CmdResp, CmdStatus, ImStatusCode, ImStatusErrorCode, Status,
+};
 use crate::tlv::{TLVElement, TLVWrite, TagType, TlvError, ToTLV};
 use crate::transport::exchange::Exchange;
 use crate::utils::storage::WriteBuf;
@@ -89,11 +91,11 @@ where
                 match result {
                     Ok(()) => None,
                     Err(err) => {
-                        let status = path_status(Operation::Read, err)?;
+                        let status = attr_status(Operation::Read, attr, err)?;
 
                         tw.rewind_to(pos);
 
-                        attr.status(status.into())
+                        attr.status(status)
                     }
                 }
             }
@@ -118,7 +120,7 @@ where
         &mut self,
         item: &AttrDetails,
         tw: &mut WriteBuf<'_>,
-    ) -> Result<Result<(), Option<ImStatusErrorCode>>, DmError> {
+    ) -> Result<Result<(), Option<Status>>, DmError> {
         let tail = tw.get_tail();
 
         let Err(err) = self.read(item, &mut *tw).await else {
@@ -132,18 +134,18 @@ where
             return Ok(Err(None));
         }
 
-        path_status(Operation::Read, err).map(|status| Err(Some(status)))
+        attr_status(Operation::Read, item, err).map(|status| Err(Some(status)))
     }
 
     /// Write the status of an attribute instead of its data.
     pub(crate) fn write_status(
         attr: &AttrDetails,
-        status: ImStatusErrorCode,
+        status: Status,
         tw: &mut WriteBuf<'_>,
     ) -> Result<(), TlvError> {
         let tail = tw.get_tail();
 
-        let result = attr.status(status.into()).map_or(Ok(()), |status| {
+        let result = attr.status(status).map_or(Ok(()), |status| {
             AttrResp::Status(status).to_tlv(&TagType::Anonymous, &mut *tw)
         });
 
@@ -202,9 +204,9 @@ where
                             attr.cluster_id,
                             attr.attr_id,
                         );
-                        attr.status(ImStatusCode::Success)
+                        attr.status(ImStatusCode::Success.into())
                     }
-                    Err(err) => attr.status(path_status(Operation::Write, err)?.into()),
+                    Err(err) => attr.status(attr_status(Operation::Write, attr, err)?),
                 }
             }
             Err(status) => {
@@ -271,17 +273,18 @@ where
                 match result {
                     Ok(()) => {
                         if pos == tw.get_tail() {
-                            (cmd.status(ImStatusCode::Success), true)
+                            (cmd.status(ImStatusCode::Success.into()), true)
                         } else {
                             (None, true)
                         }
                     }
                     Err(err) => {
-                        let status = path_status(Operation::Invoke, err)?;
+                        let path = (cmd.endpoint_id, cmd.cluster_id, cmd.cmd_id);
+                        let status = path_status(Operation::Invoke, path, err)?;
 
                         tw.rewind_to(pos);
 
-                        (cmd.status(status.into()), false)
+                        (cmd.status(status), false)
                     }
                 }
             }
@@ -328,13 +331,27 @@ enum Operation {
     Invoke,
 }
 
+/// `path_status` for an attribute.
+fn attr_status(op: Operation, attr: &AttrDetails, err: DmError) -> Result<Status, DmError> {
+    path_status(op, (attr.endpoint_id, attr.cluster_id, attr.attr_id), err)
+}
+
 /// Log the error of a path, and return the status that answers it, or the error itself if it has no
 /// status. See the module docs.
 ///
-/// Only `FAILURE` is a warning: it says that the node could not tell more. Any other
+/// A status of the cluster is answered together with `FAILURE`.
+///
+/// Only `FAILURE` alone is a warning: it says that the node could not tell more. Any other
 /// status is an ordinary answer.
-fn path_status(op: Operation, err: DmError) -> Result<ImStatusErrorCode, DmError> {
+fn path_status(
+    op: Operation,
+    path: (EndptId, ClusterId, u32),
+    err: DmError,
+) -> Result<Status, DmError> {
+    let cluster_status = err.code().cluster_status();
+
     let status = match (err.code(), op) {
+        _ if cluster_status.is_some() => ImStatusErrorCode::Failure,
         (DmErrorCode::Status(status), _) => status,
         (DmErrorCode::NoTransaction, _) | (DmErrorCode::TlvNoSpace, Operation::Read) => {
             return Err(err);
@@ -349,18 +366,21 @@ fn path_status(op: Operation, err: DmError) -> Result<ImStatusErrorCode, DmError
         (_, Operation::Invoke) => ImStatusErrorCode::InvalidCommand,
     };
 
-    if matches!(status, ImStatusErrorCode::Failure) {
-        warn!("{:?} failed: {:?}", op, err);
+    // The path tells which cluster a status of the cluster belongs to
+    if matches!(status, ImStatusErrorCode::Failure) && cluster_status.is_none() {
+        warn!("{:?} of {:?} failed: {:?}", op, path, err);
     } else {
-        debug!("{:?} failed: {:?}", op, err);
+        debug!("{:?} of {:?} failed: {:?}", op, path, err);
     }
 
-    Ok(status)
+    Ok(Status::new(status.into(), cluster_status))
 }
 
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use core::num::NonZeroU8;
+
     use super::*;
 
     #[test]
@@ -421,11 +441,29 @@ mod tests {
                 (Operation::Invoke, invoke),
             ] {
                 assert_eq!(
-                    path_status(op, code.into()).map_err(|err| err.code()),
-                    expected,
+                    path_status(op, (0, 6, 0), code.into()).map_err(|err| err.code()),
+                    expected.map(crate::encoding::Status::from),
                     "{:?} {:?}",
                     op,
                     code
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cluster_status_comes_with_failure() {
+        for op in [Operation::Read, Operation::Write, Operation::Invoke] {
+            for (code, cluster_status) in [
+                (DmErrorCode::ClusterSpecific02, 0x02),
+                (DmErrorCode::ClusterSpecific10, 0x10),
+            ] {
+                assert_eq!(
+                    path_status(op, (0, 6, 0), code.into()).map_err(|err| err.code()),
+                    Ok(Status::new(
+                        ImStatusErrorCode::Failure.into(),
+                        NonZeroU8::new(cluster_status)
+                    ))
                 );
             }
         }
