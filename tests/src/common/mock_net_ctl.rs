@@ -31,9 +31,11 @@
 //! second network and was re-discovered there (`TC_CNET_4_12`) would go green
 //! against this without having tested anything, and belongs on real hardware.
 
+use core::ops::ControlFlow;
+
 use rs_matter::dm::clusters::net_comm::{
-    NetCtl, NetCtlError, NetCtlStatus, NetworkCommissioningStatusEnum, NetworkScanInfo,
-    NetworkType, WiFiBandEnum, WiFiSecurityBitmap, WirelessCreds,
+    NetCtl, NetCtlError, NetCtlErrorCode, NetCtlStatus, NetworkCommissioningStatusEnum,
+    NetworkScanInfo, NetworkType, WiFiBandEnum, WiFiSecurityBitmap, WirelessCreds,
 };
 use rs_matter::dm::clusters::thread_diag::{RoutingRoleEnum, ThreadDiag};
 use rs_matter::dm::clusters::wifi_diag::{
@@ -41,7 +43,6 @@ use rs_matter::dm::clusters::wifi_diag::{
 };
 use rs_matter::dm::networks::NetChangeNotif;
 use rs_matter::dm::DmError;
-use rs_matter::error::Error;
 use rs_matter::tlv::Nullable;
 use rs_matter::utils::sync::MaybeSend;
 
@@ -162,7 +163,7 @@ impl NetCtl for MockNetCtl {
 
     async fn scan<F>(&self, network: Option<&[u8]>, mut f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         let mut found = false;
 
@@ -176,14 +177,18 @@ impl NetCtl for MockNetCtl {
 
                     found = true;
 
-                    f(&NetworkScanInfo::Wifi {
+                    let flow = f(&NetworkScanInfo::Wifi {
                         security: WiFiSecurityBitmap::WPA_2_PERSONAL,
                         ssid: net.ssid,
                         bssid: net.bssid,
                         channel: net.channel,
                         band: WiFiBandEnum::V2G4,
                         rssi: net.rssi,
-                    })?;
+                    });
+
+                    if flow.is_break() {
+                        break;
+                    }
                 }
             }
             NetworkType::Thread => {
@@ -191,7 +196,7 @@ impl NetCtl for MockNetCtl {
                 for net in MOCK_THREAD_NETWORKS {
                     found = true;
 
-                    f(&NetworkScanInfo::Thread {
+                    let flow = f(&NetworkScanInfo::Thread {
                         pan_id: net.pan_id,
                         ext_pan_id: net.ext_pan_id,
                         network_name: net.network_name,
@@ -200,7 +205,11 @@ impl NetCtl for MockNetCtl {
                         ext_addr: net.ext_addr,
                         rssi: net.rssi,
                         lqi: net.lqi,
-                    })?;
+                    });
+
+                    if flow.is_break() {
+                        break;
+                    }
                 }
             }
             NetworkType::Ethernet => unreachable!("rejected by `MockNetCtl::new`"),
@@ -211,7 +220,7 @@ impl NetCtl for MockNetCtl {
         if found {
             Ok(())
         } else {
-            Err(NetCtlError::NetworkNotFound)
+            Err(NetCtlErrorCode::NetworkNotFound.into())
         }
     }
 
@@ -223,22 +232,24 @@ impl NetCtl for MockNetCtl {
 }
 
 impl NetCtlStatus for MockNetCtl {
-    fn last_networking_status(&self) -> Result<Option<NetworkCommissioningStatusEnum>, Error> {
+    fn last_networking_status(
+        &self,
+    ) -> Result<Option<NetworkCommissioningStatusEnum>, NetCtlError> {
         Ok(Some(NetworkCommissioningStatusEnum::Success))
     }
 
-    fn last_network_id<F, R>(&self, f: F) -> Result<R, Error>
+    fn last_network_id<F, R>(&self, f: F) -> Result<R, NetCtlError>
     where
-        F: FnOnce(Option<&[u8]>) -> Result<R, Error>,
+        F: FnOnce(Option<&[u8]>) -> R,
     {
-        match self.net_type {
+        Ok(match self.net_type {
             NetworkType::Wifi => f(Some(MOCK_WIFI_SSID)),
             NetworkType::Thread => f(Some(&MOCK_THREAD_EXT_PAN_ID)),
             NetworkType::Ethernet => f(None),
-        }
+        })
     }
 
-    fn last_connect_error_value(&self) -> Result<Option<i32>, Error> {
+    fn last_connect_error_value(&self) -> Result<Option<i32>, NetCtlError> {
         Ok(None)
     }
 }
@@ -251,7 +262,7 @@ impl NetChangeNotif for MockNetCtl {
 }
 
 impl WirelessDiag for MockNetCtl {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         Ok(true)
     }
 }

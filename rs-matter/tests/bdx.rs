@@ -37,7 +37,8 @@ use rs_matter::bdx::{
     ChainedBdxHandler, EmptyBdxHandler,
 };
 use rs_matter::dm::clusters::ota_prov::{OtaBdxHandler, OtaImages};
-use rs_matter::error::{Error, ErrorCode};
+use rs_matter::error::Error;
+use rs_matter::ota::{OtaError, OtaErrorCode};
 use rs_matter::respond::ExchangeHandler;
 use rs_matter::sc::{OpCode as ScOpCode, StatusReport};
 use rs_matter::transport::exchange::{Exchange, MessageMeta};
@@ -968,10 +969,10 @@ impl OtaImages for BrokenImage {
         _file_designator: &[u8],
         offset: u64,
         buf: &mut [u8],
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, OtaError> {
         let n = buf.len().min(1500_usize.saturating_sub(offset as usize));
         if n == 0 {
-            return Err(ErrorCode::StdIoError.into());
+            return Err(OtaErrorCode::Read.into());
         }
 
         buf[..n].fill(0);

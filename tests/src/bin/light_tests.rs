@@ -772,7 +772,7 @@ impl LevelControlHooks for LevelControlDeviceLogic {
                 | CommandId::StopWithOnOff
         ));
 
-    fn set_device_level(&self, level: u8) -> Result<Option<u8>, ()> {
+    fn set_device_level(&self, level: u8) -> Result<Option<u8>, DmError> {
         Ok(Some(level))
     }
 }

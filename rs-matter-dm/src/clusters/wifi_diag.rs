@@ -24,6 +24,7 @@ use core::fmt::Debug;
 
 use bitflags::bitflags;
 
+use crate::dm::clusters::net_comm::NetCtlError;
 use crate::dm::{
     Attribute, Cluster, Command, Dataver, DmError, Event, InvokeContext, Quality, ReadContext,
 };
@@ -34,9 +35,11 @@ pub use crate::dm::clusters::decl::wi_fi_network_diagnostics::*;
 
 /// A trait required by `WifiDiag` and `ThreadDiag` that provides information whether the
 /// device is connected to a wireless network
+///
+/// Implemented by the network controller, hence its error.
 pub trait WirelessDiag: MaybeSendSync {
     /// Returns true if the device is connected to a wireless network
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         Ok(false)
     }
 }
@@ -45,7 +48,7 @@ impl<T> WirelessDiag for &T
 where
     T: WirelessDiag,
 {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         (*self).connected()
     }
 }
@@ -60,7 +63,7 @@ impl WirelessDiag for () {}
 pub struct AlwaysConnected;
 
 impl WirelessDiag for AlwaysConnected {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         Ok(true)
     }
 }

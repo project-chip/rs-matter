@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -22,10 +22,46 @@
 //! [`ota_prov`](crate::clusters::ota_prov) and
 //! [`ota_req`](crate::clusters::ota_req).
 
-use crate::error::{Error, ErrorCode};
 use crate::tlv::{FromTLV, OctetStr, TLVElement, TLVTag, ToTLV, Utf8Str};
 use crate::utils::io::{Read, ReadExactError};
 use crate::utils::storage::WriteBuf;
+
+// Only for the bridge to the legacy `Error` below
+use crate::error::ErrorCode;
+
+rs_matter_utils::error_type!(
+    /// The error of OTA images: of their header, and of where they are read from.
+    ///
+    /// Downloading an image has the errors of the protocols it uses,
+    /// [`ImClientError`](crate::im::ImClientError) and [`BdxError`](crate::bdx::BdxError).
+    pub OtaError, OtaErrorCode
+);
+
+/// The errors of OTA images.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum OtaErrorCode {
+    /// This is not an OTA image, or its header is malformed, cut short, or has a field
+    /// of a length that is not allowed.
+    InvalidImage,
+    /// The header does not fit in the buffer.
+    BufferTooSmall,
+    /// The image cannot be read. The reason is in the log.
+    Read,
+    /// This is not a `bdx://` URL with a node ID and a file designator.
+    InvalidUrl,
+}
+
+// TODO: Remove this bridge together with the legacy `Error`
+impl From<OtaErrorCode> for ErrorCode {
+    fn from(code: OtaErrorCode) -> Self {
+        match code {
+            OtaErrorCode::InvalidImage | OtaErrorCode::InvalidUrl => Self::InvalidData,
+            OtaErrorCode::BufferTooSmall => Self::BufferTooSmall,
+            OtaErrorCode::Read => Self::StdIoError,
+        }
+    }
+}
 
 /// The `ImageDigestType` of SHA-256 (its IANA hash algorithm ID).
 pub const OTA_IMAGE_DIGEST_SHA256: u8 = 1;
@@ -56,15 +92,15 @@ struct OtaImagePrefix {
 
 impl OtaImagePrefix {
     /// Decode the prefix from the start of `data`.
-    fn decode(data: &[u8]) -> Result<Self, Error> {
+    fn decode(data: &[u8]) -> Result<Self, OtaError> {
         let prefix: &[u8; PREFIX_LEN] = data
             .get(..PREFIX_LEN)
             .and_then(|prefix| prefix.try_into().ok())
-            .ok_or(ErrorCode::InvalidData)?;
+            .ok_or(OtaErrorCode::InvalidImage)?;
 
         let file_id = u32::from_le_bytes([prefix[0], prefix[1], prefix[2], prefix[3]]);
         if file_id != FILE_ID {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(OtaErrorCode::InvalidImage.into());
         }
 
         let mut total_size = [0; 8];
@@ -125,19 +161,20 @@ pub struct OtaImageHeader<'a> {
 impl<'a> OtaImageHeader<'a> {
     /// Decode the prefix and header from the start of `data`, returning the
     /// header and the payload offset. The payload may follow, or not.
-    pub fn decode(data: &'a [u8]) -> Result<(Self, usize), Error> {
+    pub fn decode(data: &'a [u8]) -> Result<(Self, usize), OtaError> {
         let prefix = OtaImagePrefix::decode(data)?;
         let payload_offset = prefix.payload_offset();
 
         let header = data
             .get(PREFIX_LEN..payload_offset)
-            .ok_or(ErrorCode::InvalidData)?;
-        let header = Self::from_tlv(&TLVElement::new(header))?;
+            .ok_or(OtaErrorCode::InvalidImage)?;
+        let header = Self::from_tlv(&TLVElement::new(header))
+            .map_err(|err| err.convert(OtaErrorCode::InvalidImage))?;
 
         header.check()?;
 
         if (payload_offset as u64).checked_add(header.payload_size) != Some(prefix.total_size) {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(OtaErrorCode::InvalidImage.into());
         }
 
         Ok((header, payload_offset))
@@ -146,19 +183,20 @@ impl<'a> OtaImageHeader<'a> {
     /// Read the prefix and header from `reader` (e.g. a
     /// [`BdxReader`](crate::bdx::BdxReader)) into `buf`, leaving `reader` at the
     /// payload. 512 bytes of `buf` fit any valid header.
-    pub async fn load<R>(mut reader: R, buf: &'a mut [u8]) -> Result<Self, Error>
+    pub async fn load<R>(mut reader: R, buf: &'a mut [u8]) -> Result<Self, OtaError>
     where
         R: Read,
-        R::Error: Into<Error>,
     {
-        let prefix = buf.get_mut(..PREFIX_LEN).ok_or(ErrorCode::NoSpace)?;
+        let prefix = buf
+            .get_mut(..PREFIX_LEN)
+            .ok_or(OtaErrorCode::BufferTooSmall)?;
         read_exact(&mut reader, prefix).await?;
 
         let payload_offset = OtaImagePrefix::decode(prefix)?.payload_offset();
 
         let header = buf
             .get_mut(PREFIX_LEN..payload_offset)
-            .ok_or(ErrorCode::NoSpace)?;
+            .ok_or(OtaErrorCode::BufferTooSmall)?;
         read_exact(&mut reader, header).await?;
 
         let buf: &'a [u8] = buf;
@@ -186,21 +224,22 @@ impl<'a> OtaImageHeader<'a> {
     }
 
     /// Encode the prefix and header into `buf`, returning the payload offset.
-    pub fn encode(&self, buf: &mut [u8]) -> Result<usize, Error> {
+    pub fn encode(&self, buf: &mut [u8]) -> Result<usize, OtaError> {
         self.check()?;
 
         let (prefix, header) = buf
             .split_at_mut_checked(PREFIX_LEN)
-            .ok_or(ErrorCode::NoSpace)?;
+            .ok_or(OtaErrorCode::BufferTooSmall)?;
 
         let mut wb = WriteBuf::new(header);
-        self.to_tlv(&TLVTag::Anonymous, &mut wb)?;
+        self.to_tlv(&TLVTag::Anonymous, &mut wb)
+            .map_err(|err| err.convert(OtaErrorCode::BufferTooSmall))?;
         let header_size = wb.get_tail();
 
         let payload_offset = PREFIX_LEN + header_size;
         let total_size = (payload_offset as u64)
             .checked_add(self.payload_size)
-            .ok_or(ErrorCode::InvalidData)?;
+            .ok_or(OtaErrorCode::InvalidImage)?;
 
         prefix.copy_from_slice(
             &OtaImagePrefix {
@@ -214,7 +253,7 @@ impl<'a> OtaImageHeader<'a> {
     }
 
     /// Check the length constraints of the header fields.
-    fn check(&self) -> Result<(), Error> {
+    fn check(&self) -> Result<(), OtaError> {
         let version_len = self.software_version_str.len();
         let url_ok = self
             .release_notes_url
@@ -226,20 +265,23 @@ impl<'a> OtaImageHeader<'a> {
         {
             Ok(())
         } else {
-            Err(ErrorCode::ConstraintError.into())
+            Err(OtaErrorCode::InvalidImage.into())
         }
     }
 }
 
 /// Fill `buf` from `reader`; a stream ending early is malformed.
-async fn read_exact<R>(reader: &mut R, buf: &mut [u8]) -> Result<(), Error>
+async fn read_exact<R>(reader: &mut R, buf: &mut [u8]) -> Result<(), OtaError>
 where
     R: Read,
-    R::Error: Into<Error>,
 {
     reader.read_exact(buf).await.map_err(|e| match e {
-        ReadExactError::UnexpectedEof => ErrorCode::InvalidData.into(),
-        ReadExactError::Other(e) => e.into(),
+        ReadExactError::UnexpectedEof => OtaErrorCode::InvalidImage.into(),
+        ReadExactError::Other(e) => {
+            error!("Cannot read the OTA image: {:?}", debug2format!(e));
+
+            OtaErrorCode::Read.into()
+        }
     })
 }
 
@@ -297,11 +339,11 @@ mod tests {
     }
 
     impl ErrorType for ChunkedReader<'_> {
-        type Error = Error;
+        type Error = core::convert::Infallible;
     }
 
     impl Read for ChunkedReader<'_> {
-        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
             let n = buf.len().min(self.chunk).min(self.data.len());
             buf[..n].copy_from_slice(&self.data[..n]);
             self.data = &self.data[n..];
@@ -419,27 +461,27 @@ mod tests {
 
         // No room for the prefix, or for the header
         let err = load(&image, &mut buf[..PREFIX_LEN - 1]).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::NoSpace);
+        assert_eq!(err.code(), OtaErrorCode::BufferTooSmall);
         let err = load(&image, &mut buf[..MINIMAL_HEADER.len() - 1]).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::NoSpace);
+        assert_eq!(err.code(), OtaErrorCode::BufferTooSmall);
 
         // A `HeaderSize` no buffer can hold
         let mut bad = image.clone();
         bad[12..16].fill(0xff);
         let err = load(&bad, &mut buf).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::NoSpace);
+        assert_eq!(err.code(), OtaErrorCode::BufferTooSmall);
 
         // The stream ending inside the prefix, or inside the header
         let err = load(&image[..PREFIX_LEN - 1], &mut buf).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidData);
+        assert_eq!(err.code(), OtaErrorCode::InvalidImage);
         let err = load(&image[..MINIMAL_HEADER.len() - 1], &mut buf).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidData);
+        assert_eq!(err.code(), OtaErrorCode::InvalidImage);
 
         // Wrong file identifier
         let mut bad = image.clone();
         bad[0] ^= 1;
         let err = load(&bad, &mut buf).unwrap_err();
-        assert_eq!(err.code(), ErrorCode::InvalidData);
+        assert_eq!(err.code(), OtaErrorCode::InvalidImage);
     }
 
     #[test]

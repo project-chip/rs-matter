@@ -35,7 +35,6 @@ use crate::dm::clusters::thread_diag::{
 };
 use crate::dm::clusters::wifi_diag::{SecurityTypeEnum, WiFiVersionEnum, WifiDiag, WirelessDiag};
 use crate::dm::DmError;
-use crate::error::Error;
 use crate::im::ImStatusErrorCode;
 use crate::tlv::{Nullable, TLVTag, TLVWrite, ToTLV};
 use crate::utils::init::{init_from_closure, Init};
@@ -340,9 +339,9 @@ where
         dispatch!(self, ctl => ctl.scan_max_time_seconds())
     }
 
-    fn supported_wifi_bands<F>(&self, f: F) -> Result<(), Error>
+    fn supported_wifi_bands<F>(&self, f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(WiFiBandEnum) -> Result<(), Error>,
+        F: FnMut(WiFiBandEnum) -> ControlFlow<()>,
     {
         dispatch!(self, ctl => ctl.supported_wifi_bands(f))
     }
@@ -355,13 +354,13 @@ where
         dispatch!(self, ctl => ctl.thread_version())
     }
 
-    fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&self, enabled: bool) -> Result<(), NetCtlError> {
         dispatch!(self, ctl => ctl.set_enabled(enabled))
     }
 
     async fn scan<F>(&self, network: Option<&[u8]>, f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         dispatch!(self, ctl => ctl.scan(network, f).await)
     }
@@ -386,7 +385,7 @@ where
     W: WirelessDiag,
     T: WirelessDiag,
 {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         dispatch!(self, ctl => ctl.connected())
     }
 }
@@ -463,11 +462,8 @@ where
 /// `UNSUPPORTED_CLUSTER`.
 pub struct InactiveDiag;
 
-impl WirelessDiag for InactiveDiag {
-    not_found! {
-        connected -> bool;
-    }
-}
+// Not connected, as by default
+impl WirelessDiag for InactiveDiag {}
 
 impl ThreadDiag for InactiveDiag {
     not_found! {

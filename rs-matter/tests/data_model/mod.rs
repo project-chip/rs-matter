@@ -31,6 +31,7 @@ mod groups;
 mod grp_key_mgmt;
 mod long_reads;
 mod provisional;
+mod push_av_stream;
 mod subscribe;
 mod thermostat;
 mod timed_requests;

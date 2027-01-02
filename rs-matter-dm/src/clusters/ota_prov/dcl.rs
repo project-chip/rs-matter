@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -36,7 +36,7 @@ use core::future::Future;
 use serde::de::{Error as _, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
-use crate::error::{Error, ErrorCode};
+use crate::ota::{OtaError, OtaErrorCode};
 use crate::utils::storage::{String, Vec, WriteBuf};
 use crate::utils::sync::{IfMultiMutex, MaybeSend, MaybeSendSync};
 
@@ -65,6 +65,9 @@ const MAX_URL: usize = 256;
 /// `Some((start, len))` it must request only `len` bytes starting at `start`
 /// (i.e. send `Range: bytes=start-start+len-1`); a server returning fewer bytes
 /// (e.g. the tail of the file) is fine, and `0` marks end-of-file.
+///
+/// A request that fails should be logged by the implementation, and returned as
+/// [`OtaErrorCode::Read`].
 pub trait OtaHttp: MaybeSendSync {
     /// Perform the GET. See the trait docs for `range`/return semantics.
     fn get(
@@ -72,7 +75,7 @@ pub trait OtaHttp: MaybeSendSync {
         url: &str,
         range: Option<(u64, usize)>,
         buf: &mut [u8],
-    ) -> impl Future<Output = Result<usize, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<usize, OtaError>> + MaybeSend;
 }
 
 impl<T> OtaHttp for &T
@@ -84,7 +87,7 @@ where
         url: &str,
         range: Option<(u64, usize)>,
         buf: &mut [u8],
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, OtaError> {
         T::get(self, url, range, buf).await
     }
 }
@@ -303,7 +306,7 @@ impl<H: OtaHttp> OtaImages for DclImages<'_, H> {
         file_designator: &[u8],
         offset: u64,
         buf: &mut [u8],
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, OtaError> {
         // Resolve under the lock (a cache miss does a DCL round-trip through the
         // shared scratch) and copy the firmware URL out - then release the lock.
         // The (large) firmware GET below needs neither the scratch nor the cache,
@@ -316,13 +319,13 @@ impl<H: OtaHttp> OtaImages for DclImages<'_, H> {
 
             self.resolve_into(locked, file_designator)
                 .await
-                .ok_or(ErrorCode::InvalidData)?;
+                .ok_or(OtaErrorCode::Read)?;
             if locked.cache.designator.as_bytes() != file_designator {
-                return Err(ErrorCode::InvalidData.into());
+                return Err(OtaErrorCode::Read.into());
             }
 
             url.push_str(&locked.cache.ota_url)
-                .map_err(|_| ErrorCode::NoSpace)?;
+                .map_err(|_| OtaErrorCode::BufferTooSmall)?;
         }
 
         self.http.get(&url, Some((offset, buf.len())), buf).await
@@ -553,7 +556,7 @@ mod tests {
             url: &str,
             range: Option<(u64, usize)>,
             buf: &mut [u8],
-        ) -> Result<usize, Error> {
+        ) -> Result<usize, OtaError> {
             let body: &[u8] = if url.contains("fw.example.com") {
                 &self.firmware
             } else {

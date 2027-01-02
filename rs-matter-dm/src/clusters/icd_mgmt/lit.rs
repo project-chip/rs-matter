@@ -29,7 +29,6 @@ use crate::dm::{
     Access, ArrayAttributeRead, Cluster, Dataver, DmError, HandlerContext, InvokeContext,
     LifecycleOp, ReadContext, RunError,
 };
-use crate::error::{Error, ErrorCode};
 use crate::fabric::MAX_FABRICS;
 use crate::im::encoding::GenericPath;
 use crate::im::ImStatusErrorCode;
@@ -38,6 +37,7 @@ use crate::persist::{
     ICD_CHECK_IN_COUNTER_KEY, ICD_REGISTERED_CLIENTS_KEY,
 };
 use crate::sc::checkin::{CheckIn, CheckInCounter};
+use crate::sc::ScError;
 use crate::tlv::{FromTLV, TLVBuilderParent, ToTLV};
 use crate::utils::futures::{select, Either};
 use crate::utils::init::{init, Init};
@@ -576,7 +576,8 @@ impl LitIcd {
     /// A per-client convenience over [`CheckIn::send_to`]; it looks up the
     /// client's key and sends with the ICD application data (the
     /// `ActiveModeThreshold`). It does *not* advance the counter — the caller
-    /// owns that so a batch can share one value.
+    /// owns that so a batch can share one value. It does nothing if the client
+    /// is no longer registered.
     ///
     /// Requires a running mDNS responder to service the address resolve.
     async fn send_one_check_in<C: Crypto>(
@@ -587,24 +588,23 @@ impl LitIcd {
         node_id: u64,
         counter: u32,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), ScError> {
         // Copy the key out under the lock, then send outside it (sending is
         // `async`; the lock is not held across the `await`).
-        let key = self
-            .state
-            .lock(|s| {
-                s.clients
-                    .iter()
-                    .find(|c| c.fab_idx == fab_idx && c.check_in_node_id == node_id)
-                    .map(|c| c.key.clone())
-            })
-            .ok_or(ErrorCode::NotFound)?;
+        let Some(key) = self.state.lock(|s| {
+            s.clients
+                .iter()
+                .find(|c| c.fab_idx == fab_idx && c.check_in_node_id == node_id)
+                .map(|c| c.key.clone())
+        }) else {
+            return Ok(());
+        };
 
         let app_data = self.icd.mode.active_mode_threshold_ms.to_le_bytes();
 
-        Ok(CheckIn::new(key.reference())
+        CheckIn::new(key.reference())
             .send_to(matter, crypto, fab_idx, node_id, counter, &app_data, buf)
-            .await?)
+            .await
     }
 }
 

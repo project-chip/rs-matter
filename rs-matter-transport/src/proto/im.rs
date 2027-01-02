@@ -810,7 +810,7 @@ impl<'a> InvokeRespChunk<'a> {
                 }),
                 Err(status) => {
                     error!("Invoke reply: StatusResponse({:?})", status);
-                    Err(ImError::from(status).into())
+                    Err(ImError::new(ImErrorCode::Status(status)).into())
                 }
             }
         } else {
@@ -1363,7 +1363,7 @@ async fn send_timed_request(
     let status_resp = StatusResp::from_tlv(&TLVElement::new(rx.payload()))?;
     if let Err(status) = status_resp.status.result() {
         error!("TimedRequest failed with status: {:?}", status);
-        return Err(ImError::from(status).into());
+        return Err(ImError::new(ImErrorCode::Status(status)).into());
     }
 
     Ok(())
@@ -1412,7 +1412,7 @@ async fn check_response(
 /// The error for a status that the peer answered with in place of the response.
 fn refusal(status: ImStatusCode) -> ImError {
     match status.error() {
-        Some(status) => status.into(),
+        Some(status) => ImErrorCode::Status(status).into(),
         // A success status is no answer to a request
         None => ImErrorCode::InvalidResponse.into(),
     }

@@ -32,10 +32,9 @@ use crate::dm::networks::wireless::{
 use crate::dm::networks::NetChangeNotif;
 use crate::dm::{
     ArrayAttributeRead, Cluster, Dataver, EndptId, HandlerContext, InvokeContext, LifecycleOp,
-    Metadata, ReadContext, RunError, WriteContext,
+    Metadata, ReadContext, RunError, RunErrorCode, WriteContext,
 };
 use crate::dm::{DmError, DmErrorCode};
-use crate::error::{Error, ErrorCode};
 use crate::im::EventPriority;
 use crate::im::ImStatusErrorCode;
 use crate::persist::{KvBlobStoreAccess, Persist};
@@ -47,6 +46,9 @@ use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Notification};
 use crate::{with, Matter};
 use rs_matter_node::Transaction as _;
+
+// Only for the bridge to the legacy `Error` below
+use crate::error::ErrorCode;
 
 pub use crate::dm::clusters::decl::network_commissioning::*;
 pub use rs_matter_node_core::networks::{
@@ -188,32 +190,80 @@ impl NetworkScanInfo<'_> {
     }
 }
 
-/// Network error type for the `NetCtl` trait
-#[derive(Debug)]
+rs_matter_utils::error_type!(
+    /// The error of a network controller: of [`NetCtl`], [`NetCtlStatus`] and [`WirelessDiag`].
+    pub NetCtlError, NetCtlErrorCode
+);
+
+/// The errors of a network controller.
+///
+/// `ScanNetworks` and `ConnectNetwork` are answered with a networking status for each,
+/// unless noted otherwise. All else, e.g. reading an attribute, fails with `FAILURE`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum NetCtlError {
+pub enum NetCtlErrorCode {
+    /// The network is not in range.
     NetworkNotFound,
+    /// The network uses a security type that the interface does not support.
     UnsupportedSecurity,
+    /// The network did not accept the credentials.
     AuthFailure,
+    /// The network is there, but connecting to it failed or took too long.
     OtherConnectionFailure,
+    /// The interface connected, but got no IP address.
     IpBindFailed,
+    /// The interface connected, but IPv6 does not work on it.
     IpV6Failed,
-    Other(Error),
+    /// The interface cannot scan or connect at the moment, e.g. because the node
+    /// is being commissioned over Bluetooth, and cannot do both at once.
+    ///
+    /// Always answered with the IM status `BUSY`.
+    Busy,
+    /// The interface does not support the operation, e.g. it cannot be disabled.
+    ///
+    /// Always answered with the IM status `INVALID_ACTION`.
+    Unsupported,
+    /// Anything else, e.g. the platform reported an error, or the credentials are
+    /// of another network type.
+    Other,
 }
 
-impl From<Error> for NetCtlError {
-    fn from(err: Error) -> Self {
-        NetCtlError::Other(err)
+// TODO: Remove this bridge once `rs-matter-stack` no longer uses the legacy `Error`
+impl From<NetCtlErrorCode> for ErrorCode {
+    fn from(code: NetCtlErrorCode) -> Self {
+        match code {
+            NetCtlErrorCode::Busy => Self::Busy,
+            _ => Self::NoNetworkInterface,
+        }
     }
 }
 
-// TODO: Remove once `NetCtlError` is refactored, in the `dm` step.
-impl From<NetworksError> for NetCtlError {
-    #[track_caller]
-    fn from(err: NetworksError) -> Self {
-        NetCtlError::Other(err.into())
-    }
+// The networks that a controller is given come from the store, so credentials that it cannot
+// use are not a failure of the network. With `alloc` and `backtrace`, the error is kept as
+// the source.
+rs_matter_utils::error_from!(NetworksError => NetCtlError, |err| err.convert(NetCtlErrorCode::Other).into());
+
+/// For the controllers that talk to a daemon over D-Bus. What the daemon refuses with a
+/// meaning of its own, e.g. a wrong password, has to be handled before. With `alloc` and
+/// `backtrace`, the error is kept as the source.
+#[cfg(feature = "zbus")]
+macro_rules! zbus_error_from {
+    ($($err:ty),+) => {
+        $(
+            impl From<$err> for NetCtlError {
+                rs_matter_utils::__error_track_caller! {
+                    fn from(err: $err) -> Self {
+                        crate::utils::error::Error2::new_with_source(NetCtlErrorCode::Other, err)
+                            .into()
+                    }
+                }
+            }
+        )+
+    };
 }
+
+#[cfg(feature = "zbus")]
+zbus_error_from!(zbus::Error, zbus::zvariant::Error, zbus::fdo::Error);
 
 /// Mapping of the results of the network operations to their status codes
 pub trait NetworkCommissioningStatusMap: Sized {
@@ -301,6 +351,46 @@ fn networks_failure(err: NetworksError) -> Result<NetworkCommissioningStatusEnum
     }
 }
 
+/// The status code that the cluster answers a failure of the network controller
+/// with, or `None` for a failure that is answered with an IM status.
+fn net_ctl_status(code: NetCtlErrorCode) -> Option<NetworkCommissioningStatusEnum> {
+    Some(match code {
+        NetCtlErrorCode::NetworkNotFound => NetworkCommissioningStatusEnum::NetworkNotFound,
+        NetCtlErrorCode::UnsupportedSecurity => NetworkCommissioningStatusEnum::UnsupportedSecurity,
+        NetCtlErrorCode::AuthFailure => NetworkCommissioningStatusEnum::AuthFailure,
+        NetCtlErrorCode::OtherConnectionFailure => {
+            NetworkCommissioningStatusEnum::OtherConnectionFailure
+        }
+        NetCtlErrorCode::IpBindFailed => NetworkCommissioningStatusEnum::IPBindFailed,
+        NetCtlErrorCode::IpV6Failed => NetworkCommissioningStatusEnum::IPV6Failed,
+        NetCtlErrorCode::Other => NetworkCommissioningStatusEnum::UnknownError,
+        NetCtlErrorCode::Busy | NetCtlErrorCode::Unsupported => return None,
+    })
+}
+
+/// `err` as the IM status to answer with, where no networking status can be given.
+///
+/// Not a `From`, because `ScanNetworks` and `ConnectNetwork` have to answer with the
+/// networking status if there is one. See [`net_ctl_failure`].
+fn net_ctl_im_failure(err: NetCtlError) -> DmError {
+    let status = match err.code() {
+        NetCtlErrorCode::Busy => ImStatusErrorCode::Busy,
+        NetCtlErrorCode::Unsupported => ImStatusErrorCode::InvalidAction,
+        _ => ImStatusErrorCode::Failure,
+    };
+
+    err.convert(DmErrorCode::Status(status)).into()
+}
+
+/// As [`networks_failure`], for the network controller.
+#[inline(never)]
+fn net_ctl_failure(err: NetCtlError) -> Result<NetworkCommissioningStatusEnum, DmError> {
+    match net_ctl_status(err.code()) {
+        Some(status) => Ok(status),
+        None => Err(net_ctl_im_failure(err)),
+    }
+}
+
 impl NetworkCommissioningStatusMap for NetworkCommissioningStatusEnum {
     /// Map the result of a network storage operation to a `NetworkCommissioningStatusEnum` if the operation
     /// failed, or return the index of the network if it succeeded.
@@ -329,13 +419,9 @@ impl NetworkCommissioningStatusMap for NetworkCommissioningStatusEnum {
     fn map_ctl<T>(
         result: Result<T, NetCtlError>,
     ) -> Result<(NetworkCommissioningStatusEnum, Option<i32>, Option<T>), DmError> {
-        if let Some((status, err_code)) = NetworkCommissioningStatusEnum::map_ctl_status(&result) {
-            Ok((status, err_code, result.ok()))
-        } else {
-            match result {
-                Err(NetCtlError::Other(e)) => Err(e.into()),
-                _ => unreachable!(),
-            }
+        match result {
+            Ok(value) => Ok((NetworkCommissioningStatusEnum::Success, None, Some(value))),
+            Err(err) => net_ctl_failure(err).map(|status| (status, None, None)),
         }
     }
 
@@ -346,25 +432,7 @@ impl NetworkCommissioningStatusMap for NetworkCommissioningStatusEnum {
     ) -> Option<(NetworkCommissioningStatusEnum, Option<i32>)> {
         match result {
             Ok(_) => Some((NetworkCommissioningStatusEnum::Success, None)),
-            Err(NetCtlError::UnsupportedSecurity) => {
-                Some((NetworkCommissioningStatusEnum::UnsupportedSecurity, None))
-            }
-            Err(NetCtlError::AuthFailure) => {
-                Some((NetworkCommissioningStatusEnum::AuthFailure, None))
-            }
-            Err(NetCtlError::IpBindFailed) => {
-                Some((NetworkCommissioningStatusEnum::IPBindFailed, None))
-            }
-            Err(NetCtlError::IpV6Failed) => {
-                Some((NetworkCommissioningStatusEnum::IPV6Failed, None))
-            }
-            Err(NetCtlError::OtherConnectionFailure) => {
-                Some((NetworkCommissioningStatusEnum::OtherConnectionFailure, None))
-            }
-            Err(NetCtlError::NetworkNotFound) => {
-                Some((NetworkCommissioningStatusEnum::NetworkNotFound, None))
-            }
-            Err(NetCtlError::Other(_)) => None,
+            Err(err) => net_ctl_status(err.code()).map(|status| (status, None)),
         }
     }
 
@@ -417,16 +485,19 @@ pub trait NetCtl: MaybeSendSync {
         30
     }
 
-    /// Return the supported WiFi bands for the implementation in the provided closure
+    /// Call the provided function for each supported WiFi band, until it returns
+    /// `ControlFlow::Break`
     ///
     /// Default implementation returns 2.4GHz band only
     ///
     /// NOTE: This method is only relevant when `net_type` is `NetworkType::Wifi`
-    fn supported_wifi_bands<F>(&self, mut f: F) -> Result<(), Error>
+    fn supported_wifi_bands<F>(&self, mut f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(WiFiBandEnum) -> Result<(), Error>,
+        F: FnMut(WiFiBandEnum) -> ControlFlow<()>,
     {
-        f(WiFiBandEnum::V2G4)
+        let _ = f(WiFiBandEnum::V2G4);
+
+        Ok(())
     }
 
     /// Return the supported Thread features for the implementation
@@ -452,17 +523,19 @@ pub trait NetCtl: MaybeSendSync {
     /// `true` asks the owner of the radio to bring the interface up now, if it is not up yet.
     /// `false` tells it that the interface is no longer used, so it may bring the radio down.
     ///
-    /// Default implementation accepts `true` and refuses `false` with `ErrorCode::InvalidAction`,
-    /// i.e. the interface cannot be disabled.
-    fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
+    /// Default implementation accepts `true` and refuses `false` with
+    /// `NetCtlErrorCode::Unsupported`, i.e. the interface cannot be disabled.
+    fn set_enabled(&self, enabled: bool) -> Result<(), NetCtlError> {
         if enabled {
             Ok(())
         } else {
-            Err(ErrorCode::InvalidAction.into())
+            Err(NetCtlErrorCode::Unsupported.into())
         }
     }
 
     /// Scan for networks and call the provided function for each network found
+    ///
+    /// Once the function returns `ControlFlow::Break`, the scan has to end, with `Ok(())`.
     ///
     /// The networks should be reported in decreasing RSSI order (decreasing LQI order for Thread),
     /// because the `ScanNetworks` command keeps only the first ones that fit in its response.
@@ -474,7 +547,7 @@ pub trait NetCtl: MaybeSendSync {
         f: F,
     ) -> impl Future<Output = Result<(), NetCtlError>> + MaybeSend
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend;
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend;
 
     /// Connect to the network with the given credentials
     ///
@@ -510,9 +583,9 @@ where
         (*self).scan_max_time_seconds()
     }
 
-    fn supported_wifi_bands<F>(&self, f: F) -> Result<(), Error>
+    fn supported_wifi_bands<F>(&self, f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(WiFiBandEnum) -> Result<(), Error>,
+        F: FnMut(WiFiBandEnum) -> ControlFlow<()>,
     {
         (*self).supported_wifi_bands(f)
     }
@@ -525,13 +598,13 @@ where
         (*self).thread_version()
     }
 
-    fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&self, enabled: bool) -> Result<(), NetCtlError> {
         (*self).set_enabled(enabled)
     }
 
     fn scan<F>(&self, network: Option<&[u8]>, f: F) -> impl Future<Output = Result<(), NetCtlError>>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         (*self).scan(network, f)
     }
@@ -546,37 +619,40 @@ pub trait NetCtlStatus {
     /// Return the networking status of the last scan or connect operation
     ///
     /// For `NetworkType::Ethernet` this method should always return `Ok(None)`
-    fn last_networking_status(&self) -> Result<Option<NetworkCommissioningStatusEnum>, Error>;
+    fn last_networking_status(&self)
+        -> Result<Option<NetworkCommissioningStatusEnum>, NetCtlError>;
 
     /// Return the network ID of the last connect operation
     ///
     /// For `NetworkType::Ethernet` this method should always return `Ok(None)`
-    fn last_network_id<F, R>(&self, f: F) -> Result<R, Error>
+    fn last_network_id<F, R>(&self, f: F) -> Result<R, NetCtlError>
     where
-        F: FnOnce(Option<&[u8]>) -> Result<R, Error>;
+        F: FnOnce(Option<&[u8]>) -> R;
 
     /// Return the error value of the last connect operation
     ///
     /// For `NetworkType::Ethernet` this method should always return `Ok(None)`
-    fn last_connect_error_value(&self) -> Result<Option<i32>, Error>;
+    fn last_connect_error_value(&self) -> Result<Option<i32>, NetCtlError>;
 }
 
 impl<T> NetCtlStatus for &T
 where
     T: NetCtlStatus,
 {
-    fn last_networking_status(&self) -> Result<Option<NetworkCommissioningStatusEnum>, Error> {
+    fn last_networking_status(
+        &self,
+    ) -> Result<Option<NetworkCommissioningStatusEnum>, NetCtlError> {
         (*self).last_networking_status()
     }
 
-    fn last_network_id<F, R>(&self, f: F) -> Result<R, Error>
+    fn last_network_id<F, R>(&self, f: F) -> Result<R, NetCtlError>
     where
-        F: FnOnce(Option<&[u8]>) -> Result<R, Error>,
+        F: FnOnce(Option<&[u8]>) -> R,
     {
         (*self).last_network_id(f)
     }
 
-    fn last_connect_error_value(&self) -> Result<Option<i32>, Error> {
+    fn last_connect_error_value(&self) -> Result<Option<i32>, NetCtlError> {
         (*self).last_connect_error_value()
     }
 }
@@ -1019,15 +1095,14 @@ where
 
         let mut buf = [0u8; MAX_CREDS_SIZE];
 
-        let result = WirelessMgr::new(&self.networks, &self.net_ctl, &mut buf, on_connection)
+        WirelessMgr::new(&self.networks, &self.net_ctl, &mut buf, on_connection)
             .run()
-            .await;
+            .await
+            .map_err(|e| {
+                error!("The connection manager failed: {:?}", e);
 
-        if let Err(e) = &result {
-            error!("The connection manager failed: {:?}", e);
-        }
-
-        Ok(result?)
+                e.convert(RunErrorCode::Failed).into()
+            })
     }
 
     fn max_networks(&self, _ctx: impl ReadContext) -> impl Future<Output = Result<u8, DmError>> {
@@ -1063,38 +1138,47 @@ where
         ready(match builder {
             ArrayAttributeRead::ReadAll(builder) => builder.with(|builder| {
                 let mut builder = Some(builder);
+                let mut written = Ok(());
 
-                self.net_ctl.supported_wifi_bands(|band| {
-                    builder = Some(unwrap!(builder.take()).push(&band)?);
+                self.net_ctl
+                    .supported_wifi_bands(|band| {
+                        // Gone once a push failed
+                        match builder.take().map(|builder| builder.push(&band)) {
+                            Some(Ok(next)) => {
+                                builder = Some(next);
+                                return ControlFlow::Continue(());
+                            }
+                            Some(Err(e)) => written = Err(e),
+                            None => (),
+                        }
 
-                    Ok(())
-                })?;
+                        ControlFlow::Break(())
+                    })
+                    .map_err(net_ctl_im_failure)?;
+
+                written?;
 
                 Ok(unwrap!(builder.take()).end()?)
             }),
             ArrayAttributeRead::ReadOne(index, builder) => {
                 let mut current = 0;
-                let mut builder = Some(builder);
-                let mut parent = None;
+                let mut found = None;
 
-                match self.net_ctl.supported_wifi_bands(|band| {
-                    if current == index {
-                        parent = Some(unwrap!(builder.take()).set(&band)?);
-                    }
-
-                    current += 1;
-
-                    Ok(())
-                }) {
-                    Err(e) => Err(e.into()),
-                    Ok(()) => {
-                        if let Some(parent) = parent {
-                            Ok(parent)
+                self.net_ctl
+                    .supported_wifi_bands(|band| {
+                        if current == index {
+                            found = Some(band);
+                            ControlFlow::Break(())
                         } else {
-                            Err(ImStatusErrorCode::ConstraintError.into())
+                            current += 1;
+                            ControlFlow::Continue(())
                         }
-                    }
-                }
+                    })
+                    .map_err(net_ctl_im_failure)
+                    .and_then(|()| match found {
+                        Some(band) => Ok(builder.set(&band)?),
+                        None => Err(ImStatusErrorCode::ConstraintError.into()),
+                    })
             }
             ArrayAttributeRead::ReadNone(builder) => builder.end().map_err(Into::into),
         })
@@ -1122,13 +1206,13 @@ where
         // which records the last operation and stays `Success` even after the
         // link has since dropped.
         let connected = |network_id: &[u8]| -> Result<bool, DmError> {
-            if !self.wireless_diag.connected()? {
+            if !self.wireless_diag.connected().map_err(net_ctl_im_failure)? {
                 return Ok(false);
             }
 
-            Ok(self
-                .net_ctl
-                .last_network_id(|last| Ok(last == Some(network_id)))?)
+            self.net_ctl
+                .last_network_id(|last| last == Some(network_id))
+                .map_err(net_ctl_im_failure)
         };
 
         ready(self.networks.access(|networks| match builder {
@@ -1223,7 +1307,10 @@ where
                 return Ok(Nullable::none());
             }
 
-            Ok(Nullable::new(self.net_ctl.last_networking_status()?))
+            self.net_ctl
+                .last_networking_status()
+                .map(Nullable::new)
+                .map_err(net_ctl_im_failure)
         })())
     }
 
@@ -1237,13 +1324,15 @@ where
                 return builder.null().map_err(Into::into);
             }
 
-            Ok(self.net_ctl.last_network_id(|network_id| {
-                if let Some(network_id) = network_id {
-                    Ok(builder.non_null()?.set(Octets::new(network_id))?)
-                } else {
-                    Ok(builder.null()?)
-                }
-            })?)
+            self.net_ctl
+                .last_network_id(|network_id| {
+                    if let Some(network_id) = network_id {
+                        Ok(builder.non_null()?.set(Octets::new(network_id))?)
+                    } else {
+                        Ok(builder.null()?)
+                    }
+                })
+                .map_err(net_ctl_im_failure)?
         })())
     }
 
@@ -1256,7 +1345,10 @@ where
                 return Ok(Nullable::none());
             }
 
-            Ok(Nullable::new(self.net_ctl.last_connect_error_value()?))
+            self.net_ctl
+                .last_connect_error_value()
+                .map(Nullable::new)
+                .map_err(net_ctl_im_failure)
         })())
     }
 
@@ -1266,7 +1358,9 @@ where
         value: bool,
     ) -> Result<(), DmError> {
         // Refused here if the interface cannot be disabled
-        self.net_ctl.set_enabled(value)?;
+        self.net_ctl
+            .set_enabled(value)
+            .map_err(net_ctl_im_failure)?;
 
         let mut persist = Persist::new(ctx.kv());
 
@@ -1304,46 +1398,43 @@ where
                 let mut array_builder = None;
                 let mut skipped = 0;
 
-                // The SSID field means nothing on Thread and is ignored
-                let (status, _, _) = NetworkCommissioningStatusEnum::map_ctl(
-                    self.net_ctl
-                        .scan(None, |network| {
-                            let mut abuilder = if let Some(builder) = builder.take() {
-                                builder
-                                    .networking_status(NetworkCommissioningStatusEnum::Success)?
-                                    .debug_text(None)?
-                                    .wi_fi_scan_results()?
-                                    .none()
-                                    .thread_scan_results()?
-                                    .some()?
-                            } else {
-                                unwrap!(array_builder.take())
-                            };
+                let write = |network: &NetworkScanInfo| {
+                    let mut abuilder = if let Some(builder) = builder.take() {
+                        builder
+                            .networking_status(NetworkCommissioningStatusEnum::Success)?
+                            .debug_text(None)?
+                            .wi_fi_scan_results()?
+                            .none()
+                            .thread_scan_results()?
+                            .some()?
+                    } else {
+                        unwrap!(array_builder.take())
+                    };
 
-                            // Skip all results after the first one that does not fit,
-                            // as they are weaker
-                            if skipped > 0
-                                || !push_scan_result(&mut abuilder, |parent| {
-                                    network.thread_read_into(
-                                        ThreadInterfaceScanResultStructBuilder::new(
-                                            parent,
-                                            &TLVTag::Anonymous,
-                                        )?,
-                                    )?;
-
-                                    Ok(())
-                                })?
-                            {
-                                skipped += 1;
-                            }
-
-                            array_builder = Some(abuilder);
+                    // Skip all results after the first one that does not fit,
+                    // as they are weaker
+                    if skipped > 0
+                        || !push_scan_result(&mut abuilder, |parent| {
+                            network.thread_read_into(
+                                ThreadInterfaceScanResultStructBuilder::new(
+                                    parent,
+                                    &TLVTag::Anonymous,
+                                )?,
+                            )?;
 
                             Ok(())
-                        })
-                        .await
-                        .map(|_| 0),
-                )?;
+                        })?
+                    {
+                        skipped += 1;
+                    }
+
+                    array_builder = Some(abuilder);
+
+                    Ok(())
+                };
+
+                // The SSID field means nothing on Thread and is ignored
+                let status = scan_into(&self.net_ctl, None, write).await?;
 
                 if skipped > 0 {
                     info!("{} scan results did not fit in the response", skipped);
@@ -1363,6 +1454,8 @@ where
                         .end()?
                         .end()?)
                 } else {
+                    check_scanned(status)?;
+
                     Ok(unwrap!(array_builder.take()).end()?.end()?)
                 }
             }
@@ -1371,52 +1464,46 @@ where
                 let mut array_builder = None;
                 let mut skipped = 0;
 
+                let write = |network: &NetworkScanInfo| {
+                    let mut abuilder = if let Some(builder) = builder.take() {
+                        builder
+                            .networking_status(NetworkCommissioningStatusEnum::Success)?
+                            .debug_text(None)?
+                            .wi_fi_scan_results()?
+                            .some()?
+                    } else {
+                        unwrap!(array_builder.take())
+                    };
+
+                    // Skip all results after the first one that does not fit,
+                    // as they are weaker
+                    if skipped > 0
+                        || !push_scan_result(&mut abuilder, |parent| {
+                            network.wifi_read_into(WiFiInterfaceScanResultStructBuilder::new(
+                                parent,
+                                &TLVTag::Anonymous,
+                            )?)?;
+
+                            Ok(())
+                        })?
+                    {
+                        skipped += 1;
+                    }
+
+                    array_builder = Some(abuilder);
+
+                    Ok(())
+                };
+
                 // An empty SSID asks for an undirected scan, like a null one
-                let (status, _, _) = NetworkCommissioningStatusEnum::map_ctl(
-                    self.net_ctl
-                        .scan(
-                            request
-                                .ssid()?
-                                .as_ref()
-                                .and_then(|ssid| ssid.as_opt_ref())
-                                .map(|ssid| ssid.0)
-                                .filter(|ssid| !ssid.is_empty()),
-                            |network| {
-                                let mut abuilder = if let Some(builder) = builder.take() {
-                                    builder
-                                        .networking_status(NetworkCommissioningStatusEnum::Success)?
-                                        .debug_text(None)?
-                                        .wi_fi_scan_results()?
-                                        .some()?
-                                } else {
-                                    unwrap!(array_builder.take())
-                                };
+                let ssid = request
+                    .ssid()?
+                    .as_ref()
+                    .and_then(|ssid| ssid.as_opt_ref())
+                    .map(|ssid| ssid.0)
+                    .filter(|ssid| !ssid.is_empty());
 
-                                // Skip all results after the first one that does not fit,
-                                // as they are weaker
-                                if skipped > 0
-                                    || !push_scan_result(&mut abuilder, |parent| {
-                                        network.wifi_read_into(
-                                            WiFiInterfaceScanResultStructBuilder::new(
-                                                parent,
-                                                &TLVTag::Anonymous,
-                                            )?,
-                                        )?;
-
-                                        Ok(())
-                                    })?
-                                {
-                                    skipped += 1;
-                                }
-
-                                array_builder = Some(abuilder);
-
-                                Ok(())
-                            },
-                        )
-                        .await
-                        .map(|_| 0),
-                )?;
+                let status = scan_into(&self.net_ctl, ssid, write).await?;
 
                 if skipped > 0 {
                     info!("{} scan results did not fit in the response", skipped);
@@ -1436,6 +1523,8 @@ where
                         .none()
                         .end()?)
                 } else {
+                    check_scanned(status)?;
+
                     Ok(unwrap!(array_builder.take())
                         .end()?
                         .thread_scan_results()?
@@ -1752,6 +1841,54 @@ impl<N, T> defmt::Format for NetCommHandler<'_, N, T> {
     }
 }
 
+/// Scan for networks, and write each one found with `write`.
+///
+/// Returns the networking status of the scan. Fails if `write` does, which also
+/// ends the scan, or if the outcome of the scan is not a networking status.
+async fn scan_into<T, F>(
+    net_ctl: &T,
+    network: Option<&[u8]>,
+    mut write: F,
+) -> Result<NetworkCommissioningStatusEnum, DmError>
+where
+    T: NetCtl,
+    F: FnMut(&NetworkScanInfo) -> Result<(), DmError> + MaybeSend,
+{
+    let mut written = Ok(());
+
+    let result = net_ctl
+        .scan(network, |network| {
+            // `write` must not run again after it failed
+            if written.is_ok() {
+                written = write(network);
+            }
+
+            if written.is_ok() {
+                ControlFlow::Continue(())
+            } else {
+                ControlFlow::Break(())
+            }
+        })
+        .await;
+
+    written?;
+
+    let (status, _, _) = NetworkCommissioningStatusEnum::map_ctl(result)?;
+
+    Ok(status)
+}
+
+/// Fail if the scan failed after the first networks were already reported: the
+/// response up to them says `Success`, so only the status of the command is left to
+/// tell the failure with.
+fn check_scanned(status: NetworkCommissioningStatusEnum) -> Result<(), DmError> {
+    if matches!(status, NetworkCommissioningStatusEnum::Success) {
+        Ok(())
+    } else {
+        Err(ImStatusErrorCode::Failure.into())
+    }
+}
+
 /// Write one scan result into the array of a `ScanNetworksResponse` with `f`.
 ///
 /// If the result does not fit, remove what `f` wrote and return `false`.
@@ -1777,6 +1914,7 @@ where
 #[cfg(test)]
 mod tests {
     use crate::tlv::{TLVElement, TLVWriteParent};
+    use crate::utils::futures::block_on;
     use crate::utils::storage::WriteBuf;
 
     use super::*;
@@ -1859,6 +1997,116 @@ mod tests {
         assert_eq!(scan_results(fits(4) - 1).0, 3);
         // The third result takes some of the reserved space
         assert_eq!(scan_results(fits(3) - 1).0, 2);
+    }
+
+    /// Reports the `SSIDS` networks, and then ends with `result`.
+    struct ScanningNetCtl {
+        /// Report the other networks too, after the callback has ended the scan
+        ignores_break: bool,
+        result: Result<(), NetCtlErrorCode>,
+    }
+
+    impl NetCtl for ScanningNetCtl {
+        fn net_type(&self) -> NetworkType {
+            NetworkType::Wifi
+        }
+
+        async fn scan<F>(&self, _network: Option<&[u8]>, mut f: F) -> Result<(), NetCtlError>
+        where
+            F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
+        {
+            for ssid in SSIDS {
+                let end = f(&NetworkScanInfo::Wifi {
+                    security: WiFiSecurityBitmap::WPA_2_PERSONAL,
+                    ssid,
+                    bssid: &[1, 2, 3, 4, 5, 6],
+                    channel: 6,
+                    band: WiFiBandEnum::V2G4,
+                    rssi: -50,
+                });
+
+                if end.is_break() && !self.ignores_break {
+                    return Ok(());
+                }
+            }
+
+            Ok(self.result?)
+        }
+
+        async fn connect(&self, _creds: &WirelessCreds<'_>) -> Result<(), NetCtlError> {
+            Ok(())
+        }
+    }
+
+    /// Scan with a controller that ends with `result`, and with a `write` that fails
+    /// at the network number `fails_at`. Also returns how many networks were written.
+    fn scan(
+        result: Result<(), NetCtlErrorCode>,
+        ignores_break: bool,
+        fails_at: usize,
+    ) -> (Result<NetworkCommissioningStatusEnum, DmErrorCode>, usize) {
+        let net_ctl = ScanningNetCtl {
+            ignores_break,
+            result,
+        };
+
+        let mut count = 0;
+
+        let result = block_on(scan_into(&net_ctl, None, |_| {
+            count += 1;
+
+            if count == fails_at {
+                Err(DmErrorCode::TlvNoSpace.into())
+            } else {
+                Ok(())
+            }
+        }));
+
+        (result.map_err(|e| e.code()), count)
+    }
+
+    #[test]
+    fn a_failed_write_ends_the_scan() {
+        let failed = Err(DmErrorCode::TlvNoSpace);
+
+        assert_eq!(scan(Ok(()), false, 2), (failed, 2));
+        // Also with a controller that goes on regardless, or fails later
+        assert_eq!(scan(Ok(()), true, 2), (failed, 2));
+        assert_eq!(scan(Err(NetCtlErrorCode::Busy), true, 2), (failed, 2));
+    }
+
+    #[test]
+    fn a_scan_ends_with_a_networking_status_if_there_is_one() {
+        for (code, status) in [
+            (
+                NetCtlErrorCode::NetworkNotFound,
+                NetworkCommissioningStatusEnum::NetworkNotFound,
+            ),
+            (
+                NetCtlErrorCode::Other,
+                NetworkCommissioningStatusEnum::UnknownError,
+            ),
+        ] {
+            assert_eq!(scan(Err(code), false, 0), (Ok(status), SSIDS.len()));
+            assert!(check_scanned(status).is_err());
+        }
+
+        for (code, status) in [
+            (NetCtlErrorCode::Busy, ImStatusErrorCode::Busy),
+            (
+                NetCtlErrorCode::Unsupported,
+                ImStatusErrorCode::InvalidAction,
+            ),
+        ] {
+            assert_eq!(
+                scan(Err(code), false, 0),
+                (Err(DmErrorCode::Status(status)), SSIDS.len())
+            );
+        }
+
+        let success = NetworkCommissioningStatusEnum::Success;
+        assert_eq!(scan(Ok(()), false, 0), (Ok(success), SSIDS.len()));
+        assert!(check_scanned(success).is_ok());
     }
 
     #[test]

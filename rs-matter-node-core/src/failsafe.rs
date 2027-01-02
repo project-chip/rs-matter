@@ -2496,7 +2496,6 @@ mod tests {
         use crate::fabric::{FabricError, FabricErrorCode};
 
         use crate::dm::{DmError, DmErrorCode};
-        use crate::error::ErrorCode;
         use crate::fabric::FABRIC_ERROR_CODES;
         use crate::im::ImStatusErrorCode;
 
@@ -2510,32 +2509,54 @@ mod tests {
         }
 
         #[test]
-        fn dm_error_has_the_status_of_the_legacy_code() {
-            let codes = [
-                FailSafeErrorCode::FailSafeRequired,
-                FailSafeErrorCode::Busy,
-                FailSafeErrorCode::InvalidAuthentication,
-                FailSafeErrorCode::ArmedForOtherFabric,
-                FailSafeErrorCode::OutOfSequence,
-                FailSafeErrorCode::MissingCsr,
-                FailSafeErrorCode::InvalidRootCert,
-                FailSafeErrorCode::InvalidNoc,
-                FailSafeErrorCode::InvalidPublicKey,
-                FailSafeErrorCode::FabricConflict,
-                FailSafeErrorCode::InvalidAdminSubject,
-                FailSafeErrorCode::InvalidCert,
-                FailSafeErrorCode::Crypto,
-            ]
-            .into_iter()
-            .chain(FABRIC_ERROR_CODES.map(FailSafeErrorCode::Fabric));
+        fn statuses_for_the_peer() {
+            let status = |code: FailSafeErrorCode| DmError::from(FailSafeError::from(code)).code();
 
-            for code in codes {
-                let status = ImStatusErrorCode::from(ErrorCode::from(code));
+            for (code, expected) in [
+                (
+                    FailSafeErrorCode::FailSafeRequired,
+                    ImStatusErrorCode::FailSafeRequired,
+                ),
+                (FailSafeErrorCode::Busy, ImStatusErrorCode::Busy),
+                (
+                    FailSafeErrorCode::InvalidAuthentication,
+                    ImStatusErrorCode::Failure,
+                ),
+                (
+                    FailSafeErrorCode::ArmedForOtherFabric,
+                    ImStatusErrorCode::Failure,
+                ),
+                (
+                    FailSafeErrorCode::OutOfSequence,
+                    ImStatusErrorCode::ConstraintError,
+                ),
+                (FailSafeErrorCode::MissingCsr, ImStatusErrorCode::Failure),
+                (
+                    FailSafeErrorCode::InvalidRootCert,
+                    ImStatusErrorCode::InvalidCommand,
+                ),
+                (FailSafeErrorCode::InvalidNoc, ImStatusErrorCode::Failure),
+                (
+                    FailSafeErrorCode::InvalidPublicKey,
+                    ImStatusErrorCode::Failure,
+                ),
+                (
+                    FailSafeErrorCode::FabricConflict,
+                    ImStatusErrorCode::Failure,
+                ),
+                (
+                    FailSafeErrorCode::InvalidAdminSubject,
+                    ImStatusErrorCode::Failure,
+                ),
+                (FailSafeErrorCode::InvalidCert, ImStatusErrorCode::Failure),
+                (FailSafeErrorCode::Crypto, ImStatusErrorCode::Failure),
+            ] {
+                assert_eq!(status(code), DmErrorCode::Status(expected));
+            }
 
-                assert_eq!(
-                    DmError::from(FailSafeError::from(code)).code(),
-                    DmErrorCode::Status(status)
-                );
+            // A fabric error has the same status with and without the fail-safe
+            for code in FABRIC_ERROR_CODES {
+                assert_eq!(status(FailSafeErrorCode::Fabric(code)), code.into());
             }
         }
 

@@ -44,6 +44,7 @@ use core::future::Future;
 use core::mem::size_of_val;
 #[cfg(target_os = "none")]
 use core::mem::MaybeUninit;
+use core::ops::ControlFlow;
 
 // Logging - `defmt` for embedded targets, `log` for others
 #[cfg(target_os = "none")]
@@ -681,7 +682,7 @@ impl NetCtl for FakeWifi {
         _f: F,
     ) -> impl Future<Output = Result<(), NetCtlError>>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         core::future::pending()
     }

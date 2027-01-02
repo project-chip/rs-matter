@@ -471,7 +471,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         if let Some(level) = level {
             match self.hooks.set_device_level(level) {
                 Ok(current_level) => self.set_current_level(current_level),
-                Err(_) => error!("Failed to set the device to the startup level."),
+                Err(err) => error!("Failed to set the device to the startup level: {:?}", err),
             }
         }
     }
@@ -552,10 +552,7 @@ impl<'a, H: LevelControlHooks, OH: OnOffHooks> LevelControlHandler<'a, H, OH> {
         // Store the previous current level before updating, for quiet reporting logic.
         state.previous_current_level = self.current_level();
         let current_level = match set_device {
-            true => self
-                .hooks
-                .set_device_level(level)
-                .map_err(|_| ImStatusErrorCode::Failure)?,
+            true => self.hooks.set_device_level(level)?,
             false => Some(level),
         };
         self.set_current_level(current_level);
@@ -1763,12 +1760,13 @@ pub trait LevelControlHooks: MaybeSendSync {
 
     /// Implements the business logic for setting the level of the device.
     /// Returns the level the device was set to.
-    /// If this method returns Err, the `LevelControlHandler` will represent this as an error with `ImStatusCode` of `Failure`.
+    ///
+    /// An error ends the transition and is only logged: the client is not told, as its
+    /// command is answered when the transition starts. `CurrentLevel` stays what it was.
     ///
     /// The handler owns and persists the `CurrentLevel` attribute; this is the only
     /// responsibility of this method. On startup, it is called with the restored level.
-    #[allow(clippy::result_unit_err)]
-    fn set_device_level(&self, level: u8) -> Result<Option<u8>, ()>;
+    fn set_device_level(&self, level: u8) -> Result<Option<u8>, DmError>;
 
     /// Background task for out-of-band notifications to the handler.
     ///
@@ -1803,7 +1801,7 @@ where
     const CURRENT_LEVEL: Option<u8> = T::CURRENT_LEVEL;
     const PERSIST_DELAY_MS: u32 = T::PERSIST_DELAY_MS;
 
-    fn set_device_level(&self, level: u8) -> Result<Option<u8>, ()> {
+    fn set_device_level(&self, level: u8) -> Result<Option<u8>, DmError> {
         (*self).set_device_level(level)
     }
 
@@ -1897,7 +1895,7 @@ pub mod test {
     use crate::dm::clusters::app::level_control::{
         AttributeId, CommandId, Feature, LevelControlHooks, FULL_CLUSTER,
     };
-    use crate::dm::Cluster;
+    use crate::dm::{Cluster, DmError};
     use crate::with;
 
     pub struct TestLevelControlDeviceLogic;
@@ -1945,7 +1943,7 @@ pub mod test {
         // Tests restart the device right after a change, so persist at once.
         const PERSIST_DELAY_MS: u32 = 0;
 
-        fn set_device_level(&self, level: u8) -> Result<Option<u8>, ()> {
+        fn set_device_level(&self, level: u8) -> Result<Option<u8>, DmError> {
             // This is where business logic is implemented to physically change the level of the device.
             info!("TestLevelControlDeviceLogic: setting level to {}", level);
             Ok(Some(level))

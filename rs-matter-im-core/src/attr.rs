@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -324,11 +324,12 @@ impl<'a> ReportDataResp<'a> {
     ///
     /// - **`Ok(T)`** — `AttrResp::Data` entry; the embedded `data` is
     ///   decoded via `FromTLV` into `T`.
-    /// - **`Err(_)`** — `AttrResp::Status` entry; the `ImStatusCode`
-    ///   becomes an [`ImErrorCode::Status`](crate::ImErrorCode::Status). This catches access-check failures
-    ///   (`UnsupportedAccess`, …) and `Unsupported{Endpoint,Cluster,Attribute}`
-    ///   uniformly — the peer echoes the requested path on status, so
-    ///   the filter still matches those entries.
+    /// - **`Err(_)`** — `AttrResp::Status` entry; the status becomes an
+    ///   [`ImErrorCode::Status`](crate::ImErrorCode::Status), or one of
+    ///   `ImErrorCode::ClusterSpecific..`, as in [`Status::result`]. This
+    ///   catches access-check failures (`UnsupportedAccess`, …) and
+    ///   `Unsupported{Endpoint,Cluster,Attribute}` uniformly — the peer echoes
+    ///   the requested path on status, so the filter still matches those entries.
     /// - Entries with non-matching cluster/attr are silently skipped.
     /// - Entries with an absent endpoint in the path are skipped
     ///   (would indicate a malformed report).
@@ -376,7 +377,7 @@ where
                 return None;
             }
             let endpoint = s.path.endpoint?;
-            Some((endpoint, Err(ImError::for_status(s.status.status))))
+            Some((endpoint, Err(ImError::for_status(s.status))))
         }
     }
 }
@@ -526,6 +527,13 @@ mod tests {
         ))
         .to_tlv(&TLVTag::Anonymous, &mut *wb)
         .unwrap();
+        AttrResp::from(AttrStatus::new(
+            attr_path(3, 6, 0),
+            ImStatusErrorCode::Failure.into(),
+            NonZeroU8::new(2),
+        ))
+        .to_tlv(&TLVTag::Anonymous, &mut *wb)
+        .unwrap();
         // Different attribute: filtered out
         AttrResp::from(AttrData::new(
             None,
@@ -578,7 +586,7 @@ mod tests {
 
         let resp = ReportDataResp::from_tlv(&TLVElement::new(wb.as_slice())).unwrap();
         assert_eq!(resp.subscription_id, Some(0x1234));
-        assert_eq!(resp.attr_reports.as_ref().unwrap().iter().count(), 4);
+        assert_eq!(resp.attr_reports.as_ref().unwrap().iter().count(), 5);
         assert!(resp.event_reports.is_none());
         assert_eq!(resp.more_chunks, Some(true));
         assert_eq!(resp.suppress_response, Some(true));
@@ -594,6 +602,9 @@ mod tests {
             value.unwrap_err().code(),
             ImErrorCode::Status(ImStatusErrorCode::UnsupportedAccess)
         );
+        let (endpoint, value) = attrs.next().unwrap();
+        assert_eq!(endpoint, 3);
+        assert_eq!(value.unwrap_err().code(), ImErrorCode::ClusterSpecific02);
         assert!(attrs.next().is_none());
         drop(attrs);
 

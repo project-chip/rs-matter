@@ -50,7 +50,8 @@
 //!
 //! # Scope of v1
 //!
-//! * Full validation, allocation, modification, deallocation,
+//! * Validation (see [`PushAvStreamHooks`] for what is left to the
+//!   application), allocation, modification, deallocation,
 //!   set-status, manually-trigger, find of push transport
 //!   connections.
 //! * `SupportedFormats` advertises the `(ContainerFormat, IngestMethod)`
@@ -71,13 +72,17 @@
 //!   neither feature in [`Self::CLUSTER`]; build a custom `Cluster`
 //!   value if you need them.
 
+use core::ops::RangeInclusive;
+
 use crate::dm::FabricIndex;
 use crate::dm::{
     ArrayAttributeRead, Cluster, Dataver, DmError, EndptId, EventEmitter, HandlerContext,
     InvokeContext, LifecycleOp, ReadContext, RunError,
 };
 use crate::im::ImStatusErrorCode;
-use crate::tlv::{TLVBuilderParent, TLVElement, TLVSequence, TLVTag, ToTLV};
+use crate::tlv::{
+    Nullable, TLVArray, TLVBuilderParent, TLVElement, TLVSequence, TLVTag, TlvError, ToTLV,
+};
 use crate::utils::storage::{Vec, WriteBuf};
 use crate::utils::sync::blocking::{CellMutex, Mutex};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Notification};
@@ -95,40 +100,8 @@ use super::super::decl::push_av_stream_transport as decl;
 /// pushes the limit.
 pub const MAX_TRANSPORT_OPTIONS_BYTES: usize = 768;
 
-/// Errors a [`PushAvStreamHooks`] implementation can surface back to
-/// the cluster. Each maps to a Matter cluster-status code (most via
-/// the generic `ErrorCode` set; cluster-specific codes are emitted
-/// directly by the handler from [`Self::CLUSTER`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum PushAvError {
-    /// `FAILURE` — generic hooks-level failure.
-    Failure,
-    /// `NOT_FOUND` — referenced connection ID does not exist.
-    NotFound,
-    /// `RESOURCE_EXHAUSTED` — application cannot accept another
-    /// concurrent push.
-    ResourceExhausted,
-    /// `CONSTRAINT_ERROR` — combination of params is unsupported at
-    /// runtime (e.g. URL host unreachable, codec unavailable on the
-    /// requested stream).
-    DynamicConstraint,
-    /// `INVALID_IN_STATE` — cluster-specific (e.g. trigger before
-    /// allocate).
-    InvalidInState,
-}
-
-impl From<PushAvError> for DmError {
-    fn from(e: PushAvError) -> Self {
-        match e {
-            PushAvError::Failure => ImStatusErrorCode::Failure.into(),
-            PushAvError::NotFound => ImStatusErrorCode::NotFound.into(),
-            PushAvError::ResourceExhausted => ImStatusErrorCode::ResourceExhausted.into(),
-            PushAvError::DynamicConstraint => ImStatusErrorCode::ConstraintError.into(),
-            PushAvError::InvalidInState => ImStatusErrorCode::InvalidInState.into(),
-        }
-    }
-}
+/// The length of the URL that the specification allows.
+const URL_LEN: RangeInclusive<usize> = 13..=2000;
 
 /// One row in the `SupportedFormats` attribute.
 #[derive(Debug, Clone, Copy)]
@@ -166,45 +139,66 @@ pub struct PushAvStreamConfig<'a> {
     pub supported_formats: &'a [SupportedFormat],
 }
 
-/// Application hooks. All spec validation (URL non-empty, stream
-/// reference checks if you wire them up via the cam-av-stream
-/// reference-counting helpers, capacity, fabric scoping) is done by
-/// [`PushAvStreamHandler`] before any of these methods run.
+/// Application hooks.
 ///
-/// Implementors only need to interact with their actual upload
-/// pipeline (open the TLS connection, push CMAF segments, etc.).
+/// Before it calls a hook, [`PushAvStreamHandler`] checks everything that it can tell
+/// from the request and from its connections: the time of the node, the format, the URL,
+/// that no stream or zone is given twice, the capacity, the fabric, and the state of the
+/// connection.
+///
+/// What depends on the other clusters of the camera, or on the upload pipeline, is up to
+/// the hook. The controller gets the status of its error, which can be a status of the
+/// cluster, e.g. `Err(StatusCodeEnum::InvalidZone.into())`. Each hook lists the ones to
+/// use; `FAILURE` is for anything else.
 pub trait PushAvStreamHooks: MaybeSendSync {
     /// Called when a new push connection has been validated and
     /// assigned a stable ID. The implementation should provision the
     /// upload pipeline; returning `Err` aborts the allocation (the
     /// connection is NOT added to `CurrentConnections` and no ID is
     /// returned to the controller).
+    ///
+    /// The status codes of the cluster for what the hook has to check:
+    /// - `InvalidTLSEndpoint`: the TLS endpoint is not provisioned for the fabric, or
+    ///   has no client certificate
+    /// - `InvalidStreamUsage`: the usage is not one of the `StreamUsagePriorities`
+    /// - `InvalidZone`: a motion zone does not exist
+    /// - `InvalidStream`: a video or an audio stream is not allocated
+    /// - `InvalidOptions`: the segment duration is not a multiple of the key frame
+    ///   interval of a video stream
+    /// - `InvalidPreRollLength`: the pre-roll length is not zero, and shorter than the
+    ///   key frame interval of a video stream
+    ///
+    /// The other ones:
+    /// - `DYNAMIC_CONSTRAINT_ERROR`: more motion zones than `MaxZones`
+    /// - `INVALID_IN_STATE`: the camera has to choose a stream, but none is allocated
+    /// - `RESOURCE_EXHAUSTED`: there is no bandwidth left for the connection
     fn on_allocate(
         &self,
         connection_id: u16,
         fabric_index: FabricIndex,
         request: &AllocatePushTransportRequest<'_>,
-    ) -> impl core::future::Future<Output = Result<(), PushAvError>> + MaybeSend;
+    ) -> impl core::future::Future<Output = Result<(), DmError>> + MaybeSend;
 
     /// Called when a controller requests `DeallocatePushTransport`
     /// AND the handler has confirmed the connection exists and is
     /// owned by the accessing fabric. On `Err` the row is left in
-    /// place.
+    /// place. `BUSY`: the connection is uploading.
     fn on_deallocate(
         &self,
         _connection_id: u16,
-    ) -> impl core::future::Future<Output = Result<(), PushAvError>> + MaybeSend {
+    ) -> impl core::future::Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
     /// Called on `ModifyPushTransport`. The handler has already
     /// confirmed existence and fabric scoping; on success the stored
-    /// raw options are replaced.
+    /// raw options are replaced. `BUSY`: the connection is uploading. For the
+    /// new options, as for [`Self::on_allocate`].
     fn on_modify(
         &self,
         _connection_id: u16,
         _request: &ModifyPushTransportRequest<'_>,
-    ) -> impl core::future::Future<Output = Result<(), PushAvError>> + MaybeSend {
+    ) -> impl core::future::Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
@@ -218,7 +212,7 @@ pub trait PushAvStreamHooks: MaybeSendSync {
         &self,
         _connection_id: Option<u16>,
         _status: TransportStatusEnum,
-    ) -> impl core::future::Future<Output = Result<(), PushAvError>> + MaybeSend {
+    ) -> impl core::future::Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
@@ -228,13 +222,16 @@ pub trait PushAvStreamHooks: MaybeSendSync {
     /// the optional opaque blob from the spec's `userDefined` field.
     /// On `Ok` the handler emits `PushTransportBegin`; report the push
     /// ending with [`PushAvStreamHandler::transport_stopped`].
+    ///
+    /// - `INVALID_IN_STATE`: a privacy mode of the camera forbids it
+    /// - `BUSY`: the connection is already transmitting
     fn on_manually_trigger(
         &self,
         _connection_id: u16,
         _activation_reason: TriggerActivationReasonEnum,
         _time_control: Option<TransportMotionTriggerTimeControlStruct<'_>>,
         _user_defined: Option<&[u8]>,
-    ) -> impl core::future::Future<Output = Result<(), PushAvError>> + MaybeSend {
+    ) -> impl core::future::Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
@@ -254,14 +251,14 @@ where
         connection_id: u16,
         fabric_index: FabricIndex,
         request: &AllocatePushTransportRequest<'_>,
-    ) -> impl core::future::Future<Output = Result<(), PushAvError>> {
+    ) -> impl core::future::Future<Output = Result<(), DmError>> {
         (*self).on_allocate(connection_id, fabric_index, request)
     }
 
     fn on_deallocate(
         &self,
         connection_id: u16,
-    ) -> impl core::future::Future<Output = Result<(), PushAvError>> {
+    ) -> impl core::future::Future<Output = Result<(), DmError>> {
         (*self).on_deallocate(connection_id)
     }
 
@@ -269,7 +266,7 @@ where
         &self,
         connection_id: u16,
         request: &ModifyPushTransportRequest<'_>,
-    ) -> impl core::future::Future<Output = Result<(), PushAvError>> {
+    ) -> impl core::future::Future<Output = Result<(), DmError>> {
         (*self).on_modify(connection_id, request)
     }
 
@@ -277,7 +274,7 @@ where
         &self,
         connection_id: Option<u16>,
         status: TransportStatusEnum,
-    ) -> impl core::future::Future<Output = Result<(), PushAvError>> {
+    ) -> impl core::future::Future<Output = Result<(), DmError>> {
         (*self).on_set_status(connection_id, status)
     }
 
@@ -287,7 +284,7 @@ where
         activation_reason: TriggerActivationReasonEnum,
         time_control: Option<TransportMotionTriggerTimeControlStruct<'_>>,
         user_defined: Option<&[u8]>,
-    ) -> impl core::future::Future<Output = Result<(), PushAvError>> {
+    ) -> impl core::future::Future<Output = Result<(), DmError>> {
         (*self).on_manually_trigger(connection_id, activation_reason, time_control, user_defined)
     }
 
@@ -544,6 +541,39 @@ where
         })
     }
 
+    /// Check the options of a request, as far as the handler can tell.
+    /// See [`PushAvStreamHooks`] for what it leaves to the hooks.
+    fn check_options(&self, options: &TransportOptionsStruct<'_>) -> Result<(), DmError> {
+        let url = options.url()?;
+        if !URL_LEN.contains(&url.len()) {
+            return Err(ImStatusErrorCode::ConstraintError.into());
+        }
+
+        let container_format = options.container_options()?.container_type()?;
+        let ingest_method = options.ingest_method()?;
+        if !self.config.supported_formats.iter().any(|format| {
+            format.container_format == container_format && format.ingest_method == ingest_method
+        }) {
+            return Err(StatusCodeEnum::InvalidCombination.into());
+        }
+
+        if !is_upload_url(url) {
+            return Err(StatusCodeEnum::InvalidURL.into());
+        }
+
+        if let Some(zones) = options
+            .trigger_options()?
+            .motion_zones()?
+            .and_then(Nullable::into_option)
+        {
+            if any_two(|| zones.iter(), |a, b| Ok(a.zone()? == b.zone()?))? {
+                return Err(ImStatusErrorCode::AlreadyExists.into());
+            }
+        }
+
+        check_streams(options)
+    }
+
     /// Capture `options` (a request-side `TransportOptionsStruct`)
     /// into a fresh raw-TLV buffer.
     fn capture_options(
@@ -679,21 +709,19 @@ where
 
         let options = request.transport_options()?;
 
-        // Spec: URL must be non-empty.
-        let url = options.url()?;
-        if url.is_empty() {
-            return Err(ImStatusErrorCode::ConstraintError.into());
-        }
+        check_time(&ctx)?;
+
+        // Capture raw options before crossing the await boundary so
+        // we don't re-borrow the request after the hook returns. It
+        // also limits their size, and with it the work of the checks.
+        let stored_options = self.capture_options(&options)?;
+        self.check_options(&options)?;
 
         // Capacity.
         let full = self.state.lock(|state| state.connections.len() >= NC);
         if full {
             return Err(ImStatusErrorCode::ResourceExhausted.into());
         }
-
-        // Capture raw options before crossing the await boundary so
-        // we don't re-borrow the request after the hook returns.
-        let stored_options = self.capture_options(&options)?;
 
         let connection_id = self.alloc_id();
         self.hooks
@@ -766,10 +794,7 @@ where
         let connection_id = request.connection_id()?;
         let options = request.transport_options()?;
 
-        let url = options.url()?;
-        if url.is_empty() {
-            return Err(ImStatusErrorCode::ConstraintError.into());
-        }
+        check_time(&ctx)?;
 
         let exists = self.state.lock(|state| {
             state
@@ -781,7 +806,9 @@ where
             return Err(ImStatusErrorCode::NotFound.into());
         }
 
+        // The checks come second: see `handle_allocate_push_transport`
         let stored_options = self.capture_options(&options)?;
+        self.check_options(&options)?;
 
         self.hooks.on_modify(connection_id, &request).await?;
 
@@ -807,6 +834,10 @@ where
         let fab_idx = cmd.fab_idx;
         let connection_id = request.connection_id()?.into_option();
         let status = request.transport_status()?;
+
+        if status == TransportStatusEnum::Active {
+            check_time(&ctx)?;
+        }
 
         // If a specific connection is targeted, validate existence + ownership.
         if let Some(id) = connection_id {
@@ -851,14 +882,37 @@ where
         let time_control = request.time_control()?;
         let user_defined = request.user_defined()?;
 
-        let owned = self.state.lock(|state| {
-            state
+        check_time(&ctx)?;
+
+        let (status, trigger_type) = self.state.lock(|state| {
+            let connection = state
                 .connections
                 .iter()
-                .any(|c| c.connection_id == connection_id && c.fabric_index == fab_idx)
-        });
-        if !owned {
-            return Err(ImStatusErrorCode::NotFound.into());
+                .find(|c| c.connection_id == connection_id && c.fabric_index == fab_idx)
+                .ok_or(ImStatusErrorCode::NotFound)?;
+
+            let options =
+                TransportOptionsStruct::new(TLVElement::new(&connection.transport_options));
+
+            Ok::<_, DmError>((
+                connection.status,
+                options.trigger_options()?.trigger_type()?,
+            ))
+        })?;
+
+        if status == TransportStatusEnum::Inactive {
+            return Err(StatusCodeEnum::InvalidTransportStatus.into());
+        }
+
+        match trigger_type {
+            TransportTriggerTypeEnum::Continuous => {
+                return Err(StatusCodeEnum::InvalidTriggerType.into());
+            }
+            // Only a motion trigger has a time control of its own
+            TransportTriggerTypeEnum::Command if time_control.is_none() => {
+                return Err(ImStatusErrorCode::DynamicConstraintError.into());
+            }
+            _ => (),
         }
 
         self.hooks
@@ -924,6 +978,103 @@ where
     }
 }
 
+/// The time of the events and of the uploads must be known.
+fn check_time(ctx: &impl HandlerContext) -> Result<(), DmError> {
+    if ctx.utc_time().reliable().is_none() {
+        return Err(StatusCodeEnum::InvalidTime.into());
+    }
+
+    Ok(())
+}
+
+/// Whether `url` can be the base of the URLs that the segments are uploaded to: `https`,
+/// with a host, without a query or a fragment, and with a `/` at its end.
+fn is_upload_url(url: &str) -> bool {
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return false;
+    };
+
+    let authority = rest.split('/').next().unwrap_or_default();
+    let host = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
+
+    // `?` and `#` are not among these
+    let allowed = |b: u8| b.is_ascii_alphanumeric() || b"-._~%:/[]@!$&'()*+,;=".contains(&b);
+
+    scheme.eq_ignore_ascii_case("https")
+        && !host.is_empty()
+        && !host.starts_with(':')
+        && rest.ends_with('/')
+        && rest.bytes().all(allowed)
+}
+
+/// Check that there is a stream, and that no two of them have the same name or ID.
+fn check_streams(options: &TransportOptionsStruct<'_>) -> Result<(), DmError> {
+    let video = options.video_streams()?;
+    let audio = options.audio_streams()?;
+
+    // How the clients of revision 1 of the cluster give the streams
+    if options.video_stream_id()?.is_some() || options.audio_stream_id()?.is_some() {
+        return if video.is_some() || audio.is_some() {
+            Err(ImStatusErrorCode::InvalidCommand.into())
+        } else {
+            Ok(())
+        };
+    }
+
+    let video_streams = || video.iter().flat_map(TLVArray::iter);
+    let audio_streams = || audio.iter().flat_map(TLVArray::iter);
+
+    if video_streams().next().is_none() && audio_streams().next().is_none() {
+        return Err(StatusCodeEnum::InvalidStream.into());
+    }
+
+    let mut duplicate = any_two(video_streams, |a, b| {
+        Ok(a.video_stream_name()? == b.video_stream_name()?
+            || a.video_stream_id()? == b.video_stream_id()?)
+    })? || any_two(audio_streams, |a, b| {
+        Ok(a.audio_stream_name()? == b.audio_stream_name()?
+            || a.audio_stream_id()? == b.audio_stream_id()?)
+    })?;
+
+    // The names are those of the tracks, so a video and an audio stream cannot share one
+    for audio in audio_streams() {
+        let audio = audio?;
+
+        for video in video_streams() {
+            duplicate |= audio.audio_stream_name()? == video?.video_stream_name()?;
+        }
+    }
+
+    if duplicate {
+        return Err(StatusCodeEnum::DuplicateStreamValues.into());
+    }
+
+    Ok(())
+}
+
+/// Whether any two of the `items` are the `same`.
+fn any_two<T, I>(
+    items: impl Fn() -> I,
+    same: impl Fn(&T, &T) -> Result<bool, TlvError>,
+) -> Result<bool, TlvError>
+where
+    I: Iterator<Item = Result<T, TlvError>>,
+{
+    for (index, a) in items().enumerate() {
+        let a = a?;
+
+        for b in items().skip(index + 1) {
+            if same(&a, &b?)? {
+                return Ok(true);
+            }
+        }
+    }
+
+    Ok(false)
+}
+
 fn write_supported_format<P: TLVBuilderParent>(
     builder: SupportedFormatStructBuilder<P>,
     f: &SupportedFormat,
@@ -979,11 +1130,11 @@ mod tests {
             _connection_id: u16,
             _fabric_index: FabricIndex,
             _request: &AllocatePushTransportRequest<'_>,
-        ) -> Result<(), PushAvError> {
+        ) -> Result<(), DmError> {
             Ok(())
         }
 
-        async fn on_deallocate(&self, connection_id: u16) -> Result<(), PushAvError> {
+        async fn on_deallocate(&self, connection_id: u16) -> Result<(), DmError> {
             unwrap!(self.deallocated.borrow_mut().push(connection_id));
             Ok(())
         }
@@ -1064,6 +1215,35 @@ mod tests {
                 .as_slice(),
             [1]
         );
+    }
+
+    #[test]
+    fn upload_urls() {
+        for url in [
+            "https://ingest.example.com/",
+            "HTTPS://user@[2001:db8::1]:8443/a%20b/c/",
+            "https://ingest.example.com/@/",
+        ] {
+            assert!(is_upload_url(url), "{url}");
+        }
+
+        for url in [
+            "http://ingest.example.com/",
+            "ingest.example.com/path/",
+            "https://ingest.example.com",
+            "https://ingest.example.com/path",
+            "https:///path/",
+            "https://:8443/path/",
+            "https://@/",
+            "https://user@/path/",
+            "https://user@:8443/path/",
+            "https://ingest.example.com/?a=/",
+            "https://ingest.example.com/#a/",
+            "https://ingest.example.com/a b/",
+            "https://ingest.example.com/\u{e9}/",
+        ] {
+            assert!(!is_upload_url(url), "{url}");
+        }
     }
 
     #[test]

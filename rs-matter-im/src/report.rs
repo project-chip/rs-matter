@@ -119,14 +119,15 @@ pub trait ReportDataHandler: MaybeSendSync {
     /// Handle a single received `ReportData` chunk.
     ///
     /// Returning `Ok(())` makes the `InteractionModel` reply
-    /// `StatusResponse(Success)`; returning `Err(code)` makes it reply
-    /// `StatusResponse(code)` (e.g. [`ImStatusErrorCode::InvalidSubscription`] to
-    /// disown a subscription the controller no longer tracks).
+    /// `StatusResponse(Success)`; returning an error makes it reply with the status of
+    /// the error (e.g. [`ImStatusErrorCode::InvalidSubscription`] to disown a
+    /// subscription the controller no longer tracks). A TLV error is answered with
+    /// `INVALID_ACTION`, as the data of the report cannot be decoded.
     fn handle_report(
         &self,
         ctx: impl ReportContext,
         report: &ReportDataResp<'_>,
-    ) -> impl Future<Output = Result<(), ImStatusErrorCode>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 }
 
 impl<T> ReportDataHandler for &T
@@ -137,7 +138,7 @@ where
         &self,
         ctx: impl ReportContext,
         report: &ReportDataResp<'_>,
-    ) -> impl Future<Output = Result<(), ImStatusErrorCode>> {
+    ) -> impl Future<Output = Result<(), DmError>> {
         (**self).handle_report(ctx, report)
     }
 }
@@ -150,7 +151,7 @@ where
         &self,
         ctx: impl ReportContext,
         report: &ReportDataResp<'_>,
-    ) -> impl Future<Output = Result<(), ImStatusErrorCode>> {
+    ) -> impl Future<Output = Result<(), DmError>> {
         (**self).handle_report(ctx, report)
     }
 }
@@ -165,8 +166,8 @@ impl ReportDataHandler for () {
         &self,
         _ctx: impl ReportContext,
         _report: &ReportDataResp<'_>,
-    ) -> Result<(), ImStatusErrorCode> {
-        Err(ImStatusErrorCode::InvalidSubscription)
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::InvalidSubscription.into())
     }
 }
 

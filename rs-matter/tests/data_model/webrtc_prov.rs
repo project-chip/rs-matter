@@ -19,8 +19,8 @@
 
 use rs_matter::crypto::Crypto;
 use rs_matter::dm::clusters::app::webrtc_prov::{
-    AnswerOutcome, OfferParams, OutboundWork, SolicitOutcome, WebRtcError, WebRtcHooks,
-    WebRtcProvHandler, WebRtcTransportProviderClient as _,
+    AnswerOutcome, OfferParams, OutboundWork, SolicitOutcome, WebRtcHooks, WebRtcProvHandler,
+    WebRtcTransportProviderClient as _,
 };
 use rs_matter::dm::clusters::decl::globals::{
     ICECandidateStruct, StreamUsageEnum, WebRTCEndReasonEnum,
@@ -29,10 +29,12 @@ use rs_matter::dm::clusters::decl::web_rtc_transport_requestor::{self as request
 use rs_matter::dm::clusters::desc::{self, ClusterHandler as _, DescHandler};
 use rs_matter::dm::devices::{DEV_TYPE_CAMERA, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::{
-    Async, ChainedHandler, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node,
+    Async, ChainedHandler, Cluster, DataModel, Dataver, DmError, EmptyHandler, Endpoint, Node,
 };
 use rs_matter::error::Error;
-use rs_matter::im::{CmdPath, CmdStatus, ImStatusCode, InvReq, OpCode, PROTO_ID_INTERACTION_MODEL};
+use rs_matter::im::{
+    CmdPath, CmdStatus, ImStatusCode, ImStatusErrorCode, InvReq, OpCode, PROTO_ID_INTERACTION_MODEL,
+};
 use rs_matter::tlv::{FromTLV, Nullable, TLVArray, TLVElement, TLVTag};
 use rs_matter::transport::exchange::{Exchange, MessageMeta};
 use rs_matter::utils::futures::{block_on, select, Coalesce};
@@ -74,7 +76,7 @@ impl WebRtcHooks for EndingHooks {
         &self,
         session_id: u16,
         _params: &OfferParams,
-    ) -> Result<SolicitOutcome, WebRtcError> {
+    ) -> Result<SolicitOutcome, DmError> {
         self.solicited.signal(session_id);
 
         Ok(SolicitOutcome {
@@ -89,27 +91,27 @@ impl WebRtcHooks for EndingHooks {
         _session_id: u16,
         _sdp: &str,
         _params: &OfferParams,
-    ) -> Result<AnswerOutcome, WebRtcError> {
-        Err(WebRtcError::InvalidInState)
+    ) -> Result<AnswerOutcome, DmError> {
+        Err(ImStatusErrorCode::InvalidInState.into())
     }
 
-    async fn on_answer(&self, _session_id: u16, _sdp: &str) -> Result<(), WebRtcError> {
-        Err(WebRtcError::InvalidInState)
+    async fn on_answer(&self, _session_id: u16, _sdp: &str) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::InvalidInState.into())
     }
 
     async fn on_ice_candidates(
         &self,
         _session_id: u16,
         _candidates: &TLVArray<'_, ICECandidateStruct<'_>>,
-    ) -> Result<(), WebRtcError> {
-        Err(WebRtcError::InvalidInState)
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::InvalidInState.into())
     }
 
     async fn on_end_session(
         &self,
         _session_id: u16,
         _reason: WebRTCEndReasonEnum,
-    ) -> Result<(), WebRtcError> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 

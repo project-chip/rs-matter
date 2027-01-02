@@ -50,6 +50,7 @@
 //!   equally be pointed at real hardware or at `bluezoo`. Wi-Fi flavour only.
 #![allow(clippy::uninlined_format_args)]
 
+use core::ops::ControlFlow;
 use core::pin::pin;
 use core::sync::atomic::{AtomicBool, Ordering};
 
@@ -84,7 +85,7 @@ use rs_matter::dm::networks::wireless::{
     CONNECT_NETWORK_DELAYS_MS,
 };
 use rs_matter::dm::networks::{NetChangeNotif, SysNetifs};
-use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, Endpoint, Node};
+use rs_matter::dm::{Async, Cluster, DataModel, Dataver, Endpoint, Node};
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
@@ -407,11 +408,7 @@ fn run_thread(connection: Connection, adapter: Option<String>) -> Result<(), Err
             },
             CONNECT_NETWORK_DELAYS_MS,
             Some(u32::from(net_ctl.connect_max_time_seconds()) * 1000),
-        ))
-        .map_err(|e| match e {
-            NetCtlError::Other(e) => e,
-            _ => ErrorCode::NoNetworkInterface.into(),
-        })?;
+        ))?;
     } else {
         // Operational restart: no BTP phase; the connection manager re-attaches
         // by itself, so all the controller needs is to be live.
@@ -491,9 +488,9 @@ impl NetCtl for DeferredNetCtl<'_> {
         self.ctl.scan_max_time_seconds()
     }
 
-    fn supported_wifi_bands<F>(&self, f: F) -> Result<(), Error>
+    fn supported_wifi_bands<F>(&self, f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(rs_matter::dm::clusters::net_comm::WiFiBandEnum) -> Result<(), Error>,
+        F: FnMut(rs_matter::dm::clusters::net_comm::WiFiBandEnum) -> ControlFlow<()>,
     {
         self.ctl.supported_wifi_bands(f)
     }
@@ -510,7 +507,7 @@ impl NetCtl for DeferredNetCtl<'_> {
 
     async fn scan<F>(&self, network: Option<&[u8]>, f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         self.ctl.scan(network, f).await
     }
@@ -539,7 +536,7 @@ impl NetChangeNotif for DeferredNetCtl<'_> {
 }
 
 impl WirelessDiag for DeferredNetCtl<'_> {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         self.ctl.connected()
     }
 }

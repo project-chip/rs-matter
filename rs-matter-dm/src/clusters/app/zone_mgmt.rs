@@ -77,27 +77,6 @@ pub const MAX_ZONE_COLOR_LEN: usize = 9;
 /// Maximum number of vertices of a zone.
 pub const MAX_ZONE_VERTICES: usize = 12;
 
-/// Errors a [`ZoneMgmtHooks`] implementation can surface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum ZoneError {
-    ResourceExhausted,
-    DynamicConstraint,
-    NotFound,
-    Failure,
-}
-
-impl From<ZoneError> for DmError {
-    fn from(e: ZoneError) -> Self {
-        match e {
-            ZoneError::ResourceExhausted => ImStatusErrorCode::ResourceExhausted.into(),
-            ZoneError::DynamicConstraint => ImStatusErrorCode::DynamicConstraintError.into(),
-            ZoneError::NotFound => ImStatusErrorCode::NotFound.into(),
-            ZoneError::Failure => ImStatusErrorCode::Failure.into(),
-        }
-    }
-}
-
 /// One row in the `Zones` attribute. Vertices are stored inline.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Zone<const NV: usize> {
@@ -125,47 +104,43 @@ pub struct Trigger {
 /// Application hooks for the side-effecting pieces of zone-management
 /// lifecycle. Each method has a no-op default body — implementors only
 /// need to override the events they actually care about.
+///
+/// The controller gets the status of an error, e.g. `RESOURCE_EXHAUSTED`.
 #[allow(unused_variables)]
 pub trait ZoneMgmtHooks<const NV: usize>: MaybeSendSync {
     fn zone_created(
         &self,
         zone: &Zone<NV>,
-    ) -> impl Future<Output = Result<(), ZoneError>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
     fn zone_updated(
         &self,
         zone: &Zone<NV>,
-    ) -> impl Future<Output = Result<(), ZoneError>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
-    fn zone_removed(
-        &self,
-        zone_id: u16,
-    ) -> impl Future<Output = Result<(), ZoneError>> + MaybeSend {
+    fn zone_removed(&self, zone_id: u16) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
     fn trigger_set(
         &self,
         trigger: &Trigger,
-    ) -> impl Future<Output = Result<(), ZoneError>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
     fn trigger_removed(
         &self,
         zone_id: u16,
-    ) -> impl Future<Output = Result<(), ZoneError>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
-    fn set_sensitivity(
-        &self,
-        value: u8,
-    ) -> impl Future<Output = Result<(), ZoneError>> + MaybeSend {
+    fn set_sensitivity(&self, value: u8) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 }
@@ -174,27 +149,27 @@ impl<const NV: usize, T> ZoneMgmtHooks<NV> for &T
 where
     T: ZoneMgmtHooks<NV>,
 {
-    fn zone_created(&self, zone: &Zone<NV>) -> impl Future<Output = Result<(), ZoneError>> {
+    fn zone_created(&self, zone: &Zone<NV>) -> impl Future<Output = Result<(), DmError>> {
         (*self).zone_created(zone)
     }
 
-    fn zone_updated(&self, zone: &Zone<NV>) -> impl Future<Output = Result<(), ZoneError>> {
+    fn zone_updated(&self, zone: &Zone<NV>) -> impl Future<Output = Result<(), DmError>> {
         (*self).zone_updated(zone)
     }
 
-    fn zone_removed(&self, zone_id: u16) -> impl Future<Output = Result<(), ZoneError>> {
+    fn zone_removed(&self, zone_id: u16) -> impl Future<Output = Result<(), DmError>> {
         (*self).zone_removed(zone_id)
     }
 
-    fn trigger_set(&self, trigger: &Trigger) -> impl Future<Output = Result<(), ZoneError>> {
+    fn trigger_set(&self, trigger: &Trigger) -> impl Future<Output = Result<(), DmError>> {
         (*self).trigger_set(trigger)
     }
 
-    fn trigger_removed(&self, zone_id: u16) -> impl Future<Output = Result<(), ZoneError>> {
+    fn trigger_removed(&self, zone_id: u16) -> impl Future<Output = Result<(), DmError>> {
         (*self).trigger_removed(zone_id)
     }
 
-    fn set_sensitivity(&self, value: u8) -> impl Future<Output = Result<(), ZoneError>> {
+    fn set_sensitivity(&self, value: u8) -> impl Future<Output = Result<(), DmError>> {
         (*self).set_sensitivity(value)
     }
 }
@@ -768,7 +743,7 @@ where
             self.state.lock(|s| {
                 s.zones.retain(|z| z.zone_id != id);
             });
-            return Err(e.into());
+            return Err(e);
         }
         ctx.notify_own_attr_changed(AttributeId::Zones as _);
 
@@ -827,7 +802,7 @@ where
                     s.zones[i] = prev;
                 }
             });
-            return Err(e.into());
+            return Err(e);
         }
         ctx.notify_own_attr_changed(AttributeId::Zones as _);
         Ok(())
@@ -930,7 +905,7 @@ where
                 }
                 None => s.triggers.retain(|t| t.zone_id != zone_id),
             });
-            return Err(e.into());
+            return Err(e);
         }
         ctx.notify_own_attr_changed(AttributeId::Triggers as _);
         Ok(())

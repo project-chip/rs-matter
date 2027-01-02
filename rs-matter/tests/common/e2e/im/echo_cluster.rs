@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -273,7 +273,7 @@ impl EchoHandler {
     fn write_attr_list(
         &self,
         op: ArrayAttributeWrite<TLVElement<'_>, TLVElement<'_>>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let tc_handle = TestChecker::get().unwrap();
         let mut tc = tc_handle.lock().unwrap();
         match op {
@@ -281,12 +281,12 @@ impl EchoHandler {
                 let data = data.u16()?;
                 tc.write_list
                     .push(data)
-                    .map_err(|_| ErrorCode::ResourceExhausted.into())
+                    .map_err(|_| ImStatusErrorCode::ResourceExhausted.into())
             }
             ArrayAttributeWrite::Update(index, data) => {
                 let data = data.u16()?;
                 if index as usize >= tc.write_list.len() {
-                    Err(ErrorCode::InvalidAction.into())
+                    Err(ImStatusErrorCode::InvalidAction.into())
                 } else {
                     tc.write_list[index as usize] = data;
                     Ok(())
@@ -294,7 +294,7 @@ impl EchoHandler {
             }
             ArrayAttributeWrite::Remove(index) => {
                 if index as usize >= tc.write_list.len() {
-                    Err(ErrorCode::InvalidAction.into())
+                    Err(ImStatusErrorCode::InvalidAction.into())
                 } else {
                     tc.write_list.remove(index as usize);
                     Ok(())
@@ -305,7 +305,7 @@ impl EchoHandler {
                 for item in TLVArray::<u16>::new(data)?.iter() {
                     tc.write_list
                         .push(item?)
-                        .map_err(|_| ErrorCode::ResourceExhausted)?;
+                        .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
                 }
 
                 Ok(())

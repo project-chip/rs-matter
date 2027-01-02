@@ -47,7 +47,7 @@ use crate::dm::{
 };
 use crate::events::{EventReader, Events, DEFAULT_MAX_EVENTS_BUF_SIZE};
 use crate::interaction::{
-    request_failed, undecodable, unwritable, InteractionError, InteractionErrorCode,
+    report_failed, request_failed, undecodable, unwritable, InteractionError, InteractionErrorCode,
 };
 use crate::invoker::HandlerInvoker;
 use crate::persist::{KvBlobStoreAccess, PersistError};
@@ -1080,7 +1080,7 @@ where
             // failure status MUST always be sent (Matter Core spec), so the
             // publisher can tear down a subscription we no longer track (e.g. our
             // `InvalidSubscription`). Sending it regardless of `suppress_response`.
-            result?;
+            result.map_err(report_failed)?;
 
             if !suppress_response {
                 send_status(exchange, ImStatusCode::Success).await?;

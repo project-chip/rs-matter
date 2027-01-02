@@ -41,17 +41,17 @@ use rs_matter::dm::clusters::app::cam_av_settings::{
     CamAvSettingsConfig, CamAvSettingsHandler, CamAvSettingsHooks, DptzView, CLUSTER_DPTZ_ONLY,
 };
 use rs_matter::dm::clusters::app::cam_av_stream::{
-    AudioCapabilitiesConfig, AudioCodecEnum, AudioStream, CamAvError, CameraAvStreamConfig,
+    AudioCapabilitiesConfig, AudioCodecEnum, AudioStream, CameraAvStreamConfig,
     CameraAvStreamHandler, CameraAvStreamHooks, RateDistortionPoint, StreamUsageEnum,
     VideoCodecEnum, VideoSensorParams, VideoStream,
 };
 use rs_matter::dm::clusters::app::push_av_stream::{
-    AllocatePushTransportRequest, ContainerFormatEnum, IngestMethodsEnum, PushAvError,
-    PushAvStreamConfig, PushAvStreamHandler, PushAvStreamHooks, SupportedFormat,
+    AllocatePushTransportRequest, ContainerFormatEnum, IngestMethodsEnum, PushAvStreamConfig,
+    PushAvStreamHandler, PushAvStreamHooks, SupportedFormat,
 };
 use rs_matter::dm::clusters::app::webrtc_prov::{
-    AnswerOutcome, HandlerAsyncAdaptor as WebRtcAdaptor, OfferParams, SolicitOutcome, WebRtcError,
-    WebRtcHooks, WebRtcProvHandler,
+    AnswerOutcome, HandlerAsyncAdaptor as WebRtcAdaptor, OfferParams, SolicitOutcome, WebRtcHooks,
+    WebRtcProvHandler,
 };
 use rs_matter::dm::clusters::app::zone_mgmt::{
     HandlerAsyncAdaptor as ZoneMgmtAdaptor, ZoneMgmtConfig, ZoneMgmtHandler, ZoneMgmtHooks,
@@ -116,7 +116,7 @@ struct StubCamHooks {
 }
 
 impl CameraAvStreamHooks for StubCamHooks {
-    async fn allocate_video(&self, stream: &VideoStream) -> Result<(), CamAvError> {
+    async fn allocate_video(&self, stream: &VideoStream) -> Result<(), DmError> {
         let view = DptzView {
             video_stream_id: stream.video_stream_id,
             x1: 0,
@@ -133,11 +133,11 @@ impl CameraAvStreamHooks for StubCamHooks {
         _id: u16,
         _watermark: Option<bool>,
         _osd: Option<bool>,
-    ) -> Result<(), CamAvError> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 
-    async fn deallocate_video(&self, id: u16) -> Result<(), CamAvError> {
+    async fn deallocate_video(&self, id: u16) -> Result<(), DmError> {
         self.cam_av_settings.remove_dptz_stream(id).ok();
         Ok(())
     }
@@ -171,7 +171,7 @@ impl PushAvStreamHooks for StubPushHooks {
         _connection_id: u16,
         _fabric_index: FabricIndex,
         _request: &AllocatePushTransportRequest<'_>,
-    ) -> Result<(), PushAvError> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 }
@@ -189,10 +189,10 @@ impl WebRtcHooks for StubWebRtcHooks {
         &self,
         _session_id: u16,
         params: &OfferParams,
-    ) -> Result<SolicitOutcome, WebRtcError> {
+    ) -> Result<SolicitOutcome, DmError> {
         // Both absent → InvalidCommand (TC_WEBRTCP_2_1 step 2)
         if params.video_stream_id.is_none() && params.audio_stream_id.is_none() {
-            return Err(WebRtcError::InvalidCommand);
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
         // Concrete video stream ID that doesn't exist → DynamicConstraint (step 3)
         if let Some(Some(vid)) = params.video_stream_id {
@@ -202,7 +202,7 @@ impl WebRtcHooks for StubWebRtcHooks {
                 .iter()
                 .any(|s| s.video_stream_id == vid);
             if !found {
-                return Err(WebRtcError::DynamicConstraint);
+                return Err(ImStatusErrorCode::DynamicConstraintError.into());
             }
         }
         // Concrete audio stream ID that doesn't exist → DynamicConstraint (step 4)
@@ -213,7 +213,7 @@ impl WebRtcHooks for StubWebRtcHooks {
                 .iter()
                 .any(|s| s.audio_stream_id == aid);
             if !found {
-                return Err(WebRtcError::DynamicConstraint);
+                return Err(ImStatusErrorCode::DynamicConstraintError.into());
             }
         }
         // NullValue for both → deferred offer (step 6)
@@ -229,27 +229,27 @@ impl WebRtcHooks for StubWebRtcHooks {
         _session_id: u16,
         _sdp: &str,
         _params: &OfferParams,
-    ) -> Result<AnswerOutcome, WebRtcError> {
-        Err(WebRtcError::InvalidInState)
+    ) -> Result<AnswerOutcome, DmError> {
+        Err(ImStatusErrorCode::InvalidInState.into())
     }
 
-    async fn on_answer(&self, _session_id: u16, _sdp: &str) -> Result<(), WebRtcError> {
-        Err(WebRtcError::InvalidInState)
+    async fn on_answer(&self, _session_id: u16, _sdp: &str) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::InvalidInState.into())
     }
 
     async fn on_ice_candidates(
         &self,
         _session_id: u16,
         _candidates: &TLVArray<'_, ICECandidateStruct<'_>>,
-    ) -> Result<(), WebRtcError> {
-        Err(WebRtcError::InvalidInState)
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::InvalidInState.into())
     }
 
     async fn on_end_session(
         &self,
         _session_id: u16,
         _reason: WebRTCEndReasonEnum,
-    ) -> Result<(), WebRtcError> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 }

@@ -64,12 +64,12 @@ use rs_matter::crypto::{test_only_crypto, CanonAeadKey, Crypto};
 use rs_matter::dm::clusters::app::on_off::{self, test::TestOnOffDeviceLogic};
 use rs_matter::dm::clusters::basic_info::BasicInfoConfig;
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
-use rs_matter::dm::{Dataver, Privilege};
+use rs_matter::dm::{Dataver, DmError, Privilege};
 use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::encoding::ReportDataResp;
 use rs_matter::im::{
-    AttrPath, AttrStatus, GenericPath, ImStatusCode, ImStatusErrorCode, InteractionModel,
-    InteractionModelState, OpCode, ReportContext, ReportDataHandler, StatusResp, SubscribeResp,
+    AttrPath, AttrStatus, GenericPath, ImStatusCode, InteractionModel, InteractionModelState,
+    OpCode, ReportContext, ReportDataHandler, StatusResp, SubscribeResp,
     PROTO_ID_INTERACTION_MODEL,
 };
 use rs_matter::persist::DummyKvBlobStore;
@@ -1335,7 +1335,7 @@ impl ReportDataHandler for AcceptReports {
         &self,
         _ctx: impl ReportContext,
         _report: &ReportDataResp<'_>,
-    ) -> Result<(), ImStatusErrorCode> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 }

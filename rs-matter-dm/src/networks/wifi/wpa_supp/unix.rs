@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -19,10 +19,9 @@
 
 use std::process::Command;
 
-use crate::dm::clusters::net_comm::NetCtlError;
+use crate::dm::clusters::net_comm::{NetCtlError, NetCtlErrorCode};
 use crate::dm::networks::unix::{UnixNetif, UnixNetifs};
 use crate::dm::networks::wifi::wpa_supp::IpStackCtl;
-use crate::error::{Error, ErrorCode};
 use crate::utils::futures::{select, Either};
 use crate::utils::ipv6::create_link_local_ipv6;
 use crate::utils::sync::blocking;
@@ -62,7 +61,7 @@ impl DhClientCtl {
         const WAIT_TIMEOUT_SECS: u64 = 1;
 
         loop {
-            let (changed, connected) = self.update_netif(self.fetch_netif().ok());
+            let (changed, connected) = self.update_netif(self.fetch_netif());
 
             if for_connection && connected || !for_connection && changed {
                 break;
@@ -91,12 +90,20 @@ impl DhClientCtl {
     }
 
     /// Fetch the current network interface information by name.
-    fn fetch_netif(&self) -> Result<UnixNetif, Error> {
+    ///
+    /// Returns `None` if there is no such interface, or if the interfaces cannot be listed.
+    fn fetch_netif(&self) -> Option<UnixNetif> {
         UnixNetifs
-            .get()?
+            .get()
+            .inspect_err(|e| {
+                debug!(
+                    "Listing the network interfaces failed: {}",
+                    display2format!(e)
+                )
+            })
+            .ok()?
             .into_iter()
             .find(|netif| netif.name == self.ifname)
-            .ok_or_else(|| ErrorCode::NoNetworkInterface.into())
     }
 
     /// Check if the network interface is connected.
@@ -115,7 +122,10 @@ impl IpStackCtl for DhClientCtl {
         // Necessary, because the `dhclient` coming with certain Linux distros (Ubunut + NetworkManager)
         // seems not to configure any Ipv6 addresses on the interface, even if SLAAC is enabled.
 
-        let netif = self.fetch_netif().map_err(NetCtlError::Other)?;
+        let Some(netif) = self.fetch_netif() else {
+            error!("No network interface {}", self.ifname);
+            return Err(NetCtlErrorCode::Other.into());
+        };
 
         self.update_netif(Some(netif.clone()));
 
@@ -130,7 +140,7 @@ impl IpStackCtl for DhClientCtl {
                 .arg("dev")
                 .arg(&self.ifname)
                 .status()
-                .map_err(|_| NetCtlError::IpBindFailed)?;
+                .map_err(|_| NetCtlErrorCode::IpBindFailed)?;
 
             if !status.success() {
                 error!(
@@ -138,7 +148,7 @@ impl IpStackCtl for DhClientCtl {
                     ipv6, self.ifname, status
                 );
 
-                return Err(NetCtlError::IpBindFailed);
+                return Err(NetCtlErrorCode::IpBindFailed.into());
             }
         }
 
@@ -175,7 +185,7 @@ impl IpStackCtl for DhClientCtl {
 
         match select(connected, timeout).await {
             Either::First(_) => Ok(()),
-            Either::Second(_) => Err(NetCtlError::IpBindFailed),
+            Either::Second(_) => Err(NetCtlErrorCode::IpBindFailed.into()),
         }
     }
 

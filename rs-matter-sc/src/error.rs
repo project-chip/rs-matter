@@ -19,6 +19,7 @@
 
 use crate::cert::CertError;
 use crate::crypto::{CryptoError, CryptoSensitiveRef};
+use crate::im::{ImClientError, ImClientErrorCode};
 use crate::tlv::{TlvError, TlvErrorCode};
 use crate::transport::{TransportError, TransportErrorCode};
 use crate::utils::error::BufferError;
@@ -117,6 +118,21 @@ rs_matter_utils::error_from!(CryptoError => ScError, |err| {
     err.convert(ScErrorCode::Crypto).into()
 });
 
+rs_matter_utils::error_from!(
+    /// For a request that first has to establish the session it is sent over, see
+    /// [`ExchangeInitiator::initiate`](crate::ExchangeInitiator::initiate).
+    ///
+    /// With `alloc` and `backtrace`, the `ScError` is kept as the source.
+    ScError => ImClientError, |err| {
+        let code = match err.code() {
+            ScErrorCode::Transport(code) => code.into(),
+            _ => ImClientErrorCode::Session,
+        };
+
+        err.convert(code).into()
+    }
+);
+
 /// The error for a certificate of the peer that cannot be read or verified.
 ///
 /// Not a `From` impl, as it is wrong for a certificate of this node. The log has the
@@ -186,6 +202,20 @@ mod tests {
                 expected,
                 "{code:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_request_fails_with_its_session() {
+        for (code, expected) in [
+            (
+                ScErrorCode::Transport(TransportErrorCode::RxTimeout),
+                ImClientErrorCode::TransportRxTimeout,
+            ),
+            (ScErrorCode::NotAuthenticated, ImClientErrorCode::Session),
+            (ScErrorCode::StatusBusy, ImClientErrorCode::Session),
+        ] {
+            assert_eq!(ImClientError::from(ScError::new(code)).code(), expected);
         }
     }
 

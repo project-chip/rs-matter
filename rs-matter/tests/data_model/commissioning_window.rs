@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -18,9 +18,13 @@
 use core::num::NonZeroU8;
 
 use rs_matter::dm::clusters::adm_comm::{self, CommandId, StatusCode};
-use rs_matter::im::{CmdPath, CmdStatus, ImStatusCode, ImStatusErrorCode, StatusResp, TimedReq};
+use rs_matter::dm::clusters::decl::administrator_commissioning::AdministratorCommissioningCmdRequests as _;
+use rs_matter::im::{
+    invoke_cmd, CmdPath, CmdStatus, ImStatusCode, ImStatusErrorCode, StatusResp, TimedReq,
+};
 use rs_matter::tlv::ToTLV;
 use rs_matter::transport::session::SessionMode;
+use rs_matter::utils::futures::{block_on, select, Coalesce};
 
 use crate::common::e2e::im::commands::{TestCmdData, TestCmdResp};
 use crate::common::e2e::im::{ReplyProcessor, TestInvReq, TestInvResp};
@@ -96,4 +100,43 @@ fn no_window_opens_while_the_failsafe_is_armed() {
     );
 
     assert!(!im.matter.comm_window_state().is_open());
+}
+
+/// A commissioner that closes a window which is closed already can tell this from any other
+/// failure, by the status of the cluster.
+#[test]
+fn closing_a_closed_window_is_window_not_open() {
+    init_env_logger();
+
+    let im = new_default_runner();
+    im.add_default_acl();
+    let handler = im.handler();
+
+    block_on(
+        select(im.run(handler), async {
+            let exchange = im.initiate_exchange().await?;
+            let err = invoke_cmd(exchange, Some(2000), |msg| {
+                msg.suppress_response(false)?
+                    .timed_request(true)?
+                    .invoke_requests()?
+                    .administrator_commissioning_inv()
+                    .revoke_commissioning(0)?
+                    .end()?
+                    .end()
+            })
+            .await
+            .expect_err("no window is open");
+
+            assert_eq!(
+                err.code()
+                    .cluster_status()
+                    .and_then(StatusCode::from_cluster_status),
+                Some(StatusCode::WindowNotOpen)
+            );
+
+            Ok(())
+        })
+        .coalesce(),
+    )
+    .unwrap()
 }

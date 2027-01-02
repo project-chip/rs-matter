@@ -28,7 +28,7 @@ use alloc::vec::Vec;
 
 use crate::dm::clusters::gen_diag::{InterfaceTypeEnum, NetifDiag, NetifInfo};
 use crate::dm::DmError;
-use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 
 use super::NetChangeNotif;
 
@@ -46,10 +46,10 @@ pub struct GenericNetifs;
 
 impl GenericNetifs {
     /// Get all network interfaces.
-    pub fn get(&self) -> Result<Vec<GenericNetif>, Error> {
+    pub fn get(&self) -> std::io::Result<Vec<GenericNetif>> {
         let mut netifs: Vec<GenericNetif> = Vec::new();
 
-        for ia in if_addrs::get_if_addrs().map_err(|_| ErrorCode::NoNetworkInterface)? {
+        for ia in if_addrs::get_if_addrs()? {
             let netif_index = ia.index.unwrap_or(0);
 
             let entry = if let Some(entry) = netifs.iter_mut().find(|n| n.name == ia.name) {
@@ -82,7 +82,15 @@ impl GenericNetifs {
 
 impl NetifDiag for GenericNetifs {
     fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
-        for netif in self.get()? {
+        let netifs = self.get().map_err(|e| {
+            error!(
+                "Listing the network interfaces failed: {}",
+                display2format!(e)
+            );
+            ImStatusErrorCode::Failure
+        })?;
+
+        for netif in netifs {
             f(&netif.to_netif_info())?;
         }
 

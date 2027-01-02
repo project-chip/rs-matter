@@ -1467,8 +1467,8 @@ where
         // `RecallScene` has no response struct (returns `()`), so
         // the spec status comes out as an IM-level
         // `CommandStatusIB.status` via `Err(ImStatusErrorCode::*)`.
-        // `set_cluster_status` would wrap as `FAILURE` and chip-tool's
-        // certification suites reject that shape.
+        // A status of the cluster would come together with `FAILURE`, and
+        // chip-tool's certification suites reject that shape.
 
         // `SceneID = 0x00` (Global Scene) and `0xFF` are reserved.
         if scene_id == GLOBAL_SCENE_ID || scene_id == RESERVED_SCENE_ID {

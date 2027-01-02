@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -29,8 +29,7 @@ use log::{info, warn};
 
 use rs_matter::crypto::{default_crypto, Crypto, CryptoSensitive, Digest, HASH_LEN};
 use rs_matter::dm::devices::test::DAC_PRIVKEY;
-use rs_matter::error::ErrorCode;
-use rs_matter::ota::{OtaImageHeader, OTA_IMAGE_DIGEST_SHA256};
+use rs_matter::ota::{OtaErrorCode, OtaImageHeader, OTA_IMAGE_DIGEST_SHA256};
 use rs_matter::tlv::Octets;
 
 /// Room for the prefix and the largest header the field length limits allow.
@@ -297,7 +296,7 @@ fn write_header(header: &OtaImageHeader, out: &mut impl Write) -> anyhow::Result
 
     let mut buf = [0; MAX_HEADER_LEN];
     let len = header.encode(&mut buf).map_err(|e| match e.code() {
-        ErrorCode::ConstraintError => anyhow::anyhow!(
+        OtaErrorCode::InvalidImage => anyhow::anyhow!(
             "The software version string must be 1 to 64 characters long, and the release notes URL 1 to 256"
         ),
         _ => anyhow::anyhow!("Cannot encode the OTA image header: {:?}", e.code()),

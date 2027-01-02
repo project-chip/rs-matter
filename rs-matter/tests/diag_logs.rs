@@ -40,7 +40,7 @@ use rs_matter::bdx::{
     Bdx, BdxError, BdxErrorCode, BdxReader, BdxStatusErrorCode, BdxUploadInitiator, BdxWriter,
 };
 use rs_matter::dm::clusters::diag_logs::client::{DiagLogsBdxHandler, DiagLogsReceiver};
-use rs_matter::error::{Error, ErrorCode};
+use rs_matter::error::Error;
 use rs_matter::utils::futures::{select, Coalesce, Either};
 use rs_matter::utils::sync::Notification;
 use rs_matter::utils::timers::{Duration, Timer};
@@ -110,7 +110,7 @@ impl DiagLogsReceiver for CollectingReceiver {
         &self,
         file_designator: &[u8],
         reader: &mut BdxReader<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), BdxError> {
         self.fd.borrow_mut().extend_from_slice(file_designator);
 
         // Pull the bytes ourselves (a deliberately non-block-aligned buffer to
@@ -175,41 +175,39 @@ fn diag_logs_bdx_receive() {
     .unwrap();
 }
 
-/// A [`DiagLogsReceiver`] that fails after the first bytes, ending the transfer with
-/// the given status of its own, if any.
-struct FailingReceiver(Option<BdxStatusErrorCode>);
+/// A [`DiagLogsReceiver`] that fails with the given status after the first bytes, having
+/// already ended the transfer with it if `abort`.
+struct FailingReceiver {
+    status: BdxStatusErrorCode,
+    abort: bool,
+}
 
 impl DiagLogsReceiver for FailingReceiver {
     async fn receive(
         &self,
         _file_designator: &[u8],
         reader: &mut BdxReader<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), BdxError> {
         reader.read(&mut [0; 10]).await?;
 
-        if let Some(status) = self.0 {
-            Err(reader.abort(status).await)?;
+        if self.abort {
+            Err(reader.abort(self.status).await)
+        } else {
+            Err(BdxErrorCode::Aborted(self.status).into())
         }
-
-        Err(ErrorCode::StdIoError.into())
     }
 }
 
-/// The device is told when the receiver cannot take the log, with the status of the
-/// receiver if it gives one.
+/// The device is told when the receiver cannot take the log, with the status that the
+/// receiver gives.
 #[test]
 fn diag_logs_bdx_receiver_fails() {
     init_env_logger();
 
-    for (status, expected) in [
-        (None, BdxStatusErrorCode::TransferFailedUnknownError),
-        (
-            Some(BdxStatusErrorCode::LengthTooLarge),
-            BdxStatusErrorCode::LengthTooLarge,
-        ),
-    ] {
+    for abort in [false, true] {
+        let status = BdxStatusErrorCode::LengthTooLarge;
         let runner = new_default_runner();
-        let handler = Bdx::new(DiagLogsBdxHandler::new(FailingReceiver(status)));
+        let handler = Bdx::new(DiagLogsBdxHandler::new(FailingReceiver { status, abort }));
 
         futures_lite::future::block_on(async {
             select(runner.run_responder(handler), async {
@@ -218,7 +216,7 @@ fn diag_logs_bdx_receiver_fails() {
                 let mut writer = exchange.upload(&mut wbuf, FILE_DESIGNATOR, None).await?;
 
                 let result = with_timeout(write_all(&mut writer, &log_of(5000))).await;
-                assert_eq!(result.unwrap_err().code(), BdxErrorCode::Status(expected));
+                assert_eq!(result.unwrap_err().code(), BdxErrorCode::Status(status));
 
                 Ok::<_, Error>(())
             })

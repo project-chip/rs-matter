@@ -54,9 +54,8 @@
 use core::future::Future;
 use core::num::NonZeroU8;
 
-use crate::bdx::{max_tx_block_size, BdxStatusErrorCode, BdxUploadInitiator};
+use crate::bdx::{max_tx_block_size, BdxError, BdxStatusErrorCode, BdxUploadInitiator};
 use crate::dm::{Cluster, Dataver, DmError, HandlerContext, InvokeContext, RunError};
-use crate::error::{Error, ErrorCode};
 use crate::im::ImStatusErrorCode;
 use crate::sc::ExchangeInitiator as _;
 use crate::tlv::{Octets, TLVBuilderParent};
@@ -287,13 +286,20 @@ where
     /// Perform one background BDX transfer for `job`: open the exchange, do the
     /// handshake (reporting its outcome to the waiting command handler via
     /// [`handshake`](Self::handshake)), then stream the log to completion.
-    async fn run_transfer(&self, ctx: &impl HandlerContext, job: &Job) -> Result<(), Error> {
+    ///
+    /// Returns whether the log was delivered: `false`, having logged why, if the transfer
+    /// could not even be asked for.
+    async fn run_transfer(&self, ctx: &impl HandlerContext, job: &Job) -> Result<bool, BdxError> {
         let exchange =
             match Exchange::initiate(self.matter, ctx.crypto(), job.fab_idx, job.node_id).await {
                 Ok(exchange) => exchange,
                 Err(e) => {
+                    warn!(
+                        "Diagnostic logs transfer: cannot reach the requestor: {:?}",
+                        e
+                    );
                     self.handshake.signal(false);
-                    return Err(e.into());
+                    return Ok(false);
                 }
             };
 
@@ -304,8 +310,9 @@ where
         };
 
         let Some(mut buf) = buf else {
+            warn!("Diagnostic logs transfer: no free buffer");
             self.handshake.signal(false);
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Ok(false);
         };
 
         let mut writer = match exchange.upload(&mut buf, job.fd.as_bytes(), None).await {
@@ -314,7 +321,7 @@ where
             // command handler turns this into `Denied`.
             Err(e) => {
                 self.handshake.signal(false);
-                return Err(e.into());
+                return Err(e);
             }
         };
 
@@ -332,8 +339,7 @@ where
 
                     return Err(writer
                         .abort(BdxStatusErrorCode::TransferFailedUnknownError)
-                        .await
-                        .into());
+                        .await);
                 }
             };
 
@@ -342,7 +348,9 @@ where
             offset += n as u64;
         }
 
-        Ok(writer.finish().await?)
+        writer.finish().await?;
+
+        Ok(true)
     }
 }
 
@@ -487,12 +495,13 @@ where
             // "StatusReport Error" wording CHIP uses, with the concrete error
             // appended for diagnostics.
             match result {
-                Ok(()) => {
+                Ok(true) => {
                     info!("Diagnostic logs transfer: Success");
                     // Fully delivered and acknowledged: let the provider release
                     // the log (e.g. delete a one-shot crash dump from flash).
                     self.logs.retrieved(job.intent).await;
                 }
+                Ok(false) => (),
                 Err(e) => warn!("Diagnostic logs transfer: StatusReport Error: {:?}", e),
             }
         }

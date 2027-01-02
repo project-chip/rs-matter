@@ -17,6 +17,8 @@
 
 //! The error of the Interaction Model client.
 
+use core::num::NonZeroU8;
+
 use crate::error::{TransportError, TransportErrorCode};
 use crate::im::{ImError, ImErrorCode, ImStatusErrorCode};
 use crate::tlv::{TlvError, TlvErrorCode};
@@ -39,10 +41,42 @@ rs_matter_utils::error_type!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ImClientErrorCode {
-    // `InvalidResponse` is first, so that it has the same value as in `ImErrorCode`, and
-    // `From<ImErrorCode>` compiles to nothing.
+    // The codes of `ImErrorCode` are first, in the same order, and `Status` is last in both.
+    // So they have the same values as there, and `From<ImErrorCode>` compiles to nothing.
     /// The response cannot be decoded, or lacks what was asked for.
     InvalidResponse,
+    /// The peer answered with the status `0x02` of the cluster, together with `FAILURE`.
+    ///
+    /// What it means depends on the cluster, see [`cluster_status`](Self::cluster_status).
+    ClusterSpecific02,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific03,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific04,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific05,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific06,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific07,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific08,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific09,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0A,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0B,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0C,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0D,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0E,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0F,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific10,
     // The `Transport..` codes are those of `TransportErrorCode`, in the same order. Not
     // `Transport(TransportErrorCode)`: with two variants that hold a code, this one would
     // take two bytes. `code_is_one_byte` below checks it.
@@ -69,6 +103,11 @@ pub enum ImClientErrorCode {
     TransportCrypto,
     /// The exchange failed with [`TransportErrorCode::Persist`].
     TransportPersist,
+    /// The session for the request could not be established: the peer refused it, or did
+    /// not prove who it is. The reason is in the log.
+    ///
+    /// If the peer did not answer, or was not found, it is one of the `Transport..` codes.
+    Session,
     /// The peer answered with this status.
     Status(ImStatusErrorCode),
 }
@@ -81,6 +120,33 @@ impl ImClientError {
             self.code(),
             ImClientErrorCode::TransportTxTimeout | ImClientErrorCode::TransportRxTimeout
         )
+    }
+}
+
+impl ImClientErrorCode {
+    /// The status of the cluster, if this code is one of `ClusterSpecific..`.
+    ///
+    /// `from_cluster_status` of the generated enum with the status codes of the cluster
+    /// gives its name, e.g. `StatusCode::from_cluster_status`.
+    pub const fn cluster_status(self) -> Option<NonZeroU8> {
+        NonZeroU8::new(match self {
+            Self::ClusterSpecific02 => 0x02,
+            Self::ClusterSpecific03 => 0x03,
+            Self::ClusterSpecific04 => 0x04,
+            Self::ClusterSpecific05 => 0x05,
+            Self::ClusterSpecific06 => 0x06,
+            Self::ClusterSpecific07 => 0x07,
+            Self::ClusterSpecific08 => 0x08,
+            Self::ClusterSpecific09 => 0x09,
+            Self::ClusterSpecific0A => 0x0A,
+            Self::ClusterSpecific0B => 0x0B,
+            Self::ClusterSpecific0C => 0x0C,
+            Self::ClusterSpecific0D => 0x0D,
+            Self::ClusterSpecific0E => 0x0E,
+            Self::ClusterSpecific0F => 0x0F,
+            Self::ClusterSpecific10 => 0x10,
+            _ => 0,
+        })
     }
 }
 
@@ -108,6 +174,21 @@ impl From<ImErrorCode> for ImClientErrorCode {
         match code {
             ImErrorCode::Status(status) => Self::Status(status),
             ImErrorCode::InvalidResponse => Self::InvalidResponse,
+            ImErrorCode::ClusterSpecific02 => Self::ClusterSpecific02,
+            ImErrorCode::ClusterSpecific03 => Self::ClusterSpecific03,
+            ImErrorCode::ClusterSpecific04 => Self::ClusterSpecific04,
+            ImErrorCode::ClusterSpecific05 => Self::ClusterSpecific05,
+            ImErrorCode::ClusterSpecific06 => Self::ClusterSpecific06,
+            ImErrorCode::ClusterSpecific07 => Self::ClusterSpecific07,
+            ImErrorCode::ClusterSpecific08 => Self::ClusterSpecific08,
+            ImErrorCode::ClusterSpecific09 => Self::ClusterSpecific09,
+            ImErrorCode::ClusterSpecific0A => Self::ClusterSpecific0A,
+            ImErrorCode::ClusterSpecific0B => Self::ClusterSpecific0B,
+            ImErrorCode::ClusterSpecific0C => Self::ClusterSpecific0C,
+            ImErrorCode::ClusterSpecific0D => Self::ClusterSpecific0D,
+            ImErrorCode::ClusterSpecific0E => Self::ClusterSpecific0E,
+            ImErrorCode::ClusterSpecific0F => Self::ClusterSpecific0F,
+            ImErrorCode::ClusterSpecific10 => Self::ClusterSpecific10,
         }
     }
 }
@@ -143,8 +224,24 @@ impl From<ImClientErrorCode> for ErrorCode {
             ImClientErrorCode::TransportBufferTooSmall => TransportErrorCode::BufferTooSmall.into(),
             ImClientErrorCode::TransportCrypto => TransportErrorCode::Crypto.into(),
             ImClientErrorCode::TransportPersist => TransportErrorCode::Persist.into(),
+            ImClientErrorCode::Session => ErrorCode::NoSession,
             ImClientErrorCode::Status(status) => status.to_error_code(),
             ImClientErrorCode::InvalidResponse => ErrorCode::InvalidData,
+            ImClientErrorCode::ClusterSpecific02
+            | ImClientErrorCode::ClusterSpecific03
+            | ImClientErrorCode::ClusterSpecific04
+            | ImClientErrorCode::ClusterSpecific05
+            | ImClientErrorCode::ClusterSpecific06
+            | ImClientErrorCode::ClusterSpecific07
+            | ImClientErrorCode::ClusterSpecific08
+            | ImClientErrorCode::ClusterSpecific09
+            | ImClientErrorCode::ClusterSpecific0A
+            | ImClientErrorCode::ClusterSpecific0B
+            | ImClientErrorCode::ClusterSpecific0C
+            | ImClientErrorCode::ClusterSpecific0D
+            | ImClientErrorCode::ClusterSpecific0E
+            | ImClientErrorCode::ClusterSpecific0F
+            | ImClientErrorCode::ClusterSpecific10 => ErrorCode::Failure,
         }
     }
 }
@@ -152,6 +249,8 @@ impl From<ImClientErrorCode> for ErrorCode {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use crate::im::Status;
+
     use super::*;
 
     const TRANSPORT_CODES: &[(TransportErrorCode, ImClientErrorCode)] = &[
@@ -207,6 +306,8 @@ mod tests {
     fn im_codes_keep_their_values() {
         for code in [
             ImErrorCode::InvalidResponse,
+            ImErrorCode::ClusterSpecific02,
+            ImErrorCode::ClusterSpecific10,
             ImErrorCode::Status(ImStatusErrorCode::Failure),
             ImErrorCode::Status(ImStatusErrorCode::InvalidTransportType),
         ] {
@@ -251,6 +352,16 @@ mod tests {
             ),
         ] {
             assert_eq!(ImClientError::from(ImError::new(code)).code(), expected);
+        }
+
+        for status in (0x02..=0x10).map(NonZeroU8::new) {
+            let err = Status::new(ImStatusErrorCode::Failure.into(), status)
+                .result()
+                .unwrap_err();
+            let code = ImClientError::from(err).code();
+
+            assert_eq!(code.cluster_status(), status);
+            assert_eq!(ErrorCode::from(code), ErrorCode::Failure);
         }
     }
 

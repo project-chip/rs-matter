@@ -84,8 +84,7 @@ use crate::dm::{
     ArrayAttributeRead, Cluster, Dataver, DmError, EndptId, HandlerContext, InvokeContext,
     LifecycleOp, ReadContext, RunError,
 };
-use crate::error::{Error, ErrorCode};
-use crate::im::ImStatusErrorCode;
+use crate::im::{ImClientError, ImStatusErrorCode};
 use crate::sc::ExchangeInitiator as _;
 use crate::tlv::{Nullable, TLVArray, TLVBuilderParent};
 use crate::transport::exchange::Exchange;
@@ -101,38 +100,6 @@ use super::super::decl::web_rtc_transport_requestor::WebRtcTransportRequestorCli
 
 #[allow(unused_imports)]
 pub use crate::dm::clusters::decl::web_rtc_transport_provider::*;
-
-/// Errors surfaced by [`WebRtcHooks`] implementations. These map to
-/// Matter cluster-status codes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum WebRtcError {
-    /// `INVALID_IN_STATE` — the command cannot be processed in the current
-    /// session state (e.g. `ProvideAnswer` before an Offer was sent).
-    InvalidInState,
-    /// `INVALID_COMMAND` — the command parameters are structurally invalid
-    /// (e.g. `SolicitOffer` with no stream IDs at all).
-    InvalidCommand,
-    /// `DYNAMIC_CONSTRAINT_ERROR` — the request refers to stream IDs,
-    /// codecs or capabilities the hooks cannot satisfy.
-    DynamicConstraint,
-    /// `RESOURCE_EXHAUSTED` — the media source cannot accept a new session.
-    ResourceExhausted,
-    /// `FAILURE` — any other hooks-level failure.
-    Failure,
-}
-
-impl From<WebRtcError> for DmError {
-    fn from(e: WebRtcError) -> Self {
-        match e {
-            WebRtcError::InvalidInState => ImStatusErrorCode::InvalidInState.into(),
-            WebRtcError::InvalidCommand => ImStatusErrorCode::InvalidCommand.into(),
-            WebRtcError::DynamicConstraint => ImStatusErrorCode::DynamicConstraintError.into(),
-            WebRtcError::ResourceExhausted => ImStatusErrorCode::ResourceExhausted.into(),
-            WebRtcError::Failure => ImStatusErrorCode::Failure.into(),
-        }
-    }
-}
 
 /// Owned parameters of a `SolicitOffer` / `ProvideOffer` request.
 ///
@@ -246,11 +213,11 @@ pub enum OutboundWork {
 /// invoke.
 pub trait IceCandidateSink {
     /// Append `candidate` to the snapshot. Returns
-    /// [`WebRtcError::ResourceExhausted`] if the sink's bounded
+    /// [`ImStatusErrorCode::ResourceExhausted`] if the sink's bounded
     /// storage is full — the hook MAY choose to drop further
     /// candidates and continue (deliver next round) or surface the
     /// error to the caller.
-    fn push(&mut self, candidate: &str) -> Result<(), WebRtcError>;
+    fn push(&mut self, candidate: &str) -> Result<(), DmError>;
 }
 
 /// Default `IceCandidateSink` backed by a `crate::utils::storage::Vec`
@@ -264,13 +231,13 @@ struct VecCandidateSink<'a, const CAND_LEN: usize, const MAX_CAND: usize> {
 impl<const CAND_LEN: usize, const MAX_CAND: usize> IceCandidateSink
     for VecCandidateSink<'_, CAND_LEN, MAX_CAND>
 {
-    fn push(&mut self, candidate: &str) -> Result<(), WebRtcError> {
+    fn push(&mut self, candidate: &str) -> Result<(), DmError> {
         let mut s = String::<CAND_LEN>::new();
         s.push_str(candidate)
-            .map_err(|_| WebRtcError::ResourceExhausted)?;
+            .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
         self.buf
             .push(s)
-            .map_err(|_| WebRtcError::ResourceExhausted)?;
+            .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
         Ok(())
     }
 }
@@ -282,6 +249,16 @@ impl<const CAND_LEN: usize, const MAX_CAND: usize> IceCandidateSink
 ///
 /// All methods are `async` and invoked inline from the handler's command
 /// dispatch. Implementations MUST NOT perform blocking I/O.
+///
+/// The controller gets the status of an error:
+/// - `INVALID_IN_STATE`: the command cannot be processed in the current session state
+///   (e.g. `ProvideAnswer` before an Offer was sent)
+/// - `INVALID_COMMAND`: the parameters are structurally invalid (e.g. `SolicitOffer`
+///   with no stream IDs at all)
+/// - `DYNAMIC_CONSTRAINT_ERROR`: the hooks cannot satisfy the requested stream IDs,
+///   codecs or capabilities
+/// - `RESOURCE_EXHAUSTED`: the media source cannot accept a new session
+/// - `FAILURE`: anything else
 pub trait WebRtcHooks: MaybeSendSync {
     /// Handle an inbound `SolicitOffer` command. The session ID has been
     /// allocated; the hook decides whether to respond with `deferred = false`
@@ -296,7 +273,7 @@ pub trait WebRtcHooks: MaybeSendSync {
         &self,
         session_id: u16,
         params: &OfferParams,
-    ) -> impl Future<Output = Result<SolicitOutcome, WebRtcError>> + MaybeSend;
+    ) -> impl Future<Output = Result<SolicitOutcome, DmError>> + MaybeSend;
 
     /// Handle an inbound `ProvideOffer` command. The SDP Offer has been
     /// validated as UTF-8; the hooks buffers the SDP Answer internally
@@ -307,7 +284,7 @@ pub trait WebRtcHooks: MaybeSendSync {
         session_id: u16,
         sdp: &str,
         params: &OfferParams,
-    ) -> impl Future<Output = Result<AnswerOutcome, WebRtcError>> + MaybeSend;
+    ) -> impl Future<Output = Result<AnswerOutcome, DmError>> + MaybeSend;
 
     /// Handle an inbound `ProvideAnswer` for a session whose Offer THIS
     /// node originally sent (deferred-offer flow).
@@ -315,14 +292,14 @@ pub trait WebRtcHooks: MaybeSendSync {
         &self,
         session_id: u16,
         sdp: &str,
-    ) -> impl Future<Output = Result<(), WebRtcError>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 
     /// Handle an inbound batch of remote ICE candidates.
     fn on_ice_candidates(
         &self,
         session_id: u16,
         candidates: &TLVArray<'_, ICECandidateStruct<'_>>,
-    ) -> impl Future<Output = Result<(), WebRtcError>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 
     /// Handle an inbound `EndSession`. The session entry is removed from
     /// the table immediately after this call returns.
@@ -330,7 +307,7 @@ pub trait WebRtcHooks: MaybeSendSync {
         &self,
         session_id: u16,
         reason: WebRTCEndReasonEnum,
-    ) -> impl Future<Output = Result<(), WebRtcError>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 
     /// Await the next outbound invocation the camera wants to push to the
     /// controller. Called in a tight loop from [`WebRtcProvHandler::run`]:
@@ -360,15 +337,15 @@ pub trait WebRtcHooks: MaybeSendSync {
     /// implementation MAY decide to keep a backup if it wants
     /// at-least-once delivery, but the default contract is at-most-once.
     ///
-    /// Default: returns `Err(WebRtcError::InvalidInState)` — override
+    /// Default: returns `Err(ImStatusErrorCode::InvalidInState.into())` — override
     /// alongside [`Self::next_outbound`] when emitting
     /// [`OutboundWork::IceCandidates`].
     fn take_ice_candidates(
         &self,
         _session_id: u16,
         _out: &mut dyn IceCandidateSink,
-    ) -> impl Future<Output = Result<(), WebRtcError>> + MaybeSend {
-        core::future::ready(Err(WebRtcError::InvalidInState))
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
+        core::future::ready(Err(ImStatusErrorCode::InvalidInState.into()))
     }
 
     /// Write the SDP Answer bytes for `session_id` into the supplied
@@ -377,16 +354,16 @@ pub trait WebRtcHooks: MaybeSendSync {
     /// [`OutboundWork::Answer`].
     ///
     /// If the buffer is too small the hooks SHOULD return
-    /// [`WebRtcError::ResourceExhausted`]; if no Answer is queued for
-    /// `session_id` return [`WebRtcError::InvalidInState`].
+    /// [`ImStatusErrorCode::ResourceExhausted`]; if no Answer is queued for
+    /// `session_id` return [`ImStatusErrorCode::InvalidInState`].
     ///
     /// Default: errors out — override when overriding [`Self::on_offer`].
     fn take_answer_sdp(
         &self,
         _session_id: u16,
         _sdp_out: &mut [u8],
-    ) -> impl Future<Output = Result<usize, WebRtcError>> + MaybeSend {
-        core::future::ready(Err(WebRtcError::InvalidInState))
+    ) -> impl Future<Output = Result<usize, DmError>> + MaybeSend {
+        core::future::ready(Err(ImStatusErrorCode::InvalidInState.into()))
     }
 
     /// Write the SDP Offer bytes for `session_id` into the supplied
@@ -395,8 +372,8 @@ pub trait WebRtcHooks: MaybeSendSync {
     /// [`OutboundWork::Offer`].
     ///
     /// If the buffer is too small the hooks SHOULD return
-    /// [`WebRtcError::ResourceExhausted`]; if no Offer is queued for
-    /// `session_id` return [`WebRtcError::InvalidInState`].
+    /// [`ImStatusErrorCode::ResourceExhausted`]; if no Offer is queued for
+    /// `session_id` return [`ImStatusErrorCode::InvalidInState`].
     ///
     /// Default: errors out — override to enable the deferred-offer
     /// flow ([`SolicitOutcome::deferred = true`](SolicitOutcome) on a
@@ -406,8 +383,8 @@ pub trait WebRtcHooks: MaybeSendSync {
         &self,
         _session_id: u16,
         _sdp_out: &mut [u8],
-    ) -> impl Future<Output = Result<usize, WebRtcError>> + MaybeSend {
-        core::future::ready(Err(WebRtcError::InvalidInState))
+    ) -> impl Future<Output = Result<usize, DmError>> + MaybeSend {
+        core::future::ready(Err(ImStatusErrorCode::InvalidInState.into()))
     }
 }
 
@@ -419,7 +396,7 @@ where
         &self,
         session_id: u16,
         params: &OfferParams,
-    ) -> impl Future<Output = Result<SolicitOutcome, WebRtcError>> {
+    ) -> impl Future<Output = Result<SolicitOutcome, DmError>> {
         (*self).on_solicit_offer(session_id, params)
     }
 
@@ -428,15 +405,11 @@ where
         session_id: u16,
         sdp: &str,
         params: &OfferParams,
-    ) -> impl Future<Output = Result<AnswerOutcome, WebRtcError>> {
+    ) -> impl Future<Output = Result<AnswerOutcome, DmError>> {
         (*self).on_offer(session_id, sdp, params)
     }
 
-    fn on_answer(
-        &self,
-        session_id: u16,
-        sdp: &str,
-    ) -> impl Future<Output = Result<(), WebRtcError>> {
+    fn on_answer(&self, session_id: u16, sdp: &str) -> impl Future<Output = Result<(), DmError>> {
         (*self).on_answer(session_id, sdp)
     }
 
@@ -444,7 +417,7 @@ where
         &self,
         session_id: u16,
         candidates: &TLVArray<'_, ICECandidateStruct<'_>>,
-    ) -> impl Future<Output = Result<(), WebRtcError>> {
+    ) -> impl Future<Output = Result<(), DmError>> {
         (*self).on_ice_candidates(session_id, candidates)
     }
 
@@ -452,7 +425,7 @@ where
         &self,
         session_id: u16,
         reason: WebRTCEndReasonEnum,
-    ) -> impl Future<Output = Result<(), WebRtcError>> {
+    ) -> impl Future<Output = Result<(), DmError>> {
         (*self).on_end_session(session_id, reason)
     }
 
@@ -464,7 +437,7 @@ where
         &self,
         session_id: u16,
         out: &mut dyn IceCandidateSink,
-    ) -> impl Future<Output = Result<(), WebRtcError>> {
+    ) -> impl Future<Output = Result<(), DmError>> {
         (*self).take_ice_candidates(session_id, out)
     }
 
@@ -472,7 +445,7 @@ where
         &self,
         session_id: u16,
         sdp_out: &mut [u8],
-    ) -> impl Future<Output = Result<usize, WebRtcError>> {
+    ) -> impl Future<Output = Result<usize, DmError>> {
         (*self).take_answer_sdp(session_id, sdp_out)
     }
 
@@ -480,7 +453,7 @@ where
         &self,
         session_id: u16,
         sdp_out: &mut [u8],
-    ) -> impl Future<Output = Result<usize, WebRtcError>> {
+    ) -> impl Future<Output = Result<usize, DmError>> {
         (*self).take_offer_sdp(session_id, sdp_out)
     }
 }
@@ -716,13 +689,14 @@ impl<
     /// scratch buffer, and invokes the paired `WebRTCTransportRequestor`
     /// cluster on the peer's originating endpoint.
     ///
-    /// Returns `Ok(())` without doing anything if the session has been
-    /// removed meanwhile (e.g. peer sent `EndSession` in the race window).
+    /// Returns `Ok(())` without sending anything if the session has been
+    /// removed meanwhile (e.g. peer sent `EndSession` in the race window),
+    /// or, having logged it, if the hooks fail to provide what to send.
     async fn push_outbound(
         &self,
         ctx: &impl HandlerContext,
         work: OutboundWork,
-    ) -> Result<(), Error> {
+    ) -> Result<(), ImClientError> {
         let session_id = match work {
             OutboundWork::Offer { session_id } => session_id,
             OutboundWork::Answer { session_id } => session_id,
@@ -754,20 +728,27 @@ impl<
         // needs no pre-fetch.
         let mut sdp_buf = [0u8; SDP_LEN];
         let sdp_len = match &work {
-            OutboundWork::Offer { session_id } => self
-                .hooks
-                .take_offer_sdp(*session_id, &mut sdp_buf)
-                .await
-                .map_err(DmError::from)?,
-            OutboundWork::Answer { session_id } => self
-                .hooks
-                .take_answer_sdp(*session_id, &mut sdp_buf)
-                .await
-                .map_err(DmError::from)?,
-            _ => 0,
+            OutboundWork::Offer { session_id } => {
+                self.hooks.take_offer_sdp(*session_id, &mut sdp_buf).await
+            }
+            OutboundWork::Answer { session_id } => {
+                self.hooks.take_answer_sdp(*session_id, &mut sdp_buf).await
+            }
+            _ => Ok(0),
         };
-        let sdp = core::str::from_utf8(&sdp_buf[..sdp_len])
-            .map_err(|_| Error::from(ErrorCode::Invalid))?;
+        let sdp = sdp_len.and_then(|len| {
+            sdp_buf
+                .get(..len)
+                .and_then(|sdp| core::str::from_utf8(sdp).ok())
+                .ok_or_else(|| ImStatusErrorCode::Failure.into())
+        });
+        let sdp = match sdp {
+            Ok(sdp) => sdp,
+            Err(err) => {
+                warn!("webrtc_prov: no SDP for session {}: {:?}", session_id, err);
+                return Ok(());
+            }
+        };
 
         // Offer side-effect: transition the session to AwaitingAnswer
         // so a subsequent ProvideAnswer is accepted. Doing this here
@@ -778,7 +759,9 @@ impl<
         }
 
         // A WebRTC peer session is always on a real (non-zero) fabric.
-        let fab_idx = core::num::NonZeroU8::new(session.fab_idx).ok_or(ErrorCode::Invalid)?;
+        let Some(fab_idx) = core::num::NonZeroU8::new(session.fab_idx) else {
+            return Ok(());
+        };
         let exchange =
             Exchange::initiate(self.matter, ctx.crypto(), fab_idx, session.peer_node_id).await?;
 
@@ -786,8 +769,8 @@ impl<
         // codegen `WebRtcTransportRequestorClient` methods bake in
         // cluster ID (0x0554), command ID, the request opcode
         // (`InvokeRequest`), the MRP retransmit loop, chunk draining
-        // (trailing `StatusResponse(Success)` ACK) and IM-status-to-
-        // `Error` conversion. The build closure is a sync `FnMut`,
+        // (trailing `StatusResponse(Success)` ACK) and the conversion
+        // of an IM status into an error. The build closure is a sync `FnMut`,
         // so it must be idempotent under MRP retransmit; any state-
         // changing hook (e.g. consuming the trickle-ICE queue) runs
         // *outside* the closure.
@@ -832,10 +815,13 @@ impl<
                     crate::utils::storage::Vec::new();
                 {
                     let mut sink = VecCandidateSink { buf: &mut ice_buf };
-                    self.hooks
-                        .take_ice_candidates(session_id, &mut sink)
-                        .await
-                        .map_err(DmError::from)?;
+                    if let Err(err) = self.hooks.take_ice_candidates(session_id, &mut sink).await {
+                        warn!(
+                            "webrtc_prov: no ICE candidates for session {}: {:?}",
+                            session_id, err
+                        );
+                        return Ok(());
+                    }
                 }
                 exchange
                     .web_rtc_transport_requestor()
@@ -996,11 +982,7 @@ impl<
 
         let session_id = self.allocate_id();
 
-        let outcome = self
-            .hooks
-            .on_solicit_offer(session_id, &params)
-            .await
-            .map_err(DmError::from)?;
+        let outcome = self.hooks.on_solicit_offer(session_id, &params).await?;
         let state = if outcome.deferred {
             SessionState::AwaitingDeferredOffer
         } else {
@@ -1061,11 +1043,7 @@ impl<
             }
         };
 
-        let outcome = self
-            .hooks
-            .on_offer(session_id, sdp, &params)
-            .await
-            .map_err(DmError::from)?;
+        let outcome = self.hooks.on_offer(session_id, sdp, &params).await?;
 
         self.upsert_session(SessionEntry {
             id: session_id,
@@ -1113,10 +1091,7 @@ impl<
             SessionState::Established => return Err(ImStatusErrorCode::InvalidAction.into()),
         }
 
-        self.hooks
-            .on_answer(session_id, sdp)
-            .await
-            .map_err(DmError::from)?;
+        self.hooks.on_answer(session_id, sdp).await?;
         self.set_state(session_id, SessionState::Established);
         Ok(())
     }
@@ -1137,10 +1112,7 @@ impl<
         self.check_peer(&session, fab_idx, peer_node_id)?;
 
         let candidates = request.ice_candidates()?;
-        self.hooks
-            .on_ice_candidates(session_id, &candidates)
-            .await
-            .map_err(DmError::from)
+        self.hooks.on_ice_candidates(session_id, &candidates).await
     }
 
     async fn handle_end_session(

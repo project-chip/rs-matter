@@ -83,7 +83,7 @@
 //!     const FAN_MODE_SEQUENCE: FanModeSequenceEnum = FanModeSequenceEnum::OffLowMedHighAuto;
 //!     const SPEED_MAX: u8 = 3;
 //!
-//!     fn set_fan(&self, setting: FanSetting) -> Result<(), ()> {
+//!     fn set_fan(&self, setting: FanSetting) -> Result<(), DmError> {
 //!         match setting {
 //!             FanSetting::Off => self.stop(),
 //!             FanSetting::Auto => self.run_thermostatically(),
@@ -362,15 +362,14 @@ pub trait FanControlHooks: MaybeSendSync {
     /// [`Self::PERCENT_SETTING`]: the attribute says nothing about the state
     /// the hardware powered up in.
     ///
-    /// `Err(())` means the fan cannot switch to `setting` right now. The
-    /// client sees `INVALID_IN_STATE` and nothing changes; at startup the
-    /// handler falls back to `Off`.
+    /// A fan that cannot switch to `setting` right now fails with
+    /// `INVALID_IN_STATE`. The client gets the status of the error and
+    /// nothing changes; at startup the handler falls back to `Off`.
     ///
     /// This asks; it does not wait. A fan that takes time to spin up reports
     /// its progress through [`Self::current_speed`], and says when that has
     /// moved through [`OutOfBandMessage::CurrentSpeed`].
-    #[allow(clippy::result_unit_err)]
-    fn set_fan(&self, setting: FanSetting) -> Result<(), ()>;
+    fn set_fan(&self, setting: FanSetting) -> Result<(), DmError>;
 
     /// What the fan is running at right now.
     ///
@@ -440,7 +439,7 @@ where
     const AIRFLOW_DIRECTION: AirflowDirectionEnum = T::AIRFLOW_DIRECTION;
     const PERSIST_DELAY_MS: u32 = T::PERSIST_DELAY_MS;
 
-    fn set_fan(&self, setting: FanSetting) -> Result<(), ()> {
+    fn set_fan(&self, setting: FanSetting) -> Result<(), DmError> {
         (*self).set_fan(setting)
     }
 
@@ -830,9 +829,7 @@ where
         notifier: &impl AttrChangeNotifier,
         setting: Option<Percent>,
     ) -> Result<(), DmError> {
-        if self.hooks.set_fan(Self::fan_setting(setting)).is_err() {
-            return Err(ImStatusErrorCode::InvalidInState.into());
-        }
+        self.hooks.set_fan(Self::fan_setting(setting))?;
 
         self.adopt(notifier, setting);
         self.observe_current(notifier);
@@ -1110,20 +1107,19 @@ where
     fn startup_device(&self, notifier: &impl AttrChangeNotifier) {
         let attrs = self.state().attrs;
 
-        if self
-            .hooks
-            .set_fan(Self::fan_setting(attrs.setting))
-            .is_err()
-        {
+        if let Err(err) = self.hooks.set_fan(Self::fan_setting(attrs.setting)) {
             warn!(
-                "FanControl: the device refused the restored setting {:?}; switching off",
-                attrs.setting
+                "FanControl: the device refused the restored setting {:?}: {:?}; switching off",
+                attrs.setting, err
             );
 
             self.adopt(notifier, Some(0));
 
-            if self.hooks.set_fan(FanSetting::Off).is_err() {
-                error!("FanControl: the device refused to switch off at startup");
+            if let Err(err) = self.hooks.set_fan(FanSetting::Off) {
+                error!(
+                    "FanControl: the device refused to switch off at startup: {:?}",
+                    err
+                );
             }
         }
 
@@ -1545,7 +1541,8 @@ pub mod test {
     //! ten discrete speeds, every feature, and a setting that is reached the
     //! moment it is asked for.
 
-    use crate::dm::Cluster;
+    use crate::dm::{Cluster, DmError};
+    use crate::im::ImStatusErrorCode;
     use crate::utils::sync::blocking::CellMutex;
     use crate::with;
 
@@ -1677,9 +1674,9 @@ pub mod test {
         // Tests restart the device right after a change, so persist at once.
         const PERSIST_DELAY_MS: u32 = 0;
 
-        fn set_fan(&self, setting: FanSetting) -> Result<(), ()> {
+        fn set_fan(&self, setting: FanSetting) -> Result<(), DmError> {
             if self.state.lock(|state| state.refuse) {
-                return Err(());
+                return Err(ImStatusErrorCode::InvalidInState.into());
             }
 
             self.update(|state| {
@@ -1845,9 +1842,9 @@ mod tests {
             RockBitmap::ROCK_LEFT_RIGHT.union(RockBitmap::ROCK_UP_DOWN);
         const WIND_SUPPORT: WindBitmap = WindBitmap::NATURAL_WIND;
 
-        fn set_fan(&self, setting: FanSetting) -> Result<(), ()> {
+        fn set_fan(&self, setting: FanSetting) -> Result<(), DmError> {
             if self.get().refuse {
-                return Err(());
+                return Err(ImStatusErrorCode::InvalidInState.into());
             }
 
             self.update(|state| {
@@ -2645,7 +2642,7 @@ mod tests {
             const ROCK_SUPPORT: RockBitmap = RockBitmap::ROCK_LEFT_RIGHT;
             const WIND_SUPPORT: WindBitmap = WindBitmap::NATURAL_WIND;
 
-            fn set_fan(&self, _setting: FanSetting) -> Result<(), ()> {
+            fn set_fan(&self, _setting: FanSetting) -> Result<(), DmError> {
                 Ok(())
             }
 
@@ -2670,7 +2667,7 @@ mod tests {
                 .with_cmds(with!());
             const FAN_MODE_SEQUENCE: FanModeSequenceEnum = FanModeSequenceEnum::OffHigh;
 
-            fn set_fan(&self, _setting: FanSetting) -> Result<(), ()> {
+            fn set_fan(&self, _setting: FanSetting) -> Result<(), DmError> {
                 Ok(())
             }
 

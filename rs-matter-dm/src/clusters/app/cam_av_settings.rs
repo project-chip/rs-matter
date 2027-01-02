@@ -92,32 +92,6 @@ pub const MAX_PRESET_NAME_LEN: usize = 32;
 // Public domain types
 // -----------------------------------------------------------------------
 
-/// Errors that a [`CamAvSettingsHooks`] implementation can surface.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum CamAvSettingsError {
-    /// The hardware refused the request (e.g. motor stalled).
-    Failure,
-    /// The preset / stream id does not exist.
-    NotFound,
-    /// The application's storage for presets / streams is full.
-    ResourceExhausted,
-    /// The request is well-formed but currently impossible (e.g.
-    /// camera locked by privacy mode).
-    DynamicConstraint,
-}
-
-impl From<CamAvSettingsError> for DmError {
-    fn from(e: CamAvSettingsError) -> Self {
-        match e {
-            CamAvSettingsError::Failure => ImStatusErrorCode::Failure.into(),
-            CamAvSettingsError::NotFound => ImStatusErrorCode::NotFound.into(),
-            CamAvSettingsError::ResourceExhausted => ImStatusErrorCode::ResourceExhausted.into(),
-            CamAvSettingsError::DynamicConstraint => ImStatusErrorCode::ConstraintError.into(),
-        }
-    }
-}
-
 /// Mechanical pan/tilt/zoom triple. Each axis is `None` when the
 /// corresponding feature bit is disabled.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -183,6 +157,13 @@ pub struct CamAvSettingsConfig {
 
 /// Application hooks for the side-effecting pieces of the cluster.
 /// All hooks have a no-op default implementation.
+///
+/// The controller gets the status of an error:
+/// - `NOT_FOUND`: the preset or the stream does not exist
+/// - `RESOURCE_EXHAUSTED`: the storage of the application for presets or streams is full
+/// - `CONSTRAINT_ERROR`: the request is well-formed but currently impossible (e.g. the
+///   camera is locked by privacy mode)
+/// - `FAILURE`: the hardware refused the request (e.g. the motor stalled)
 #[allow(unused_variables)]
 pub trait CamAvSettingsHooks: MaybeSendSync {
     /// Apply a mechanical pan/tilt/zoom target. Called after the
@@ -191,10 +172,7 @@ pub trait CamAvSettingsHooks: MaybeSendSync {
     ///
     /// On `Err` the handler rolls back its internal `MPTZPosition`
     /// snapshot to the prior value.
-    fn mptz_apply(
-        &self,
-        target: &Mptz,
-    ) -> impl Future<Output = Result<(), CamAvSettingsError>> + MaybeSend {
+    fn mptz_apply(&self, target: &Mptz) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
@@ -202,10 +180,7 @@ pub trait CamAvSettingsHooks: MaybeSendSync {
     /// handler has validated `x1<x2`, `y1<y2`. Hardware-specific
     /// per-stream bounds (resolution caps, aspect-ratio constraints)
     /// are the implementation's responsibility.
-    fn dptz_apply(
-        &self,
-        view: &DptzView,
-    ) -> impl Future<Output = Result<(), CamAvSettingsError>> + MaybeSend {
+    fn dptz_apply(&self, view: &DptzView) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
@@ -216,7 +191,7 @@ pub trait CamAvSettingsHooks: MaybeSendSync {
     fn preset_saved(
         &self,
         preset: &MptzPreset,
-    ) -> impl Future<Output = Result<(), CamAvSettingsError>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 
@@ -224,7 +199,7 @@ pub trait CamAvSettingsHooks: MaybeSendSync {
     fn preset_removed(
         &self,
         preset_id: u8,
-    ) -> impl Future<Output = Result<(), CamAvSettingsError>> + MaybeSend {
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend {
         async { Ok(()) }
     }
 }
@@ -233,25 +208,19 @@ impl<T> CamAvSettingsHooks for &T
 where
     T: CamAvSettingsHooks,
 {
-    fn mptz_apply(&self, target: &Mptz) -> impl Future<Output = Result<(), CamAvSettingsError>> {
+    fn mptz_apply(&self, target: &Mptz) -> impl Future<Output = Result<(), DmError>> {
         (**self).mptz_apply(target)
     }
 
-    fn dptz_apply(&self, view: &DptzView) -> impl Future<Output = Result<(), CamAvSettingsError>> {
+    fn dptz_apply(&self, view: &DptzView) -> impl Future<Output = Result<(), DmError>> {
         (**self).dptz_apply(view)
     }
 
-    fn preset_saved(
-        &self,
-        preset: &MptzPreset,
-    ) -> impl Future<Output = Result<(), CamAvSettingsError>> {
+    fn preset_saved(&self, preset: &MptzPreset) -> impl Future<Output = Result<(), DmError>> {
         (**self).preset_saved(preset)
     }
 
-    fn preset_removed(
-        &self,
-        preset_id: u8,
-    ) -> impl Future<Output = Result<(), CamAvSettingsError>> {
+    fn preset_removed(&self, preset_id: u8) -> impl Future<Output = Result<(), DmError>> {
         (**self).preset_removed(preset_id)
     }
 }
@@ -770,7 +739,7 @@ where
         self.state.lock(|state| state.mptz = target);
         if let Err(e) = self.hooks.mptz_apply(&target).await {
             self.state.lock(|state| state.mptz = prior);
-            return Err(e.into());
+            return Err(e);
         }
         ctx.notify_own_attr_changed(AttributeId::MPTZPosition as _);
         Ok(())
@@ -826,7 +795,7 @@ where
         self.state.lock(|state| state.mptz = target);
         if let Err(e) = self.hooks.mptz_apply(&target).await {
             self.state.lock(|state| state.mptz = prior);
-            return Err(e.into());
+            return Err(e);
         }
         ctx.notify_own_attr_changed(AttributeId::MPTZPosition as _);
         Ok(())
@@ -854,7 +823,7 @@ where
         self.state.lock(|state| state.mptz = preset.settings);
         if let Err(e) = self.hooks.mptz_apply(&preset.settings).await {
             self.state.lock(|state| state.mptz = prior);
-            return Err(e.into());
+            return Err(e);
         }
         ctx.notify_own_attr_changed(AttributeId::MPTZPosition as _);
         Ok(())
@@ -940,7 +909,7 @@ where
                 }
                 None => s.presets.retain(|x| x.preset_id != id),
             });
-            return Err(e.into());
+            return Err(e);
         }
         ctx.notify_own_attr_changed(AttributeId::MPTZPresets as _);
         Ok(())
@@ -1017,7 +986,7 @@ where
                 }
                 None => s.dptz.retain(|v| v.video_stream_id != stream_id),
             });
-            return Err(e.into());
+            return Err(e);
         }
         ctx.notify_own_attr_changed(AttributeId::DPTZStreams as _);
         Ok(())
@@ -1086,7 +1055,7 @@ where
                     *slot = prior;
                 }
             });
-            return Err(e.into());
+            return Err(e);
         }
         ctx.notify_own_attr_changed(AttributeId::DPTZStreams as _);
         Ok(())

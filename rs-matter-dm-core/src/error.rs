@@ -17,29 +17,41 @@
 
 //! The errors of `rs-matter-dm-core`, and their bridges to the legacy `Error`.
 
+use core::num::NonZeroU8;
+
 use crate::crypto::{CryptoError, CryptoErrorCode};
 use crate::im::ImStatusErrorCode;
 use crate::persist::PersistError;
 use crate::tlv::{TlvError, TlvErrorCode};
 
 // Only for the bridges to the legacy `Error` below
-use crate::utils::error::{Error, ErrorCode};
+use crate::utils::error::ErrorCode;
 
 rs_matter_utils::error_type!(
-    /// The error of the cluster handlers.
+    /// The error of the cluster handlers and of their hooks.
     ///
     /// The Interaction Model turns each of these errors into a status in its
     /// reply to the peer, except `TlvNoSpace` and `NoTransaction`. See [`DmErrorCode`].
+    ///
+    /// To fail with a status, convert it: `Err(ImStatusErrorCode::NotFound.into())`.
+    /// To fail with a status that only the cluster has, convert the generated enum
+    /// with the status codes of the cluster: `Err(StatusCodeEnum::InvalidURL.into())`.
+    ///
+    /// A `?` on a [`TlvError`] says that the data of the peer is wrong. Code that
+    /// decodes TLV of its own, e.g. what it has persisted, has to handle that error
+    /// or turn it into a status itself. Otherwise the peer is blamed for it.
     pub DmError, DmErrorCode
 );
 
 /// The errors of the cluster handlers.
 ///
 /// A handler fails either because a TLV call failed, or with a status to send
-/// to the peer. The Interaction Model picks the status for a TLV error by where
-/// it happened, e.g. `CONSTRAINT_ERROR` when it decodes the value of a write.
-/// `TlvNoSpace` is not reported at all: the Interaction Model splits the reply
-/// into chunks instead. Nor is `NoTransaction`: there is nobody to reply to.
+/// to the peer: one of the Interaction Model, or one of the cluster.
+///
+/// The Interaction Model picks the status for a TLV error by where it happened,
+/// e.g. `CONSTRAINT_ERROR` when it decodes the value of a write. `TlvNoSpace` is
+/// not reported at all: the Interaction Model splits the reply into chunks
+/// instead. Nor is `NoTransaction`: there is nobody to reply to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DmErrorCode {
@@ -77,6 +89,66 @@ pub enum DmErrorCode {
     /// The transaction that the operation is part of no longer exists, because
     /// its session was removed while the handler ran. There is nobody to reply to.
     NoTransaction,
+    /// The status `0x02` of the cluster. The peer gets it together with `FAILURE`.
+    ///
+    /// What it means depends on the cluster, so do not use this code directly:
+    /// convert the generated enum with the status codes of the cluster, which
+    /// is called `StatusCode` or `StatusCodeEnum`.
+    // Flat, because this enum would take two bytes with a second variant that
+    // holds another code
+    ClusterSpecific02,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific03,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific04,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific05,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific06,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific07,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific08,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific09,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0A,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0B,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0C,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0D,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0E,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0F,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific10,
+}
+
+impl DmErrorCode {
+    /// The status of the cluster, if this code is one of `ClusterSpecific..`.
+    pub const fn cluster_status(self) -> Option<NonZeroU8> {
+        NonZeroU8::new(match self {
+            Self::ClusterSpecific02 => 0x02,
+            Self::ClusterSpecific03 => 0x03,
+            Self::ClusterSpecific04 => 0x04,
+            Self::ClusterSpecific05 => 0x05,
+            Self::ClusterSpecific06 => 0x06,
+            Self::ClusterSpecific07 => 0x07,
+            Self::ClusterSpecific08 => 0x08,
+            Self::ClusterSpecific09 => 0x09,
+            Self::ClusterSpecific0A => 0x0A,
+            Self::ClusterSpecific0B => 0x0B,
+            Self::ClusterSpecific0C => 0x0C,
+            Self::ClusterSpecific0D => 0x0D,
+            Self::ClusterSpecific0E => 0x0E,
+            Self::ClusterSpecific0F => 0x0F,
+            Self::ClusterSpecific10 => 0x10,
+            _ => 0,
+        })
+    }
 }
 
 impl From<TlvErrorCode> for DmErrorCode {
@@ -184,8 +256,7 @@ impl From<EventErrorCode> for ErrorCode {
     }
 }
 
-// TODO: Remove the two bridges of `RunError` together with the legacy `Error`
-
+// TODO: Remove this bridge together with the legacy `Error`
 impl From<RunErrorCode> for ErrorCode {
     fn from(code: RunErrorCode) -> Self {
         match code {
@@ -194,15 +265,12 @@ impl From<RunErrorCode> for ErrorCode {
     }
 }
 
-rs_matter_utils::error_from!(Error => RunError, |err| err.convert(RunErrorCode::Failed).into());
-
-// TODO: Remove the two bridges below once neither the code that calls the cluster
-// handlers, nor the code that they call, uses the legacy `Error`.
-
-/// For the callers of the cluster handlers, which still return the legacy `Error`.
+// TODO: Remove this bridge together with the legacy `Error`
+/// For applications that call the cluster handlers, and still return the legacy `Error`.
 ///
 /// A TLV code becomes the legacy code that the same `TlvErrorCode` becomes. A
-/// status becomes its legacy code, or `Failure` if it has none.
+/// status becomes its legacy code, or `Failure` if it has none. A status of the
+/// cluster becomes `Failure` too.
 impl From<DmErrorCode> for ErrorCode {
     fn from(code: DmErrorCode) -> Self {
         match code {
@@ -215,38 +283,30 @@ impl From<DmErrorCode> for ErrorCode {
             DmErrorCode::TlvNoSpace => TlvErrorCode::NoSpace.into(),
             DmErrorCode::Status(status) => status.to_error_code(),
             DmErrorCode::NoTransaction => ErrorCode::NoSession,
+            DmErrorCode::ClusterSpecific02
+            | DmErrorCode::ClusterSpecific03
+            | DmErrorCode::ClusterSpecific04
+            | DmErrorCode::ClusterSpecific05
+            | DmErrorCode::ClusterSpecific06
+            | DmErrorCode::ClusterSpecific07
+            | DmErrorCode::ClusterSpecific08
+            | DmErrorCode::ClusterSpecific09
+            | DmErrorCode::ClusterSpecific0A
+            | DmErrorCode::ClusterSpecific0B
+            | DmErrorCode::ClusterSpecific0C
+            | DmErrorCode::ClusterSpecific0D
+            | DmErrorCode::ClusterSpecific0E
+            | DmErrorCode::ClusterSpecific0F
+            | DmErrorCode::ClusterSpecific10 => ErrorCode::Failure,
         }
     }
 }
 
-// The legacy `Error` is not defined with `error_type!`, but it has a `convert`
-// like the types that are, so `error_from!` works for it too.
-rs_matter_utils::error_from!(
-    /// For the code that the cluster handlers call, and that still returns the
-    /// legacy `Error`.
-    ///
-    /// The legacy `NoSpace` becomes `TlvNoSpace`, so that the Interaction Model
-    /// still splits the reply into chunks. Every other legacy code becomes the
-    /// status it is reported as today (`From<ErrorCode> for ImStatusErrorCode`).
-    /// That includes `NoSession`, which may be about a session to another peer
-    /// that the handler talks to, rather than about the transaction.
-    ///
-    /// With `alloc` and `backtrace`, the legacy `Error` is kept as the source.
-    /// With `error-location`, its places are kept, followed by the place of the
-    /// conversion.
-    Error => DmError, |err| {
-        let code = match err.code() {
-            ErrorCode::NoSpace => DmErrorCode::TlvNoSpace,
-            code => DmErrorCode::Status(ImStatusErrorCode::from(code)),
-        };
-
-        err.convert(code).into()
-    }
-);
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
+    use crate::utils::error::Error;
+
     use super::*;
 
     const TLV_CODES: [(TlvErrorCode, DmErrorCode); 7] = [
@@ -295,31 +355,72 @@ mod tests {
         }
     }
 
-    /// The status is the one that the legacy `Error` of the same failure has.
+    #[test]
+    fn cluster_statuses() {
+        let codes = [
+            DmErrorCode::ClusterSpecific02,
+            DmErrorCode::ClusterSpecific03,
+            DmErrorCode::ClusterSpecific04,
+            DmErrorCode::ClusterSpecific05,
+            DmErrorCode::ClusterSpecific06,
+            DmErrorCode::ClusterSpecific07,
+            DmErrorCode::ClusterSpecific08,
+            DmErrorCode::ClusterSpecific09,
+            DmErrorCode::ClusterSpecific0A,
+            DmErrorCode::ClusterSpecific0B,
+            DmErrorCode::ClusterSpecific0C,
+            DmErrorCode::ClusterSpecific0D,
+            DmErrorCode::ClusterSpecific0E,
+            DmErrorCode::ClusterSpecific0F,
+            DmErrorCode::ClusterSpecific10,
+        ];
+
+        for (code, status) in codes.into_iter().zip(0x02..=0x10) {
+            assert_eq!(code.cluster_status(), NonZeroU8::new(status));
+            assert_eq!(Error::from(DmError::new(code)).code(), ErrorCode::Failure);
+        }
+
+        for code in [
+            DmErrorCode::TlvMalformed,
+            DmErrorCode::Status(ImStatusErrorCode::Failure),
+            DmErrorCode::NoTransaction,
+        ] {
+            assert_eq!(code.cluster_status(), None);
+        }
+    }
+
     #[test]
     fn persist_and_crypto_errors_become_statuses() {
         use crate::persist::{PersistError, PersistErrorCode};
 
-        for code in [
-            PersistErrorCode::NoSpace,
-            PersistErrorCode::BufferTooSmall,
-            PersistErrorCode::Io,
-            PersistErrorCode::InvalidValue,
+        for (code, status) in [
+            (
+                PersistErrorCode::NoSpace,
+                ImStatusErrorCode::ResourceExhausted,
+            ),
+            (PersistErrorCode::BufferTooSmall, ImStatusErrorCode::Failure),
+            (PersistErrorCode::Io, ImStatusErrorCode::Failure),
+            (PersistErrorCode::InvalidValue, ImStatusErrorCode::Failure),
         ] {
             assert_eq!(
                 DmError::from(PersistError::new(code)).code(),
-                DmError::from(Error::new(code.into())).code(),
+                DmErrorCode::Status(status),
+                "{code:?}"
             );
         }
 
-        for code in [
-            CryptoErrorCode::InvalidInput,
-            CryptoErrorCode::NoMemory,
-            CryptoErrorCode::BufferTooSmall,
+        for (code, status) in [
+            (CryptoErrorCode::InvalidInput, ImStatusErrorCode::Failure),
+            (
+                CryptoErrorCode::NoMemory,
+                ImStatusErrorCode::ResourceExhausted,
+            ),
+            (CryptoErrorCode::BufferTooSmall, ImStatusErrorCode::Failure),
         ] {
             assert_eq!(
                 DmError::from(CryptoError::new(code)).code(),
-                DmError::from(Error::new(code.into())).code(),
+                DmErrorCode::Status(status),
+                "{code:?}"
             );
         }
     }
@@ -331,7 +432,6 @@ mod tests {
         for err in [
             RunError::from(DmError::from(ImStatusErrorCode::Busy)),
             RunError::from(PersistError::new(PersistErrorCode::Io)),
-            RunError::from(Error::new(ErrorCode::NoNetworkInterface)),
         ] {
             assert_eq!(err.code(), RunErrorCode::Failed);
             assert_eq!(Error::from(err).code(), ErrorCode::Failure);
@@ -357,32 +457,5 @@ mod tests {
             ErrorCode::Failure
         );
         assert_eq!(legacy(DmErrorCode::NoTransaction), ErrorCode::NoSession);
-    }
-
-    #[test]
-    fn bridge_from_legacy_error() {
-        let from_legacy = |code: ErrorCode| DmError::from(Error::new(code)).code();
-
-        // Still split into chunks
-        assert_eq!(from_legacy(ErrorCode::NoSpace), DmErrorCode::TlvNoSpace);
-
-        // Everything else is the status it is reported as today
-        assert_eq!(
-            from_legacy(ErrorCode::ConstraintError),
-            DmErrorCode::Status(ImStatusErrorCode::ConstraintError)
-        );
-        assert_eq!(
-            from_legacy(ErrorCode::AttributeNotFound),
-            DmErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)
-        );
-        assert_eq!(
-            from_legacy(ErrorCode::InvalidData),
-            DmErrorCode::Status(ImStatusErrorCode::Failure)
-        );
-        // Not `NoTransaction`, as it may be about a session to another peer
-        assert_eq!(
-            from_legacy(ErrorCode::NoSession),
-            DmErrorCode::Status(ImStatusErrorCode::Failure)
-        );
     }
 }

@@ -58,7 +58,7 @@ use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_FAN;
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
-use rs_matter::dm::{Async, Cluster, DataModel, Dataver, Endpoint, Node};
+use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, Endpoint, Node};
 use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
@@ -418,7 +418,7 @@ impl FanControlHooks for FanDeviceLogic<'_> {
     // Tests restart the device right after a change, so persist at once.
     const PERSIST_DELAY_MS: u32 = 0;
 
-    fn set_fan(&self, setting: FanSetting) -> Result<(), ()> {
+    fn set_fan(&self, setting: FanSetting) -> Result<(), DmError> {
         info!("Emulation: fan setting {:?}", setting);
 
         self.fan.update(|state| state.setting = setting);

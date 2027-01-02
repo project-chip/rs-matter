@@ -21,6 +21,7 @@
 use core::future::{pending, ready, Future};
 use core::mem::MaybeUninit;
 use core::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use core::ops::ControlFlow;
 
 use std::sync::Mutex;
 
@@ -434,7 +435,7 @@ impl NetCtl for ConnectingNetCtl<'_> {
 
     async fn scan<F>(&self, _: Option<&[u8]>, _: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         unreachable!()
     }
@@ -447,7 +448,7 @@ impl NetCtl for ConnectingNetCtl<'_> {
 }
 
 impl WirelessDiag for ConnectingNetCtl<'_> {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         Ok(self.log.events.lock().unwrap().last() == Some(&"connect"))
     }
 }

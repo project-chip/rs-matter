@@ -21,15 +21,14 @@ use core::fmt::{Debug, Display};
 use core::ops::ControlFlow;
 
 use crate::dm::clusters::net_comm::{
-    self, NetCtlError, NetworkCommissioningStatusEnum, NetworkCommissioningStatusMap as _,
-    NetworkType, Networks, NetworksError, NetworksErrorCode, ThreadCapabilitiesBitmap,
-    WirelessCreds,
+    self, NetCtlError, NetCtlErrorCode, NetworkCommissioningStatusEnum,
+    NetworkCommissioningStatusMap as _, NetworkType, Networks, NetworksError, NetworksErrorCode,
+    ThreadCapabilitiesBitmap, WirelessCreds,
 };
 use crate::dm::clusters::{thread_diag, wifi_diag};
 use crate::dm::DmError;
-use crate::error::{Error, ErrorCode};
 use crate::fmt::Bytes;
-use crate::persist::{load_logged, KvBlobStore};
+use crate::persist::{load_logged, KvBlobStore, PersistError};
 use crate::tlv::{FromTLV, TLVElement, TLVTag, TLVWrite, TlvError, TlvErrorCode, ToTLV};
 use crate::transport::network::btp::Btp;
 use crate::utils::init::{init, Init};
@@ -167,7 +166,7 @@ where
         mut kv: S,
         key: u16,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.reset();
 
         kv.remove(key, buf)?;
@@ -179,7 +178,7 @@ where
 
     /// Load all networks from the provided BLOB store
     ///
-    /// Networks that cannot be loaded leave the store empty.
+    /// Networks that cannot be loaded are logged, and leave the store empty.
     ///
     /// # Arguments
     /// - `store`: the BLOB store to load the networks from
@@ -190,10 +189,10 @@ where
         mut kv: S,
         key: u16,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.reset();
 
-        match load_logged(&mut kv, key, buf, |data| -> Result<(), Error> {
+        match load_logged(&mut kv, key, buf, |data| -> Result<(), NetworksError> {
             Ok(self.load(data)?)
         }) {
             Ok(Some(())) => info!(
@@ -225,7 +224,7 @@ where
         mut kv: S,
         key: u16,
         buf: &mut [u8],
-    ) -> Result<Option<NetworkType>, Error> {
+    ) -> Result<Option<NetworkType>, NetworksError> {
         match kv.load(key, buf)? {
             Some(data) => Ok(Self::stored_net_type(data)?),
             None => Ok(None),
@@ -737,7 +736,7 @@ impl defmt::Format for DisplayId<'_> {
 
 /// A no-op implementation of the `net_comm::NetCtl` trait suitable when non-concurrent provisioning over BTP is used.
 ///
-/// This implementation will throw `NetworkError::Other(ErrorCode::InvalidAction)` for the `scan` method
+/// This implementation will fail with `NetCtlErrorCode::Busy` for the `scan` method, as the node cannot scan meanwhile,
 /// and will silently return `Ok(())` for the `connect` method, which is meeting the non-concurrent provisioning expectations.
 pub struct NoopWirelessNetCtl(NetworkType);
 
@@ -762,15 +761,15 @@ impl net_comm::NetCtl for NoopWirelessNetCtl {
         false
     }
 
-    fn set_enabled(&self, _enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&self, _enabled: bool) -> Result<(), NetCtlError> {
         Ok(())
     }
 
     async fn scan<F>(&self, _network: Option<&[u8]>, _f: F) -> Result<(), NetCtlError>
     where
-        F: FnOnce(&net_comm::NetworkScanInfo) -> Result<(), Error>,
+        F: FnMut(&net_comm::NetworkScanInfo) -> ControlFlow<()>,
     {
-        Err(NetCtlError::Other(ErrorCode::InvalidAction.into()))
+        Err(NetCtlErrorCode::Busy.into())
     }
 
     async fn connect(&self, creds: &WirelessCreds<'_>) -> Result<(), NetCtlError> {
@@ -787,18 +786,18 @@ impl NetChangeNotif for NoopWirelessNetCtl {
 impl net_comm::NetCtlStatus for NoopWirelessNetCtl {
     fn last_networking_status(
         &self,
-    ) -> Result<Option<net_comm::NetworkCommissioningStatusEnum>, Error> {
+    ) -> Result<Option<net_comm::NetworkCommissioningStatusEnum>, NetCtlError> {
         Ok(None)
     }
 
-    fn last_network_id<F, R>(&self, f: F) -> Result<R, Error>
+    fn last_network_id<F, R>(&self, f: F) -> Result<R, NetCtlError>
     where
-        F: FnOnce(Option<&[u8]>) -> Result<R, Error>,
+        F: FnOnce(Option<&[u8]>) -> R,
     {
-        f(None)
+        Ok(f(None))
     }
 
-    fn last_connect_error_value(&self) -> Result<Option<i32>, Error> {
+    fn last_connect_error_value(&self) -> Result<Option<i32>, NetCtlError> {
         Ok(None)
     }
 }
@@ -961,9 +960,9 @@ where
         self.net_ctl.scan_max_time_seconds()
     }
 
-    fn supported_wifi_bands<F>(&self, f: F) -> Result<(), Error>
+    fn supported_wifi_bands<F>(&self, f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(net_comm::WiFiBandEnum) -> Result<(), Error>,
+        F: FnMut(net_comm::WiFiBandEnum) -> ControlFlow<()>,
     {
         self.net_ctl.supported_wifi_bands(f)
     }
@@ -976,13 +975,13 @@ where
         self.net_ctl.thread_version()
     }
 
-    fn set_enabled(&self, enabled: bool) -> Result<(), Error> {
+    fn set_enabled(&self, enabled: bool) -> Result<(), NetCtlError> {
         self.net_ctl.set_enabled(enabled)
     }
 
     async fn scan<F>(&self, network: Option<&[u8]>, f: F) -> Result<(), NetCtlError>
     where
-        F: FnMut(&net_comm::NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+        F: FnMut(&net_comm::NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
     {
         self.net_ctl.scan(network, f).await
     }
@@ -995,7 +994,7 @@ where
         let _ = NetCtlState::update_with_mutex::<()>(
             self.state,
             Some(network_id),
-            Err(NetCtlError::OtherConnectionFailure),
+            Err(NetCtlErrorCode::OtherConnectionFailure.into()),
         );
 
         let result = self.net_ctl.connect(creds).await;
@@ -1008,24 +1007,26 @@ impl<T> net_comm::NetCtlStatus for NetCtlWithStatusImpl<'_, T>
 where
     T: net_comm::NetCtl,
 {
-    fn last_networking_status(&self) -> Result<Option<NetworkCommissioningStatusEnum>, Error> {
+    fn last_networking_status(
+        &self,
+    ) -> Result<Option<NetworkCommissioningStatusEnum>, NetCtlError> {
         Ok(self.state.lock(|state| state.networking_status))
     }
 
-    fn last_network_id<F, R>(&self, f: F) -> Result<R, Error>
+    fn last_network_id<F, R>(&self, f: F) -> Result<R, NetCtlError>
     where
-        F: FnOnce(Option<&[u8]>) -> Result<R, Error>,
+        F: FnOnce(Option<&[u8]>) -> R,
     {
-        self.state.lock(|state| {
+        Ok(self.state.lock(|state| {
             if state.network_id.is_empty() {
                 f(None)
             } else {
                 f(Some(&state.network_id))
             }
-        })
+        }))
     }
 
-    fn last_connect_error_value(&self) -> Result<Option<i32>, Error> {
+    fn last_connect_error_value(&self) -> Result<Option<i32>, NetCtlError> {
         Ok(self.state.lock(|state| state.connect_error_value))
     }
 }
@@ -1043,7 +1044,7 @@ impl<T> wifi_diag::WirelessDiag for NetCtlWithStatusImpl<'_, T>
 where
     T: wifi_diag::WirelessDiag,
 {
-    fn connected(&self) -> Result<bool, DmError> {
+    fn connected(&self) -> Result<bool, NetCtlError> {
         self.net_ctl.connected()
     }
 }
@@ -1888,6 +1889,7 @@ mod tests {
     #[test]
     fn dropped_connect_is_recorded_as_failed() {
         use core::future::Future;
+        use core::ops::ControlFlow;
         use core::pin::pin;
         use core::task::{Context, Waker};
 
@@ -1895,7 +1897,6 @@ mod tests {
             NetCtl, NetCtlError, NetCtlStatus, NetworkCommissioningStatusEnum, NetworkScanInfo,
             NetworkType,
         };
-        use crate::error::Error;
         use crate::utils::sync::MaybeSend;
 
         use super::{NetCtlState, NetCtlWithStatusImpl};
@@ -1910,7 +1911,7 @@ mod tests {
 
             async fn scan<F>(&self, _network: Option<&[u8]>, _f: F) -> Result<(), NetCtlError>
             where
-                F: FnMut(&NetworkScanInfo) -> Result<(), Error> + MaybeSend,
+                F: FnMut(&NetworkScanInfo) -> ControlFlow<()> + MaybeSend,
             {
                 Ok(())
             }
@@ -1936,7 +1937,7 @@ mod tests {
             Some(NetworkCommissioningStatusEnum::OtherConnectionFailure)
         );
         assert!(net_ctl
-            .last_network_id(|id| Ok(id == Some(b"SSID".as_slice())))
+            .last_network_id(|id| id == Some(b"SSID".as_slice()))
             .unwrap());
     }
 }

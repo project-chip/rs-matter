@@ -17,8 +17,10 @@
 
 //! The errors of `rs-matter-im-core`, and the bridge to the legacy `Error`.
 
+use core::num::NonZeroU8;
+
 use crate::tlv::{TlvError, TlvErrorCode};
-use crate::{ImStatusCode, ImStatusErrorCode};
+use crate::{ImStatusCode, ImStatusErrorCode, Status};
 
 // Only for the bridge to the legacy `Error` below
 use rs_matter_utils::error::ErrorCode;
@@ -36,23 +38,130 @@ rs_matter_utils::error_type!(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum ImErrorCode {
-    /// The peer answered with this status.
-    Status(ImStatusErrorCode),
+    // `ImClientErrorCode` starts with the same codes in the same order, and has `Status` last
+    // too. So each code has the same value there, and converting into it compiles to nothing.
     /// The response cannot be decoded, or lacks what was asked for.
     InvalidResponse,
+    /// The peer answered with the status `0x02` of the cluster, together with `FAILURE`.
+    ///
+    /// What it means depends on the cluster, see [`cluster_status`](Self::cluster_status).
+    // Flat, because this enum would take two bytes with a second variant that
+    // holds another code
+    ClusterSpecific02,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific03,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific04,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific05,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific06,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific07,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific08,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific09,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0A,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0B,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0C,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0D,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0E,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific0F,
+    /// See [`ClusterSpecific02`](Self::ClusterSpecific02).
+    ClusterSpecific10,
+    /// The peer answered with this status.
+    Status(ImStatusErrorCode),
+}
+
+impl ImErrorCode {
+    /// The status of the cluster, if this code is one of `ClusterSpecific..`.
+    ///
+    /// `from_cluster_status` of the generated enum with the status codes of the cluster
+    /// gives its name, e.g. `StatusCode::from_cluster_status`.
+    pub const fn cluster_status(self) -> Option<NonZeroU8> {
+        NonZeroU8::new(match self {
+            Self::ClusterSpecific02 => 0x02,
+            Self::ClusterSpecific03 => 0x03,
+            Self::ClusterSpecific04 => 0x04,
+            Self::ClusterSpecific05 => 0x05,
+            Self::ClusterSpecific06 => 0x06,
+            Self::ClusterSpecific07 => 0x07,
+            Self::ClusterSpecific08 => 0x08,
+            Self::ClusterSpecific09 => 0x09,
+            Self::ClusterSpecific0A => 0x0A,
+            Self::ClusterSpecific0B => 0x0B,
+            Self::ClusterSpecific0C => 0x0C,
+            Self::ClusterSpecific0D => 0x0D,
+            Self::ClusterSpecific0E => 0x0E,
+            Self::ClusterSpecific0F => 0x0F,
+            Self::ClusterSpecific10 => 0x10,
+            _ => 0,
+        })
+    }
+
+    /// The code for a status of a cluster, or `None` if no cluster can have it.
+    const fn for_cluster_status(status: NonZeroU8) -> Option<Self> {
+        Some(match status.get() {
+            0x02 => Self::ClusterSpecific02,
+            0x03 => Self::ClusterSpecific03,
+            0x04 => Self::ClusterSpecific04,
+            0x05 => Self::ClusterSpecific05,
+            0x06 => Self::ClusterSpecific06,
+            0x07 => Self::ClusterSpecific07,
+            0x08 => Self::ClusterSpecific08,
+            0x09 => Self::ClusterSpecific09,
+            0x0A => Self::ClusterSpecific0A,
+            0x0B => Self::ClusterSpecific0B,
+            0x0C => Self::ClusterSpecific0C,
+            0x0D => Self::ClusterSpecific0D,
+            0x0E => Self::ClusterSpecific0E,
+            0x0F => Self::ClusterSpecific0F,
+            0x10 => Self::ClusterSpecific10,
+            _ => return None,
+        })
+    }
+}
+
+impl Status {
+    rs_matter_utils::__error_track_caller! {
+        /// `Ok(())` for `Success`, and `Err` with the failure otherwise.
+        ///
+        /// `FAILURE` with a status of the cluster is one of `ImErrorCode::ClusterSpecific..`,
+        /// and any other failure is `ImErrorCode::Status`.
+        pub fn result(&self) -> Result<(), ImError> {
+            let ImStatusCode::Error(status) = self.status else {
+                return Ok(());
+            };
+
+            // No failure other than `FAILURE` comes with a status of the cluster
+            let code = self
+                .cluster_status
+                .filter(|_| status == ImStatusErrorCode::Failure)
+                .and_then(ImErrorCode::for_cluster_status)
+                .unwrap_or(ImErrorCode::Status(status));
+
+            Err(code.into())
+        }
+    }
 }
 
 impl ImError {
     /// The error for a status the peer answered with in place of data.
     ///
-    /// A failure is `Status`. `Success` is not an error, so it is never a
-    /// `Status`: answering with it in place of data leaves out the data, which
-    /// is an `InvalidResponse`. Where `Success` is a valid answer, e.g. for a
-    /// write, the caller handles it before calling this.
-    pub(crate) fn for_status(status: ImStatusCode) -> Self {
-        match status.error() {
-            None => ImErrorCode::InvalidResponse.into(),
-            Some(status) => ImErrorCode::Status(status).into(),
+    /// `Success` is not an error, so it is never a `Status`: answering with it in
+    /// place of data leaves out the data, which is an `InvalidResponse`. Where
+    /// `Success` is a valid answer, e.g. for a write, use [`Status::result`].
+    pub(crate) fn for_status(status: Status) -> Self {
+        match status.result() {
+            Ok(()) => ImErrorCode::InvalidResponse.into(),
+            Err(err) => err,
         }
     }
 }
@@ -80,16 +189,6 @@ rs_matter_utils::error_from!(
     }
 );
 
-rs_matter_utils::error_from!(
-    /// A failure status the peer answered with becomes `Status`.
-    ///
-    /// With `error-location`, the place of the conversion is recorded. Pass
-    /// a closure to `map_err`, e.g. `map_err(|status| status.into())`, not
-    /// `map_err(ImError::from)`: through a function path, the place recorded
-    /// is inside `map_err`.
-    ImStatusErrorCode => ImError, |status| ImErrorCode::Status(status).into()
-);
-
 // TODO: Remove this bridge once all dependent crates have been refactored to
 // explicitly handle `ImError`.
 impl From<ImErrorCode> for ErrorCode {
@@ -97,15 +196,29 @@ impl From<ImErrorCode> for ErrorCode {
         match value {
             ImErrorCode::Status(status) => status.to_error_code(),
             ImErrorCode::InvalidResponse => ErrorCode::InvalidData,
+            ImErrorCode::ClusterSpecific02
+            | ImErrorCode::ClusterSpecific03
+            | ImErrorCode::ClusterSpecific04
+            | ImErrorCode::ClusterSpecific05
+            | ImErrorCode::ClusterSpecific06
+            | ImErrorCode::ClusterSpecific07
+            | ImErrorCode::ClusterSpecific08
+            | ImErrorCode::ClusterSpecific09
+            | ImErrorCode::ClusterSpecific0A
+            | ImErrorCode::ClusterSpecific0B
+            | ImErrorCode::ClusterSpecific0C
+            | ImErrorCode::ClusterSpecific0D
+            | ImErrorCode::ClusterSpecific0E
+            | ImErrorCode::ClusterSpecific0F
+            | ImErrorCode::ClusterSpecific10 => ErrorCode::Failure,
         }
     }
 }
 
-/// The statuses that have a legacy `ErrorCode` of their own, for the conversions
-/// in both directions.
+/// The statuses that have a legacy `ErrorCode` of their own.
 ///
-/// One table rather than a `match` for each direction, to save flash: the values
-/// of the statuses have gaps, so a `match` on them compiles to many comparisons.
+/// A table rather than a `match`, to save flash: the values of the statuses have
+/// gaps, so a `match` on them compiles to many comparisons.
 const LEGACY_CODES: [(ImStatusErrorCode, ErrorCode); 21] = [
     (ImStatusErrorCode::UnsupportedNode, ErrorCode::NodeNotFound),
     (
@@ -172,23 +285,6 @@ const LEGACY_CODES: [(ImStatusErrorCode, ErrorCode); 21] = [
     (ImStatusErrorCode::InvalidInState, ErrorCode::InvalidInState),
 ];
 
-/// A code that is not in `LEGACY_CODES` becomes `Failure`, except for two codes
-/// that share the status of another code.
-impl From<ErrorCode> for ImStatusErrorCode {
-    // One copy, to save flash
-    #[inline(never)]
-    fn from(e: ErrorCode) -> Self {
-        match e {
-            ErrorCode::NoMemory => Self::ResourceExhausted,
-            ErrorCode::TLVUnexpectedNull => Self::ConstraintError,
-            _ => LEGACY_CODES
-                .iter()
-                .find(|(_, code)| *code == e)
-                .map_or(Self::Failure, |(status, _)| *status),
-        }
-    }
-}
-
 impl ImStatusErrorCode {
     /// Convert a failure status to the legacy `ErrorCode`.
     ///
@@ -219,9 +315,17 @@ mod tests {
 
     use rs_matter_utils::error::Error;
 
+    /// A failure with this status of the cluster.
+    fn failure(cluster_status: u8) -> Status {
+        Status::new(
+            ImStatusErrorCode::Failure.into(),
+            NonZeroU8::new(cluster_status),
+        )
+    }
+
     #[test]
     fn code_is_one_byte() {
-        // `InvalidResponse` takes one of the values that `ImStatusCode` leaves unused
+        // The flat codes take values that `ImStatusErrorCode` leaves unused
         assert_eq!(core::mem::size_of::<ImErrorCode>(), 1);
     }
 
@@ -255,63 +359,60 @@ mod tests {
             ImError::for_status(ImStatusErrorCode::UnsupportedAttribute.into()).code(),
             ImErrorCode::Status(ImStatusErrorCode::UnsupportedAttribute)
         );
+        assert_eq!(
+            ImError::for_status(failure(0x04)).code(),
+            ImErrorCode::ClusterSpecific04
+        );
         // `Success` carries no data
         assert_eq!(
-            ImError::for_status(ImStatusCode::Success).code(),
+            ImError::for_status(ImStatusCode::Success.into()).code(),
             ImErrorCode::InvalidResponse
         );
     }
 
     #[test]
-    fn legacy_status_mapping() {
-        // The error-code mapping is its own inverse for every status that
-        // `From<ErrorCode>` produces. The bridges of the converted crates
-        // rely on this: an error that goes from the legacy `Error` to a status
-        // and back must keep its status.
-        for code in [
-            ImStatusErrorCode::Failure,
-            ImStatusErrorCode::UnsupportedNode,
-            ImStatusErrorCode::UnsupportedEndpoint,
-            ImStatusErrorCode::UnsupportedCluster,
-            ImStatusErrorCode::UnsupportedAttribute,
-            ImStatusErrorCode::UnsupportedCommand,
-            ImStatusErrorCode::UnsupportedEvent,
-            ImStatusErrorCode::InvalidAction,
-            ImStatusErrorCode::InvalidCommand,
-            ImStatusErrorCode::InvalidDataType,
-            ImStatusErrorCode::UnsupportedAccess,
-            ImStatusErrorCode::Busy,
-            ImStatusErrorCode::DataVersionMismatch,
-            ImStatusErrorCode::ResourceExhausted,
-            ImStatusErrorCode::FailSafeRequired,
-            ImStatusErrorCode::NeedsTimedInteraction,
-            ImStatusErrorCode::ConstraintError,
-            ImStatusErrorCode::DynamicConstraintError,
-            ImStatusErrorCode::NotFound,
-            ImStatusErrorCode::AlreadyExists,
-            ImStatusErrorCode::InvalidTransportType,
-            ImStatusErrorCode::InvalidInState,
-        ] {
-            assert_eq!(ImStatusErrorCode::from(code.to_error_code()), code);
+    fn status_of_the_cluster_is_kept() {
+        for status in 0x02..=0x10 {
+            let code = failure(status).result().unwrap_err().code();
+
+            assert_eq!(code.cluster_status(), NonZeroU8::new(status));
+            assert_eq!(ErrorCode::from(code), ErrorCode::Failure);
         }
-        assert_eq!(ImStatusCode::Success.to_error_code(), None);
+
+        // No cluster can have these, so what is left is the other status
+        for status in [0x01, 0x11, 0xFF] {
+            let code = failure(status).result().unwrap_err().code();
+
+            assert_eq!(code, ImErrorCode::Status(ImStatusErrorCode::Failure));
+            assert_eq!(code.cluster_status(), None);
+        }
+
+        // A status of the cluster does not hide a status other than `FAILURE`
+        let denied = Status::new(
+            ImStatusErrorCode::AccessRestricted.into(),
+            NonZeroU8::new(0x02),
+        );
+        assert_eq!(
+            denied.result().unwrap_err().code(),
+            ImErrorCode::Status(ImStatusErrorCode::AccessRestricted)
+        );
+
+        // A cluster may define a status that comes with `Success`
+        let success = Status::new(ImStatusCode::Success, NonZeroU8::new(0x02));
+        assert!(success.result().is_ok());
+    }
+
+    #[test]
+    fn legacy_status_mapping() {
+        for (status, code) in LEGACY_CODES {
+            assert_eq!(status.to_error_code(), code);
+        }
+        // Without a legacy code of its own
         assert_eq!(
             ImStatusErrorCode::Timeout.to_error_code(),
             ErrorCode::Failure
         );
-        assert_eq!(
-            ImStatusErrorCode::from(ErrorCode::NoSpace),
-            ImStatusErrorCode::Failure
-        );
-        // The two codes that share the status of another code
-        assert_eq!(
-            ImStatusErrorCode::from(ErrorCode::NoMemory),
-            ImStatusErrorCode::ResourceExhausted
-        );
-        assert_eq!(
-            ImStatusErrorCode::from(ErrorCode::TLVUnexpectedNull),
-            ImStatusErrorCode::ConstraintError
-        );
+        assert_eq!(ImStatusCode::Success.to_error_code(), None);
     }
 
     #[test]

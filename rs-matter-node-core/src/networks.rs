@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -725,7 +725,6 @@ impl<'a> Iterator for ThreadTLV<'a> {
 mod tests {
     mod error {
         use crate::dm::{DmError, DmErrorCode};
-        use crate::error::ErrorCode;
         use crate::im::ImStatusErrorCode;
         use crate::persist::{PersistError, PersistErrorCode};
         use crate::tlv::{TlvError, TlvErrorCode};
@@ -740,23 +739,43 @@ mod tests {
         }
 
         #[test]
-        fn dm_error_has_the_status_of_the_legacy_code() {
-            let codes = [
-                NetworksErrorCode::NetworkIdNotFound,
-                NetworksErrorCode::DuplicateNetworkId,
-                NetworksErrorCode::OutOfRange,
-                NetworksErrorCode::BoundsExceeded,
-                NetworksErrorCode::Unsupported,
-                NetworksErrorCode::InvalidValue,
-                NetworksErrorCode::Persist(PersistErrorCode::NoSpace),
-                NetworksErrorCode::Persist(PersistErrorCode::BufferTooSmall),
-                NetworksErrorCode::Persist(PersistErrorCode::Io),
-                NetworksErrorCode::Persist(PersistErrorCode::InvalidValue),
-            ];
-
-            for code in codes {
-                let status = ImStatusErrorCode::from(ErrorCode::from(code));
-
+        fn statuses_for_the_peer() {
+            for (code, status) in [
+                (
+                    NetworksErrorCode::NetworkIdNotFound,
+                    ImStatusErrorCode::NotFound,
+                ),
+                (
+                    NetworksErrorCode::DuplicateNetworkId,
+                    ImStatusErrorCode::Failure,
+                ),
+                (NetworksErrorCode::OutOfRange, ImStatusErrorCode::Failure),
+                (
+                    NetworksErrorCode::BoundsExceeded,
+                    ImStatusErrorCode::Failure,
+                ),
+                (
+                    NetworksErrorCode::Unsupported,
+                    ImStatusErrorCode::InvalidAction,
+                ),
+                (NetworksErrorCode::InvalidValue, ImStatusErrorCode::Failure),
+                (
+                    NetworksErrorCode::Persist(PersistErrorCode::NoSpace),
+                    ImStatusErrorCode::ResourceExhausted,
+                ),
+                (
+                    NetworksErrorCode::Persist(PersistErrorCode::BufferTooSmall),
+                    ImStatusErrorCode::Failure,
+                ),
+                (
+                    NetworksErrorCode::Persist(PersistErrorCode::Io),
+                    ImStatusErrorCode::Failure,
+                ),
+                (
+                    NetworksErrorCode::Persist(PersistErrorCode::InvalidValue),
+                    ImStatusErrorCode::Failure,
+                ),
+            ] {
                 assert_eq!(
                     DmError::from(NetworksError::from(code)).code(),
                     DmErrorCode::Status(status)
