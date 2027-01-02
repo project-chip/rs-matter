@@ -138,10 +138,10 @@ fn test_subscription_survives_reboot() {
             exchange
                 .send_with(|_, wb| {
                     StatusResp::write(wb, ImStatusCode::Success)?;
-                    Ok::<_, rs_matter::error::Error>(Some(OpCode::StatusResponse.into()))
+                    Ok::<_, anyhow::Error>(Some(OpCode::StatusResponse.into()))
                 })
                 .await?;
-            Ok::<_, rs_matter::error::Error>(opcode)
+            Ok::<_, anyhow::Error>(opcode)
         };
 
         match select(server, client).await {

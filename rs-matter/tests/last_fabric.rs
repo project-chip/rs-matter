@@ -24,6 +24,7 @@ use core::ops::ControlFlow;
 
 use rand_core::Rng;
 
+use anyhow::Error;
 use rs_matter::cert::gen::VALID_FOREVER;
 use rs_matter::cert::MAX_CERT_TLV_AND_ASN1_LEN;
 use rs_matter::crypto::{test_only_crypto, Crypto};
@@ -38,7 +39,6 @@ use rs_matter::dm::{
     Async, AsyncHandler, ChainedHandler, DataModel, Dataver, DmError, EmptyHandler, Endpoint,
     HandlerContext, LifecycleOp, Node,
 };
-use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::onboard::cac::RcacGenerator;
 use rs_matter::persist::{KvBlobStoreAccess, NETWORKS_KEY};
@@ -233,8 +233,7 @@ fn commissioned(
             ssid: b"Home",
             pass: b"pass",
         },
-    )
-    .map_err(|_| rs_matter::error::ErrorCode::InvalidData)?;
+    )?;
 
     wifi.set_managed(true);
 

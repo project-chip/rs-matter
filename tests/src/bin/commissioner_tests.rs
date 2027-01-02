@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -47,13 +47,13 @@ use std::process::ExitCode;
 
 use log::{error, info};
 
+use anyhow::{bail, Error};
 use rs_matter::cert::gen::VALID_FOREVER;
 use rs_matter::cert::{MAX_CERT_TLV_AND_ASN1_LEN, MAX_CERT_TLV_LEN};
 use rs_matter::crypto::{
     default_crypto, CanonAeadKey, CanonPkcSecretKey, Crypto, Rng as _, SecretKey, SigningSecretKey,
 };
 use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::onboard::cac::{IcacGenerator, RcacGenerator};
 use rs_matter::onboard::noc::NocGenerator;
 use rs_matter::onboard::{CommissionOptions, Commissioner};
@@ -139,8 +139,7 @@ fn parse_args() -> Result<Args, String> {
 
 async fn run(args: Args) -> Result<CommissionResult, Error> {
     let bind_addr: SocketAddr = "[::]:0".parse().unwrap();
-    let socket =
-        async_io::Async::<UdpSocket>::bind(bind_addr).map_err(|_| ErrorCode::NoNetworkInterface)?;
+    let socket = async_io::Async::<UdpSocket>::bind(bind_addr)?;
     info!(
         "controller bound on {}",
         socket.get_ref().local_addr().unwrap()
@@ -164,8 +163,7 @@ async fn run(args: Args) -> Result<CommissionResult, Error> {
 
     match select(&mut transport_fut, &mut flow_fut).await {
         Either::First(r) => {
-            error!("transport exited prematurely: {r:?}");
-            Err(ErrorCode::NoExchange.into())
+            bail!("transport exited prematurely: {r:?}")
         }
         Either::Second(result) => result,
     }
@@ -285,8 +283,7 @@ async fn run_commission<C: Crypto>(
         match select(&mut commission_fut, &mut timeout).await {
             Either::First(r) => r?,
             Either::Second(_) => {
-                error!("commission() timed out after {COMMISSION_TIMEOUT_SECS}s");
-                return Err(ErrorCode::RxTimeout.into());
+                bail!("commission() timed out after {COMMISSION_TIMEOUT_SECS}s");
             }
         }
     };
@@ -301,8 +298,7 @@ async fn run_commission<C: Crypto>(
         // stub resolver stands in for the mDNS backend this harness does not run,
         // answering with the address we were given on the command line.
         let SocketAddr::V6(peer_sock) = args.peer_addr else {
-            error!("expected an IPv6 device address");
-            return Err(ErrorCode::InvalidData.into());
+            bail!("expected an IPv6 device address");
         };
 
         let mdns_table = [(DEVICE_NODE_ID, peer_sock)];
@@ -316,8 +312,7 @@ async fn run_commission<C: Crypto>(
                 unreachable!("the stub resolver never returns")
             }
             Either::Second(_) => {
-                error!("complete_via_case() timed out after {COMMISSION_TIMEOUT_SECS}s");
-                return Err(ErrorCode::RxTimeout.into());
+                bail!("complete_via_case() timed out after {COMMISSION_TIMEOUT_SECS}s");
             }
         }
     }

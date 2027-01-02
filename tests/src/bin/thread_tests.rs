@@ -37,6 +37,7 @@ use futures_lite::StreamExt;
 
 use rand::Rng;
 
+use anyhow::{bail, Context, Error};
 use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::level_control::LevelControlHooks;
 use rs_matter::dm::clusters::app::on_off::{self, test::TestOnOffDeviceLogic, OnOffHooks};
@@ -55,7 +56,6 @@ use rs_matter::dm::networks::thread::otbr::OtbrCtl;
 use rs_matter::dm::networks::wireless::{NetCtlState, NetCtlWithStatusImpl, ThreadNetworks};
 use rs_matter::dm::networks::{NetChangeNotif, SysNetifs};
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, Endpoint, Node};
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;
@@ -139,10 +139,7 @@ fn run() -> Result<(), Error> {
             Err(_) => Connection::system().await,
         }
     })
-    .map_err(|e| {
-        log::error!("Failed to connect to the (otbr-agent) D-Bus bus: {e}");
-        ErrorCode::NoNetworkInterface
-    })?;
+    .context("Failed to connect to the (otbr-agent) D-Bus bus")?;
 
     let otbr_ctl = OtbrCtl::new(&connection);
 
@@ -151,10 +148,7 @@ fn run() -> Result<(), Error> {
     futures_lite::future::block_on(otbr_ctl.connect(&WirelessCreds::Thread {
         dataset_tlv: &dataset,
     }))
-    .map_err(|e| {
-        log::error!("Failed to attach to the Thread network: {e:?}");
-        ErrorCode::NoNetworkInterface
-    })?;
+    .context("Failed to attach to the Thread network")?;
 
     // As for `wireless_tests`: seed the provisioned Thread network, because
     // the harness commissions this node on-network and the tests expect to
@@ -165,8 +159,7 @@ fn run() -> Result<(), Error> {
         &WirelessCreds::Thread {
             dataset_tlv: &dataset,
         },
-    )
-    .map_err(|_| ErrorCode::InvalidData)?;
+    )?;
 
     let seed = networks;
     let state = THREAD_STATE.init(InteractionModelState::new());
@@ -198,8 +191,7 @@ fn run() -> Result<(), Error> {
         &net_ctl_state,
         Some(&ext_pan_id),
         Ok::<_, rs_matter::dm::clusters::net_comm::NetCtlError>(()),
-    )
-    .map_err(|_| ErrorCode::InvalidState)?;
+    )?;
 
     let im = InteractionModel::new(
         matter,
@@ -392,25 +384,19 @@ where
 /// Decode the operational dataset from [`DATASET_ENV`].
 fn dataset_from_env() -> Result<Vec<u8>, Error> {
     let Some(hex) = std::env::var_os(DATASET_ENV) else {
-        log::error!("`{DATASET_ENV}` is not set; it must carry the hex TLVs of the operational dataset to attach to");
-        return Err(ErrorCode::InvalidData.into());
+        bail!("`{DATASET_ENV}` is not set; it must carry the hex TLVs of the operational dataset to attach to");
     };
 
     let hex = hex.to_string_lossy();
     let hex = hex.trim();
 
     if hex.len() % 2 != 0 || hex.is_empty() {
-        log::error!("`{DATASET_ENV}` is not an even-length hex string");
-        return Err(ErrorCode::InvalidData.into());
+        bail!("`{DATASET_ENV}` is not an even-length hex string");
     }
 
     hex.as_bytes()
         .chunks(2)
-        .map(|pair| {
-            let pair =
-                core::str::from_utf8(pair).map_err(|_| Error::from(ErrorCode::InvalidData))?;
-            u8::from_str_radix(pair, 16).map_err(|_| ErrorCode::InvalidData.into())
-        })
+        .map(|pair| Ok(u8::from_str_radix(core::str::from_utf8(pair)?, 16)?))
         .collect()
 }
 
@@ -438,6 +424,5 @@ fn dataset_ext_pan_id(dataset: &[u8]) -> Result<[u8; 8], Error> {
         offset += len;
     }
 
-    log::error!("`{DATASET_ENV}` does not contain an Extended PAN ID TLV");
-    Err(ErrorCode::InvalidData.into())
+    bail!("`{DATASET_ENV}` does not contain an Extended PAN ID TLV")
 }

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -19,8 +19,8 @@
 
 use bitflags::bitflags;
 
+use anyhow::Error;
 use rs_matter::dm::GlobalElements;
-use rs_matter::error::Error;
 use rs_matter::im::{AttrPath, AttrResp, AttrStatus, DataVersionFilter, EventFilter, EventPath};
 use rs_matter::im::{OpCode, IM_REVISION, PROTO_ID_INTERACTION_MODEL};
 use rs_matter::im::{ReportDataResp, WriteReqTag};

@@ -31,6 +31,7 @@ use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 
 use rand_core::Rng;
 
+use anyhow::Error;
 use rs_matter::crypto::{test_only_crypto, Crypto};
 use rs_matter::dm::clusters::app::level_control::LevelControlHooks;
 use rs_matter::dm::clusters::app::on_off::{
@@ -41,7 +42,6 @@ use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node};
-use rs_matter::error::Error;
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::respond::DefaultResponder;

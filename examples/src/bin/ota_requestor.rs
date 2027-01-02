@@ -59,7 +59,6 @@ use rs_matter::dm::{
     NonBlockingHandler, ReadContext, ReadReply, RunError,
 };
 use rs_matter::dm::{DmError, DmErrorCode, ImStatusErrorCode};
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::ota::{OtaImageHeader, OTA_IMAGE_DIGEST_SHA256};
 use rs_matter::persist::DirKvBlobStore;
 use rs_matter::sc::ExchangeInitiator as _;
@@ -116,7 +115,7 @@ static MATTER_STACK: StaticCell<MatterStack<BUMP_SIZE, EthNetwork>> = StaticCell
 /// The buffers of the update loop, kept out of its future.
 static OTA_SCRATCH: StaticCell<IfMutex<[u8; SCRATCH_LEN]>> = StaticCell::new();
 
-fn main() -> Result<(), Error> {
+fn main() -> anyhow::Result<()> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
@@ -170,7 +169,7 @@ fn main() -> Result<(), Error> {
     ));
 
     // Run with a simple `block_on`. Any local executor would do.
-    futures_lite::future::block_on(matter)
+    Ok(futures_lite::future::block_on(matter)?)
 }
 
 /// The Node meta-data: a root node plus an OTA Requestor endpoint.
@@ -283,7 +282,7 @@ impl OtaUpdater<'_> {
         ctx: &impl HandlerContext,
         provider: &Provider,
         scratch: &mut [u8],
-    ) -> Result<bool, Error> {
+    ) -> anyhow::Result<bool> {
         let matter = self.matter;
 
         let dev = matter.dev_det();
@@ -342,7 +341,7 @@ impl OtaUpdater<'_> {
         update.set_target_version(version);
         let update_token = &token_buf[..token_len];
 
-        let uri = core::str::from_utf8(&uri_buf[..uri_len]).map_err(|_| ErrorCode::InvalidData)?;
+        let uri = core::str::from_utf8(&uri_buf[..uri_len])?;
         let (node_id, fd) = parse_bdx_url(uri)?;
 
         info!("OTA: downloading version {version} from node 0x{node_id:016x} ({fd})");
@@ -375,8 +374,7 @@ impl OtaUpdater<'_> {
             let len = (header.payload_size - received).min(chunk_buf.len() as u64) as usize;
             let n = reader.read(&mut chunk_buf[..len]).await?;
             if n == 0 {
-                // The transfer ended before the payload did.
-                return Err(ErrorCode::InvalidData.into());
+                anyhow::bail!("the transfer ended before the payload did");
             }
 
             // A real device writes `&chunk_buf[..n]` to a spare firmware slot here.
@@ -389,9 +387,9 @@ impl OtaUpdater<'_> {
             ));
         }
 
-        // Nothing may follow the payload; reading to the end completes the transfer.
+        // Reading to the end completes the transfer.
         if reader.read(chunk_buf).await? != 0 {
-            return Err(ErrorCode::InvalidData.into());
+            anyhow::bail!("the image goes on after its payload");
         }
 
         // Only a payload matching its digest may be applied.

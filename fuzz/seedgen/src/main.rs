@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -42,12 +42,11 @@ use rs_matter::crypto::{
     test_only_crypto, Aead, CanonAeadKey, CanonAeadKeyRef, CanonPkcPublicKeyRef, Crypto,
     CryptoSensitiveRef, Digest, Hash, Kdf,
 };
-use rs_matter::error::Error;
 use rs_matter::fabric::Fabric;
 use rs_matter::onboard::cac::RcacGenerator;
 use rs_matter::onboard::noc::NocGenerator;
 use rs_matter::sc::pase::spake2p::{Spake2P, Spake2pVerifierPasswordRef, Spake2pVerifierStr};
-use rs_matter::tlv::{TLVElement, TLVTag, TLVWrite};
+use rs_matter::tlv::{TLVElement, TLVTag, TLVWrite, TlvError};
 use rs_matter::utils::storage::WriteBuf;
 
 #[path = "../../fuzz_targets/clusters/all_clusters.rs"]
@@ -63,7 +62,7 @@ const fn c(tag: u8) -> TLVTag {
     TLVTag::Context(tag)
 }
 
-type R = Result<(), Error>;
+type R = Result<(), TlvError>;
 
 // The flags of a message in the input
 const I: u8 = 0x01;

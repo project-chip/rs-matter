@@ -42,6 +42,7 @@ use log::{error, info, warn};
 
 use futures_lite::StreamExt;
 
+use anyhow::Error;
 use rand::Rng;
 use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::elec_energy_meas::{
@@ -66,7 +67,6 @@ use rs_matter::dm::devices::{DEV_TYPE_ELECTRICAL_SENSOR, DEV_TYPE_THERMOSTAT};
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, Endpoint, Node};
-use rs_matter::error::Error;
 use rs_matter::im::{ImStatusErrorCode, InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;

@@ -21,7 +21,6 @@ use cfg_if::cfg_if;
 
 use crate::im::ImStatusErrorCode;
 use crate::tlv::{FromTLV, TLVElement, TLVTag, TlvError, TlvErrorCode, ToTLV};
-use crate::utils::error::ErrorCode;
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
@@ -245,38 +244,16 @@ rs_matter_utils::error_type!(
 /// A `KvBlobStore` returns only `NoSpace`, `BufferTooSmall` and `Io`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[repr(u8)]
 pub enum PersistErrorCode {
-    // TODO: Until the legacy `ErrorCode` is gone, each code is written as the
-    // value of the legacy code it maps to, so that the bridge below compiles to
-    // nothing. The test `code_values` below checks the values. When the bridge
-    // goes, remove the values.
-    //
-    // `NoSpace` maps to the legacy `ResourceExhausted`, not to the legacy
-    // `NoSpace`: a cluster handler that returns the legacy `NoSpace` has its
-    // reply split into chunks by the Interaction Model.
     /// The storage has no room for the value.
-    NoSpace = ErrorCode::ResourceExhausted as u8,
+    NoSpace,
     /// The value is larger than the buffer it is stored from or loaded into.
-    BufferTooSmall = ErrorCode::BufferTooSmall as u8,
+    BufferTooSmall,
     /// The storage failed to read, write or remove, for any other reason, e.g.
     /// a failure of the device, or a corruption the storage detects itself.
-    Io = ErrorCode::StdIoError as u8,
+    Io,
     /// The value cannot be encoded or decoded as TLV. Only from `Persist`.
-    InvalidValue = ErrorCode::InvalidData as u8,
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `PersistError`.
-impl From<PersistErrorCode> for ErrorCode {
-    fn from(value: PersistErrorCode) -> Self {
-        match value {
-            PersistErrorCode::NoSpace => ErrorCode::ResourceExhausted,
-            PersistErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
-            PersistErrorCode::Io => ErrorCode::StdIoError,
-            PersistErrorCode::InvalidValue => ErrorCode::InvalidData,
-        }
-    }
+    InvalidValue,
 }
 
 // For `Persist::store_tlv` and `Persist::load_tlv`. The TLV writer runs out of
@@ -309,7 +286,7 @@ rs_matter_utils::error_from!(PersistError => DmError);
 impl From<std::io::Error> for PersistError {
     rs_matter_utils::__error_track_caller! {
         fn from(err: std::io::Error) -> Self {
-            crate::utils::error::Error2::new_with_source(PersistErrorCode::Io, err).into()
+            crate::utils::error::Error::new_with_source(PersistErrorCode::Io, err).into()
         }
     }
 }
@@ -1044,7 +1021,6 @@ mod tests {
     use std::rc::Rc;
 
     use crate::tlv::{FromTLV, TLVElement, TLVTag, ToTLV};
-    use crate::utils::error::{Error, ErrorCode};
     use crate::utils::sync::blocking::Mutex;
 
     use super::{
@@ -1125,18 +1101,6 @@ mod tests {
         assert_eq!(super::BASIC_INFO_KEY, 256);
         assert!(super::REBOOT_COUNT_KEY < super::PERSISTENT_SUBSCRIPTIONS_START);
         assert!(super::KV_BUF_SIZE >= 1024);
-    }
-
-    #[test]
-    fn bridge_keeps_the_value() {
-        for code in [
-            PersistErrorCode::NoSpace,
-            PersistErrorCode::BufferTooSmall,
-            PersistErrorCode::Io,
-            PersistErrorCode::InvalidValue,
-        ] {
-            assert_eq!(ErrorCode::from(code) as u8, code as u8);
-        }
     }
 
     #[cfg(feature = "std")]
@@ -1261,16 +1225,16 @@ mod tests {
         // Serializer error
         let err = persist
             .store(1, |_| {
-                Err::<Option<usize>, Error>(ErrorCode::NoSpace.into())
+                Err::<Option<usize>, PersistError>(PersistErrorCode::InvalidValue.into())
             })
             .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::NoSpace);
+        assert_eq!(err.code(), PersistErrorCode::InvalidValue);
         assert_eq!(mem.len(), 0);
 
         // ... ignored unless strict
         Persist::new(&shared)
             .store(1, |_| {
-                Err::<Option<usize>, Error>(ErrorCode::NoSpace.into())
+                Err::<Option<usize>, PersistError>(PersistErrorCode::InvalidValue.into())
             })
             .unwrap();
         assert_eq!(mem.len(), 0);
@@ -1302,7 +1266,7 @@ mod tests {
 
         // With no scratch space the serializer is never invoked and nothing is stored
         persist
-            .store(1, |_| -> Result<Option<usize>, Error> {
+            .store(1, |_| -> Result<Option<usize>, PersistError> {
                 panic!("serializer must not run with an empty buffer")
             })
             .unwrap();

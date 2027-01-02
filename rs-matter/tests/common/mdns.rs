@@ -26,11 +26,13 @@
 //!   multicast packets sent by the device are received by the controller on the
 //!   same host.
 
+use rs_matter::crypto::Crypto;
 use rs_matter::transport::network::mdns::{DottedName, MdnsRemoteService};
 use rs_matter::transport::network::{IpAddr, MatterRemoteService, SocketAddrV6};
 use rs_matter::utils::storage::String;
 use rs_matter::Matter;
-use rs_matter::{crypto::Crypto, error::Error};
+
+use anyhow::{Context, Error};
 
 #[allow(unused)]
 pub async fn run_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(), Error> {
@@ -76,9 +78,7 @@ async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(
     #[cfg(unix)]
     #[inline(never)]
     fn initialize_network() -> Result<(Ipv4Addr, Vec<Ipv6Addr>, u32), Error> {
-        use log::error;
         use nix::{net::if_::InterfaceFlags, sys::socket::SockaddrIn6};
-        use rs_matter::error::ErrorCode;
 
         let interfaces = || {
             nix::ifaddrs::getifaddrs().unwrap().filter(|ia| {
@@ -106,10 +106,7 @@ async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(
                     })
             })
             .next()
-            .ok_or_else(|| {
-                error!("Cannot find network interface suitable for mDNS broadcasting");
-                ErrorCode::StdIoError
-            })?;
+            .context("Cannot find network interface suitable for mDNS broadcasting")?;
 
         // Advertise *every* IPv6 address configured on the chosen interface, not
         // only the one that got the interface selected: a node has to publish an
@@ -141,11 +138,7 @@ async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(
     fn initialize_network() -> Result<(Ipv4Addr, Vec<Ipv6Addr>, u32), Error> {
         use std::net::IpAddr;
 
-        use log::error;
-        use rs_matter::error::ErrorCode;
-
-        let interfaces = if_addrs::get_if_addrs()
-            .map_err(|_| ErrorCode::StdIoError)?
+        let interfaces = if_addrs::get_if_addrs()?
             .into_iter()
             .filter(|ia| {
                 ia.oper_status == if_addrs::IfOperStatus::Up && !ia.is_loopback() && !ia.is_p2p
@@ -164,10 +157,7 @@ async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(
                         IpAddr::V6(_) => None,
                     })
             })
-            .ok_or_else(|| {
-                error!("Cannot find network interface suitable for mDNS broadcasting");
-                ErrorCode::StdIoError
-            })?;
+            .context("Cannot find network interface suitable for mDNS broadcasting")?;
 
         // Every IPv6 address of the interface, as on Unix
         let ipv6_addrs = interfaces

@@ -48,20 +48,21 @@ use rs_matter_dm::endpoints::RootHandler;
 use rs_matter_dm::networks::wireless::NetCtlState;
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm_core::persist::{KvBlobStore, KvBlobStoreAccess, NETWORKS_KEY};
-use rs_matter_dm_core::{AttrChangeNotifier, AttrId, ClusterId, DataModel, EndptId, RunError};
+use rs_matter_dm_core::{
+    AttrChangeNotifier, AttrId, ClusterId, DataModel, DmError, EndptId, RunError, RunErrorCode,
+};
 use rs_matter_im::{InteractionModel, InteractionModelState, ReportDataHandler};
 use rs_matter_node::{DevCommData, Matter, MATTER_PORT};
 use rs_matter_pairing::qr::QrTextType;
 use rs_matter_pairing::DiscoveryCapabilities;
 use rs_matter_respond::{DefaultResponder, ExchangeHandler, Responder};
-use rs_matter_sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
+use rs_matter_sc::pase::{CommWindowError, MAX_COMM_WINDOW_TIMEOUT_SECS};
 use rs_matter_transport::network::tcp::TcpCapability;
 use rs_matter_transport::network::{
     Address, ChainedNetwork, NetworkError, NetworkMulticast, NetworkReceive, NetworkSend, NoNetwork,
 };
 use rs_matter_transport::MatterBuffers;
-use rs_matter_utils::error::Error;
-use rs_matter_utils::futures::{select, select_slice, Coalesce};
+use rs_matter_utils::futures::{select, select_slice, Coalesce, Either};
 use rs_matter_utils::init::{init, Init};
 use rs_matter_utils::storage::Vec;
 use rs_matter_utils::sync::blocking::{self, CellMutex};
@@ -476,7 +477,7 @@ where
     /// `handler` is the same data model handler that is passed to the run method: the
     /// Interaction Model broadcasts a `FactoryReset` lifecycle op to it, so
     /// cluster handlers owning persisted state of their own can drop it too.
-    pub async fn reset<C, H, K>(&self, crypto: C, handler: H, store: K) -> Result<(), Error>
+    pub async fn reset<C, H, K>(&self, crypto: C, handler: H, store: K) -> Result<(), DmError>
     where
         C: Crypto,
         H: DataModel,
@@ -493,7 +494,7 @@ where
 
         // Reset the events counter so we don't carry a stale watermark across a
         // factory reset (Matter Core spec R1.5.1, §7.14.1.1).
-        Ok(self.im(crypto, handler, &kv, ()).factory_reset().await?)
+        self.im(crypto, handler, &kv, ()).factory_reset().await
     }
 
     /// Run the startup sequence of the stack: re-hydrate the persisted state and
@@ -506,19 +507,26 @@ where
     /// instance that is then run: a resumed subscription borrows that instance's
     /// IM buffers, and constructing an `InteractionModel` clears the
     /// subscriptions table.
-    pub async fn startup<C, K>(&self, crypto: C, store: K) -> Result<(), Error>
+    pub async fn startup<C, K>(&self, crypto: C, store: K) -> Result<(), RunError>
     where
         C: Crypto,
         K: KvBlobStore + MaybeSend,
     {
         let kv = self.matter.kv(store);
 
-        self.matter.startup(&kv)?;
+        self.matter.startup(&kv).map_err(|err| {
+            error!("Loading the persisted state failed: {:?}", err);
+            RunError::from(err)
+        })?;
 
         if !self.matter().has_fabrics() {
             info!("Device is not commissioned yet, opening commissioning window...");
 
-            self.open_basic_comm_window(crypto, &DummyAttrNotifier)?;
+            self.open_basic_comm_window(crypto, &DummyAttrNotifier)
+                .map_err(|err| {
+                    error!("Opening the commissioning window failed: {:?}", err);
+                    err.convert(RunErrorCode::Failed)
+                })?;
         } else {
             info!("Device is already commissioned");
         }
@@ -541,6 +549,9 @@ where
 
     /// Open the basic communication window, which allows commissioning tools to discover and commission the device.
     ///
+    /// The QR code and the pairing code are logged too. If that fails, e.g. because the
+    /// running transport uses the buffer for it, the window is still open.
+    ///
     /// # Arguments
     /// - `crypto` - a user-provided crypto implementation, necessary for the secure sessions establishment that happens in the basic communication window
     /// - `notify` - a user-provided `AttrChangeNotifier`; typically, `Data Model::change_notify`; used to notify the Matter instance about changes in the state of the clusters' attributes, so that it can notify commissioning tools about them
@@ -548,18 +559,25 @@ where
         &self,
         crypto: C,
         notify: &dyn AttrChangeNotifier,
-    ) -> Result<(), Error>
+    ) -> Result<(), CommWindowError>
     where
         C: Crypto,
     {
         self.matter()
             .open_basic_comm_window(MAX_COMM_WINDOW_TIMEOUT_SECS, crypto, notify)?;
 
-        self.matter()
-            .print_standard_qr_text(self.discovery_capabilities())?;
+        let disc_caps = self.discovery_capabilities();
 
-        self.matter()
-            .print_standard_qr_code(QrTextType::Unicode, self.discovery_capabilities())?;
+        if let Err(err) = self
+            .matter()
+            .print_standard_qr_text(disc_caps)
+            .and_then(|_| {
+                self.matter()
+                    .print_standard_qr_code(QrTextType::Unicode, disc_caps)
+            })
+        {
+            warn!("The QR code cannot be printed: {:?}", err);
+        }
 
         Ok(())
     }
@@ -598,18 +616,23 @@ where
         net_interface: u32,
         until: X,
         comm: Option<(R, S)>,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         C: Crypto,
         U: NetStack,
-        X: Future<Output = Result<(), Error>> + MaybeSend,
+        X: Future<Output = Result<(), RunError>> + MaybeSend,
         R: NetworkReceive,
         S: NetworkSend,
     {
         let mut until_task = pin!(until);
         let mut netw_task = pin!(self.run_oper_loop(crypto, net_stack, net_interface, comm));
 
-        select(&mut netw_task, &mut until_task).coalesce().await
+        match select(&mut netw_task, &mut until_task).await {
+            Either::First(result) => {
+                result.map_err(|err| network_failed("The operational network", err))
+            }
+            Either::Second(result) => result,
+        }
     }
 
     async fn run_oper_loop<C, U, R, S>(
@@ -618,7 +641,7 @@ where
         net_stack: &U,
         net_interface: u32,
         comm: Option<(R, S)>,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         C: Crypto,
         U: NetStack,
@@ -709,7 +732,7 @@ where
         multicast: M,
         mut comm: Option<(CR, CS)>,
         is_oper: F,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         C: Crypto,
         S: NetworkSend,
@@ -728,15 +751,12 @@ where
                 ChainedNetwork::new(is_oper, recv, comm_recv),
                 ChainedNetwork::new(Address::is_udp, multicast, NoNetwork),
             )
-            .await?;
+            .await
         } else {
             info!("Running operational network");
 
-            self.run_transport_net(crypto, send, recv, multicast)
-                .await?;
+            self.run_transport_net(crypto, send, recv, multicast).await
         }
-
-        Ok(())
     }
 
     /// This method runs the mDNS service.
@@ -746,6 +766,9 @@ where
     ///
     /// This is necessary because mDNS needs to know the current IP addresses and
     /// also needs to stop when the netif goes down.
+    ///
+    /// If the interfaces cannot be listed, the network counts as down, and they are listed
+    /// again after a while. So this method never returns.
     ///
     /// # Arguments
     /// - `crypto` - a user-provided crypto implementation
@@ -758,7 +781,7 @@ where
         net_stack: &U,
         netif: &I,
         mdns: &mut M,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         C: Crypto,
         U: NetStack,
@@ -784,6 +807,14 @@ where
                     operational: false,
                     netif_index: 0,
                 }
+            }
+
+            /// Set the state to the one without a suitable interface.
+            fn clear(&mut self) {
+                self.operational = false;
+                self.ipv6.clear();
+                self.ipv4 = Ipv4Addr::UNSPECIFIED;
+                self.mac = [0; 8];
             }
         }
 
@@ -813,18 +844,17 @@ where
         }
 
         /// Load the first of the most suitable interfaces.
-        fn load_netif_state<I>(net_diag: &I, state: &mut NetifState) -> Result<(), Error>
+        ///
+        /// Return `false` if the interfaces cannot be listed. The network is down then.
+        fn load_netif_state<I>(net_diag: &I, state: &mut NetifState) -> bool
         where
             I: NetifDiag,
         {
-            state.operational = false;
-            state.ipv6.clear();
-            state.ipv4 = Ipv4Addr::UNSPECIFIED;
-            state.mac = [0; 8];
+            state.clear();
 
             let mut best_rank = 0;
 
-            net_diag.netifs(&mut |ni| {
+            let result = net_diag.netifs(&mut |ni| {
                 let rank = netif_rank(ni);
 
                 if rank > best_rank {
@@ -855,37 +885,45 @@ where
                 }
 
                 Ok(())
-            })?;
+            });
 
-            Ok(())
+            if let Err(err) = result {
+                warn!("The network interfaces cannot be listed: {:?}", err);
+
+                state.clear();
+
+                return false;
+            }
+
+            true
         }
 
-        async fn wait_changed<I>(
-            net_diag: &I,
-            cur_state: &NetifState,
-            new_state: &mut NetifState,
-        ) -> Result<(), Error>
+        async fn wait_changed<I>(net_diag: &I, cur_state: &NetifState, new_state: &mut NetifState)
         where
             I: NetifDiag + NetChangeNotif,
         {
             loop {
-                load_netif_state(net_diag, new_state)?;
+                let loaded = load_netif_state(net_diag, new_state);
 
                 if &*new_state != cur_state {
                     info!(
                         "Netif change detected.\n    Old: {:?}\n    New: {:?}",
                         cur_state, new_state
                     );
-                    break Ok(());
+                    break;
                 }
 
-                trace!("No change");
-                net_diag.wait_changed().await;
+                if loaded {
+                    trace!("No change");
+                    net_diag.wait_changed().await;
+                } else {
+                    Timer::after(Duration::from_secs(5)).await;
+                }
             }
         }
 
         let mut new_state = NetifState::new();
-        load_netif_state(netif, &mut new_state)?;
+        load_netif_state(netif, &mut new_state);
 
         loop {
             let cur_state = new_state.clone();
@@ -918,13 +956,9 @@ where
                     info!("Netif down");
                     core::future::pending::<()>().await;
                 }
-
-                Ok(())
             });
 
-            select(&mut netif_changed_task, &mut mdns_task)
-                .coalesce()
-                .await?;
+            select(&mut netif_changed_task, &mut mdns_task).await;
         }
     }
 
@@ -956,7 +990,7 @@ where
     async fn run_im<C, H, K, R>(
         &self,
         im: &MatterStackInteractionModel<'_, C, H, K, R>,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         C: Crypto,
         H: DataModel,
@@ -972,13 +1006,13 @@ where
         let mut responder = pin!(self.run_responder(im));
         let mut im_job = pin!(im.run());
 
-        Ok(select(&mut responder, &mut im_job).coalesce().await?)
+        select(&mut responder, &mut im_job).coalesce().await
     }
 
     async fn run_im_with_bump<C, H, K, R>(
         &self,
         im: &MatterStackInteractionModel<'_, C, H, K, R>,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         C: Crypto,
         H: DataModel,
@@ -994,7 +1028,7 @@ where
         let mut responder = pin_alloc!(self.bump, self.run_responder_with_bump(im));
         let mut im_job = pin!(im.run());
 
-        Ok(select(&mut responder, &mut im_job).coalesce().await?)
+        select(&mut responder, &mut im_job).coalesce().await
     }
 
     /// Re-hydrate the Interaction Model state (events watermark, persisted
@@ -1007,7 +1041,7 @@ where
     async fn startup_im<C, H, K, R>(
         &self,
         im: &MatterStackInteractionModel<'_, C, H, K, R>,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         C: Crypto,
         H: DataModel,
@@ -1021,7 +1055,10 @@ where
             return Ok(());
         }
 
-        Ok(im.startup().await?)
+        im.startup().await.map_err(|err| {
+            error!("The startup of the Interaction Model failed: {:?}", err);
+            err.into()
+        })
     }
 
     async fn run_responder<C, H, K, R>(
@@ -1110,6 +1147,33 @@ where
     {
         self.matter().run(crypto, send, recv, multicast)
     }
+
+    /// Drop the sessions and the exchanges of an earlier run.
+    pub(crate) fn reset_transport(&self) -> Result<(), RunError> {
+        self.matter().reset_transport().map_err(|err| {
+            error!("Resetting the transport failed: {:?}", err);
+            err.convert(RunErrorCode::Failed).into()
+        })
+    }
+}
+
+/// The error for a run that ends because `what` failed with `err`, which is logged here,
+/// as a [`RunError`] does not hold it.
+pub(crate) fn network_failed(what: &str, err: NetworkError) -> RunError {
+    error!("{} failed: {:?}", what, err);
+
+    err.into()
+}
+
+/// The random number generator of `crypto` for the cluster handlers of a run.
+pub(crate) fn weak_rand<C>(crypto: &C) -> Result<C::WeakRand<'_>, RunError>
+where
+    C: Crypto,
+{
+    crypto.weak_rand().map_err(|err| {
+        error!("No random number generator: {:?}", err);
+        err.convert(RunErrorCode::Failed).into()
+    })
 }
 
 /// A trait representing a user task that needs access to the operational network interface
@@ -1121,11 +1185,15 @@ where
 /// Upon re-connection, the task would be started again.
 pub trait UserTask: MaybeSend {
     /// Run the task with the given network stack and network interface
+    ///
+    /// If the task fails, the run method of the stack ends with its error, and with it the
+    /// node. So return only an error that the node cannot go on with, and handle the others,
+    /// e.g. by trying again. Log the cause first, as a [`RunError`] does not hold it.
     fn run<S, N>(
         &mut self,
         net_stack: S,
         netif: N,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif;
@@ -1139,7 +1207,7 @@ where
         &mut self,
         net_stack: S,
         netif: N,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -1153,12 +1221,12 @@ impl UserTask for () {
         &mut self,
         _net_stack: S,
         _netif: N,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         S: NetStack,
         N: NetifDiag + NetChangeNotif,
     {
-        core::future::pending::<Result<(), Error>>()
+        core::future::pending::<Result<(), RunError>>()
     }
 }
 

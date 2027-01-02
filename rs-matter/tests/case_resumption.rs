@@ -39,6 +39,7 @@ use core::pin::pin;
 
 use log::info;
 
+use anyhow::Error;
 use rs_matter::cert::gen::VALID_FOREVER;
 use rs_matter::cert::MAX_CERT_TLV_AND_ASN1_LEN;
 use rs_matter::crypto::{
@@ -46,7 +47,6 @@ use rs_matter::crypto::{
     SigningSecretKey, AEAD_CANON_KEY_LEN,
 };
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM};
-use rs_matter::error::Error;
 use rs_matter::onboard::cac::RcacGenerator;
 use rs_matter::onboard::noc::NocGenerator;
 use rs_matter::respond::Responder;

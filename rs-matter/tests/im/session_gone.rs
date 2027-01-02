@@ -20,12 +20,12 @@
 
 use std::sync::Mutex;
 
+use anyhow::Error;
 use rs_matter::crypto::Crypto;
 use rs_matter::dm::{
     AsyncHandler, DmError, EndptId, HandlerContext, InvokeContext, InvokeReply, LifecycleOp,
     MatchContext, Metadata, Node, OperationContext, ReadContext, ReadReply, WriteContext,
 };
-use rs_matter::error::Error;
 use rs_matter::im::{AttrDataTag, AttrPath, CmdDataTag, GenericPath, ImClient};
 use rs_matter::tlv::{TLVTag, TLVWrite};
 use rs_matter::utils::futures::{block_on, select, Either};

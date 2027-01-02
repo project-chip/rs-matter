@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Project CHIP Authors
+ * Copyright (c) 2026-2027 Project CHIP Authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -33,7 +33,7 @@
 //!     // One method per command. Parameterized commands return the
 //!     // codegen-emitted typed request builder over `CmdDataBuilder<Self, 2>`;
 //!     // empty-request commands open + close `Data` internally and return `Self`.
-//!     fn push_<cluster>_<command>(self, endpoint: EndptId) -> Result<…, Error>;
+//!     fn push_<cluster>_<command>(self, endpoint: EndptId) -> Result<…, TlvError>;
 //! }
 //!
 //! impl<P> <ClusterName>CmdRequests<P> for CmdDataArrayBuilder<P>
@@ -553,12 +553,12 @@ fn cmd_requests_trait(cluster: &Cluster, context: &IdlGenerateContext) -> TokenS
 ///
 /// Method shape per command:
 /// - **DefaultSuccess** (`cmd.output == NO_RESPONSE`): yields
-///   `(EndptId, Result<(), Error>)` — see
+///   `(EndptId, Result<(), ImError>)` — see
 ///   [`rs_matter::im::InvokeResp::statuses`]. Useful for batched
 ///   invokes that mix DefaultSuccess and response-bearing commands;
 ///   single-command DefaultSuccess invokes don't populate
 ///   `invoke_responses` at all.
-/// - **Response-bearing**: yields `(EndptId, Result<<Output><'a>, Error>)` —
+/// - **Response-bearing**: yields `(EndptId, Result<<Output><'a>, ImError>)` —
 ///   see [`rs_matter::im::InvokeResp::responses`]. The codegen-emitted
 ///   response struct (e.g. `MoveToLevelResponse<'a>`) is `FromTLV`-able
 ///   over the lifetime `'a` of the underlying RX buffer.
@@ -609,7 +609,7 @@ fn cmd_responses_trait(cluster: &Cluster, context: &IdlGenerateContext) -> Token
          `use` this trait to call `.{cluster_snake}_inv_resp()` on an \
          `InvokeResp`; the returned [`{cluster_camel}CmdResponsesView`] \
          exposes one iterator method per command, each yielding \
-         `(EndptId, Result<<Output>, Error>)` — see \
+         `(EndptId, Result<<Output>, ImError>)` — see \
          [`{krate}::im::InvokeResp::responses`] / \
          [`{krate}::im::InvokeResp::statuses`] for the per-entry \
          semantics.",
@@ -618,7 +618,7 @@ fn cmd_responses_trait(cluster: &Cluster, context: &IdlGenerateContext) -> Token
     let view_doc = Literal::string(&format!(
         "Cluster-scoped response view onto a [`{krate}::im::InvokeResp`] \
          for the `{cluster_id}` cluster. Each method returns an \
-         iterator of `(EndptId, Result<R, Error>)` over the entries \
+         iterator of `(EndptId, Result<R, ImError>)` over the entries \
          in `invoke_responses` whose path matches that command. \
          Command names that would collide with the view's own \
          inherent methods (see `RESERVED_VIEW_METHOD_NAMES` in the \
@@ -726,7 +726,7 @@ fn attr_responses_trait(
          `.{cluster_snake}_read_resp()` on a `ReportDataResp`; the \
          returned [`{cluster_camel}AttrResponsesView`] exposes one \
          iterator method per attribute (scalar, string, struct and \
-         list alike), each yielding `(EndptId, Result<T, Error>)`. The \
+         list alike), each yielding `(EndptId, Result<T, ImError>)`. The \
          item type borrows the response, so string/struct/list \
          attributes come back as `Utf8Str<'a>`/`OctetStr<'a>`, the \
          codegen struct wrapper `Foo<'a>`, or `TLVArray<'a, _>` \
@@ -737,7 +737,7 @@ fn attr_responses_trait(
         "Cluster-scoped response view onto a \
          [`{krate}::im::ReportDataResp`] for the `{cluster_id}` \
          cluster. Each method returns an iterator of \
-         `(EndptId, Result<T, Error>)` over the entries in \
+         `(EndptId, Result<T, ImError>)` over the entries in \
          `attr_reports` whose path matches that attribute. Attribute \
          names that would collide with the view's own inherent \
          methods (see `RESERVED_VIEW_METHOD_NAMES` in the codegen) \
@@ -774,7 +774,7 @@ fn attr_responses_trait(
 ///
 /// Single entry method per cluster (`<cluster_snake>_write_resp`);
 /// per-*writable* attribute iterator methods on the view. Each yields
-/// `(EndptId, Result<(), Error>)` — see
+/// `(EndptId, Result<(), ImError>)` — see
 /// [`rs_matter::im::WriteResp::statuses`]. Wildcards expand per the
 /// Matter spec; the iterator yields one entry per expanded path.
 fn write_responses_trait(cluster: &Cluster, context: &IdlGenerateContext) -> TokenStream {
@@ -812,14 +812,14 @@ fn write_responses_trait(cluster: &Cluster, context: &IdlGenerateContext) -> Tok
          `.{cluster_snake}_write_resp()` on a `WriteResp`; the returned \
          [`{cluster_camel}WriteResponsesView`] exposes one iterator \
          method per writable attribute, each yielding \
-         `(EndptId, Result<(), Error>)`.",
+         `(EndptId, Result<(), ImError>)`.",
         cluster_id = cluster.id,
     ));
     let view_doc = Literal::string(&format!(
         "Cluster-scoped write-status view onto a \
          [`{krate}::im::WriteResp`] for the `{cluster_id}` cluster. \
          Each method returns an iterator of \
-         `(EndptId, Result<(), Error>)` over the entries in \
+         `(EndptId, Result<(), ImError>)` over the entries in \
          `write_responses` whose path matches that attribute. \
          Attribute names that would collide with the view's own \
          inherent methods (see `RESERVED_VIEW_METHOD_NAMES` in the \
@@ -860,17 +860,17 @@ fn write_responses_trait(cluster: &Cluster, context: &IdlGenerateContext) -> Tok
 /// ```ignore
 /// pub trait <ClusterName>Client: ImClient {
 ///     // DefaultSuccess command, parameterized:
-///     async fn <cluster>_<cmd><F>(self, ep: EndptId, request: F) -> Result<(), Error>
+///     async fn <cluster>_<cmd><F>(self, ep: EndptId, request: F) -> Result<(), ImClient::Error>
 ///     where F: FnMut(<Cmd>RequestBuilder<...>) -> Result<<parent>, TlvError>;
 ///
 ///     // DefaultSuccess command, empty-request:
-///     async fn <cluster>_<cmd>(self, ep: EndptId) -> Result<(), Error>;
+///     async fn <cluster>_<cmd>(self, ep: EndptId) -> Result<(), ImClient::Error>;
 ///
 ///     // Scalar attribute read:
-///     async fn <cluster>_<attr>_read(self, ep: EndptId) -> Result<T, Error>;
+///     async fn <cluster>_<attr>_read(self, ep: EndptId) -> Result<T, ImClient::Error>;
 ///
 ///     // Scalar attribute write:
-///     async fn <cluster>_<attr>_write(self, ep: EndptId, value: T) -> Result<(), Error>;
+///     async fn <cluster>_<attr>_write(self, ep: EndptId, value: T) -> Result<(), ImClient::Error>;
 /// }
 /// impl<T: ImClient> <ClusterName>Client for T {}
 /// ```
@@ -909,11 +909,11 @@ fn client_trait(
     //
     // Two flavours of body:
     // - DefaultSuccess (`cmd.output == NO_RESPONSE`): returns
-    //   `Result<(), Error>`; drains the chunk loop internally so the
+    //   `Result<(), ImClient::Error>`; drains the chunk loop internally so the
     //   trailing `StatusResponse(Success)` ACK is sent before
     //   returning.
     // - Response-bearing: returns
-    //   `Result<<Output>Handle<_>, Error>`. The handle keeps the
+    //   `Result<<Output>Handle<_>, ImClient::Error>`. The handle keeps the
     //   transaction's RX buffer alive; the caller materialises the
     //   borrowed response via `handle.response()?` and explicitly
     //   `.complete().await?`s to send the trailing `StatusResponse(Success)`.
@@ -1062,7 +1062,7 @@ fn client_trait(
     // `AddNetwork` and `RemoveNetwork` return `NetworkConfigResponse`),
     // so we collect the unique output names and emit one `Handle`
     // per output. `cmd.output == NO_RESPONSE` ("DefaultSuccess") is
-    // skipped — those commands return `Result<(), Error>` directly.
+    // skipped — those commands return `Result<(), ImClient::Error>` directly.
     let mut output_names: Vec<&str> = Vec::new();
     for cmd in &cluster.commands {
         if cmd.output != NO_RESPONSE && !output_names.contains(&cmd.output.as_str()) {
@@ -1114,13 +1114,13 @@ fn client_trait(
     // Two flavours, by attribute value type:
     //
     // - **Scalar** (`Copy`, small): `<attr>_read(endpoint)` returns
-    //   `Result<T, Error>` by value, draining the chunk loop internally.
+    //   `Result<T, ImClient::Error>` by value, draining the chunk loop internally.
     //
     // - **Non-scalar** (string, octet string, struct, list): the value
     //   *borrows* the RX buffer (`Utf8Str<'_>`, `Foo<'_>`, …) and so
     //   cannot be returned by value. Instead `<attr>_read_with(endpoint, f)`
     //   takes a closure: it reads, decodes the value, and calls
-    //   `f(Result<Value, Error>)` *while the borrow is live*, returning
+    //   `f(Result<Value, ImError>)` *while the borrow is live*, returning
     //   whatever owned `R` the closure produces — then drains the chunk
     //   loop (sending the trailing `StatusResponse`). A non-served optional
     //   attribute (or any peer-side failure) surfaces as the `Err` arm
@@ -1174,7 +1174,7 @@ fn client_trait(
             quote!(
                 #[doc = "Read a non-scalar attribute (string, octet string, struct or list) \
                          whose value *borrows* the response buffer. Decodes the value and \
-                         passes `Result<Value, Error>` to `f` while the borrow is live, \
+                         passes `Result<Value, ImError>` to `f` while the borrow is live, \
                          returning the owned `R` that `f` produces (copy out what you need, \
                          e.g. `|v| v.map(|s| s.to_string())`). A non-served optional \
                          attribute surfaces as `Err` to `f`."]
@@ -1275,9 +1275,9 @@ fn client_trait(
          result. The cluster ID, command/attribute \
          ID, request opcode, retransmit loop, response-chunk iteration, \
          and status-only handling are all baked in. DefaultSuccess \
-         commands return `Result<(), Error>` and drain the response \
+         commands return `Result<(), ImClient::Error>` and drain the response \
          internally; response-bearing commands return \
-         `Result<<RespStruct>Handle<_>, Error>` — the handle keeps \
+         `Result<<RespStruct>Handle<_>, ImClient::Error>` — the handle keeps \
          the RX buffer alive so the caller can read the borrowed \
          response via `.response()?` before `.complete().await?`ing \
          the transaction.\n\n\

@@ -75,7 +75,6 @@ use rs_matter::dm::devices::{DEV_TYPE_ELECTRICAL_SENSOR, DEV_TYPE_THERMOSTAT};
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node};
-use rs_matter::error::Error;
 use rs_matter::utils::futures::{select, Coalesce};
 use rs_matter::utils::sync::blocking::{CellMutex, Mutex};
 use rs_matter::utils::timers::{Duration, Instant, Timer};
@@ -104,7 +103,7 @@ const BUMP_SIZE: usize = 32 * 1024;
 /// The stack is allocated statically to avoid program stack blowups.
 static MATTER_STACK: StaticCell<MatterStack<BUMP_SIZE, EthNetwork>> = StaticCell::new();
 
-fn main() -> Result<(), Error> {
+fn main() -> anyhow::Result<()> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
@@ -200,7 +199,7 @@ fn main() -> Result<(), Error> {
     let all = select(&mut matter, &mut term).coalesce();
 
     // Run with a simple `block_on`. Any local executor would do.
-    futures_lite::future::block_on(all)
+    Ok(futures_lite::future::block_on(all)?)
 }
 
 /// The node hosts a Groups server, so it must support listening to groups.

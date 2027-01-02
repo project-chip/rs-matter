@@ -44,7 +44,7 @@ impl air_quality::ClusterHandler for AirQualityHandler {
             air_quality::AttributeId::AirQuality
         ));
 
-	fn air_quality(&self, _ctx: impl ReadContext) -> Result<AirQualityEnum, Error> {
+	fn air_quality(&self, _ctx: impl ReadContext) -> Result<AirQualityEnum, DmError> {
         Ok(self.sensor.read_aqi())
     }
 

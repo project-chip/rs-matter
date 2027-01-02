@@ -41,9 +41,9 @@
 use core::cell::Cell;
 use core::num::NonZeroU8;
 
+use anyhow::Error;
 use rs_matter::crypto::test_only_crypto;
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
-use rs_matter::error::Error;
 use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::sc::{OpCode, ScErrorCode};
 use rs_matter::transport::exchange::Exchange;

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -15,7 +15,7 @@
  *    limitations under the License.
  */
 
-use rs_matter::error::Error;
+use anyhow::Error;
 use rs_matter::im::EventDataTag;
 use rs_matter::im::EventFilter;
 use rs_matter::im::EventPath;
@@ -372,7 +372,7 @@ where
 
     for ev in events {
         // Encode the data first: the closure given to `push` can only fail with a
-        // `TlvError`, and `test_to_tlv` returns the legacy `Error`
+        // `TlvError`, and `test_to_tlv` returns an `anyhow::Error`
         let mut buf = [0u8; 2048];
         let mut end = 0;
         if let Some(data) = ev.data {

@@ -29,12 +29,11 @@ use rs_matter_dm::clusters::wifi_diag::WirelessDiag;
 use rs_matter_dm::clusters::{thread_diag, wifi_diag};
 use rs_matter_dm::networks::wireless::NetCtlState;
 use rs_matter_dm::networks::NetChangeNotif;
-use rs_matter_dm_core::DmError;
+use rs_matter_dm_core::{DmError, RunError};
 use rs_matter_sc::pase::CommWindowState;
 use rs_matter_transport::network::btp::{AdvData, Btp};
-use rs_matter_transport::network::NoNetwork;
-use rs_matter_utils::error::Error;
-use rs_matter_utils::futures::{select, select3, select4, Coalesce, Either4};
+use rs_matter_transport::network::{NetworkError, NoNetwork};
+use rs_matter_utils::futures::{select, select3, select4, Coalesce, Either3};
 use rs_matter_utils::sync::MaybeSend;
 use rs_matter_utils::timers::{Duration, Timer};
 
@@ -42,7 +41,7 @@ use crate::ble::GattPeripheral;
 use crate::mdns::Mdns;
 use crate::net::NetStack;
 use crate::network::{Embedding, StackNetwork};
-use crate::{pin_alloc, MatterStack};
+use crate::{network_failed, pin_alloc, MatterStack};
 
 pub use gatt::*;
 pub use thread::*;
@@ -513,7 +512,7 @@ where
         netif: &N,
         mdns: &mut D,
         gatt: &mut G,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         C: Crypto,
         S: NetStack,
@@ -533,7 +532,7 @@ where
         netif: &N,
         mdns: &mut D,
         peripheral: &mut P,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         C: Crypto,
         S: NetStack,
@@ -571,9 +570,10 @@ where
             self.run_oper_netif_mdns(crypto, net_stack, netif, mdns)
         );
 
-        select3(&mut btp_task, &mut net_task, &mut mdns_task)
-            .coalesce()
-            .await
+        match select3(&mut btp_task, &mut net_task, &mut mdns_task).await {
+            Either3::First(result) => result.map_err(|err| network_failed("BLE", err)),
+            Either3::Second(result) | Either3::Third(result) => result,
+        }
     }
 
     pub(crate) async fn run_btp<C, P>(
@@ -581,7 +581,7 @@ where
         btp: &Btp,
         crypto: &C,
         mut peripheral: P,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         C: Crypto,
         P: GattPeripheral,
@@ -624,17 +624,15 @@ where
             Ok(())
         });
 
-        match select4(
+        select4(
             &mut btp_task,
             &mut net_task,
             &mut oper_net_act_task,
             &mut comm_window_task,
         )
+        .coalesce()
         .await
-        {
-            Either4::First(result) | Either4::Third(result) | Either4::Fourth(result) => result,
-            Either4::Second(result) => Ok(result?),
-        }
+        .map_err(|err| network_failed("BLE", err))
     }
 
     /// Run the GATT peripheral (and with it the BTP transport), but only for as long as the
@@ -645,7 +643,7 @@ where
         btp: &Btp,
         peripheral: &mut P,
         adv_data: &AdvData,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         P: GattPeripheral,
     {

@@ -15,6 +15,7 @@
  *    limitations under the License.
  */
 
+use anyhow::Error;
 use rs_matter::crypto::{Crypto, Rng};
 use rs_matter::dm::clusters::app::level_control::LevelControlHooks;
 use rs_matter::dm::clusters::app::on_off::{
@@ -30,7 +31,6 @@ use rs_matter::dm::{
     HandlerContext, InvokeContext, InvokeReply, LifecycleOp, MatchContext, Metadata, Node,
     ReadContext, ReadReply, WriteContext,
 };
-use rs_matter::error::Error;
 use rs_matter::{clusters, handler_chain_type, Matter};
 
 use crate::common::e2e::E2eRunner;

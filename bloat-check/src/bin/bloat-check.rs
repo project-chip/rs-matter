@@ -78,7 +78,6 @@ use rs_matter::dm::networks::wireless::{
 };
 use rs_matter::dm::networks::NetChangeNotif;
 use rs_matter::dm::{Async, Dataver, DmError, Endpoint, FnMatcher, Node, RunError};
-use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;
@@ -548,7 +547,7 @@ async fn mdns_task(
 }
 
 #[inline(always)]
-fn btp_task_fut<'a>(_btp: &'a Btp) -> impl Future<Output = Result<(), Error>> + 'a {
+fn btp_task_fut<'a>(_btp: &'a Btp) -> impl Future<Output = Result<(), NetworkError>> + 'a {
     core::future::pending()
 }
 

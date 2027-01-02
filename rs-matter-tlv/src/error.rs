@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -16,9 +16,6 @@
  */
 
 //! The error type of `rs-matter-tlv`.
-
-// Only for the bridge to the legacy `Error` below
-use rs_matter_utils::error::ErrorCode;
 
 rs_matter_utils::error_type!(
     /// The error of `rs-matter-tlv`.
@@ -40,42 +37,22 @@ pub enum TlvErrorCode {
     //   the order of their values. A new code goes at the end, with the next
     //   value.
     //
-    // See "Code values" in `docs/error-refactor-issue-192.md`. The test
+    // See "The values of `DmErrorCode`" in `docs/errors.md`. The test
     // `code_values` below checks the values.
-    //
-    // TODO: Until the legacy `ErrorCode` is gone, each code is written as the
-    // value of the legacy code it maps to, so that the bridge below compiles to
-    // nothing. When the bridge goes, write the numbers instead.
     /// The byte stream is not well-formed TLV.
-    Malformed = ErrorCode::InvalidData as u8,
+    Malformed = 0x02,
     /// The element is well-formed but not of the requested type.
-    TypeMismatch = ErrorCode::TLVTypeMismatch as u8,
+    TypeMismatch = 0x03,
     /// A required element or context tag is absent.
-    NotFound = ErrorCode::NotFound as u8,
+    NotFound = 0x04,
     /// The element has the right type, but the value is not an acceptable one.
-    InvalidValue = ErrorCode::Invalid as u8,
+    InvalidValue = 0x05,
     /// The destination container could not hold the decoded data.
-    CapacityExceeded = ErrorCode::ConstraintError as u8,
+    CapacityExceeded = 0x06,
     /// The value is the reserved null sentinel where null is not permitted.
-    UnexpectedNull = ErrorCode::TLVUnexpectedNull as u8,
+    UnexpectedNull = 0x07,
     /// The TLV writer ran out of room.
-    NoSpace = ErrorCode::NoSpace as u8,
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `TlvError`.
-impl From<TlvErrorCode> for ErrorCode {
-    fn from(value: TlvErrorCode) -> Self {
-        match value {
-            TlvErrorCode::Malformed => ErrorCode::InvalidData,
-            TlvErrorCode::TypeMismatch => ErrorCode::TLVTypeMismatch,
-            TlvErrorCode::NotFound => ErrorCode::NotFound,
-            TlvErrorCode::InvalidValue => ErrorCode::Invalid,
-            TlvErrorCode::CapacityExceeded => ErrorCode::ConstraintError,
-            TlvErrorCode::UnexpectedNull => ErrorCode::TLVUnexpectedNull,
-            TlvErrorCode::NoSpace => ErrorCode::NoSpace,
-        }
-    }
+    NoSpace = 0x08,
 }
 
 #[cfg(test)]
@@ -94,7 +71,6 @@ mod tests {
         }
     }
 
-    /// The values from "Code values" in `docs/error-refactor-issue-192.md`.
     /// They must not change: see the comment on `TlvErrorCode`.
     #[test]
     fn code_values() {
@@ -214,20 +190,5 @@ mod tests {
             code(wb.u16(&TLVTag::Anonymous, 0x1234)),
             TlvErrorCode::NoSpace
         );
-    }
-
-    #[test]
-    fn bridge_keeps_the_value() {
-        for code in [
-            TlvErrorCode::Malformed,
-            TlvErrorCode::TypeMismatch,
-            TlvErrorCode::NotFound,
-            TlvErrorCode::InvalidValue,
-            TlvErrorCode::CapacityExceeded,
-            TlvErrorCode::NoSpace,
-            TlvErrorCode::UnexpectedNull,
-        ] {
-            assert_eq!(ErrorCode::from(code) as u8, code as u8);
-        }
     }
 }

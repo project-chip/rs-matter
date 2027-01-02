@@ -22,8 +22,8 @@
 use core::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use core::num::NonZeroU8;
 
+use anyhow::Error;
 use rs_matter::crypto::{test_only_crypto, Crypto};
-use rs_matter::error::Error;
 use rs_matter::im::encoding::ReportDataResp;
 use rs_matter::im::{
     AttrPath, GenericPath, ImStatusErrorCode, InteractionModelState, OpCode, StatusResp,

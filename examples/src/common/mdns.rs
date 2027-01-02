@@ -17,8 +17,8 @@
 
 //! A module containing the mDNS code used in the examples
 
+use rs_matter::crypto::Crypto;
 use rs_matter::Matter;
-use rs_matter::{crypto::Crypto, error::Error};
 
 use socket2::{Domain, Protocol, Socket, Type};
 
@@ -59,7 +59,7 @@ pub fn create_mdns() -> impl rs_matter::stack::mdns::Mdns {
 }
 
 #[allow(unused)]
-pub async fn run_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(), Error> {
+pub async fn run_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> anyhow::Result<()> {
     #[cfg(feature = "astro-dnssd")]
     rs_matter::transport::network::mdns::astro::AstroMdns::new()
         .run(matter)
@@ -102,10 +102,12 @@ pub async fn run_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(), E
 }
 
 #[allow(unused)]
-async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(), Error> {
+async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> anyhow::Result<()> {
     use std::net::UdpSocket;
 
-    use log::{debug, error, info, warn};
+    use anyhow::Context;
+
+    use log::{debug, info, warn};
 
     use rs_matter::transport::network::{Ipv4Addr, Ipv6Addr};
 
@@ -115,10 +117,8 @@ async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(
     // Uses the cross-platform `if-addrs` crate to enumerate interfaces so the
     // examples work on Linux, macOS and Windows.
     #[inline(never)]
-    fn initialize_network() -> Result<(Ipv4Addr, Vec<Ipv6Addr>, u32), Error> {
-        use rs_matter::error::ErrorCode;
-
-        let all = if_addrs::get_if_addrs().map_err(|_| ErrorCode::StdIoError)?;
+    fn initialize_network() -> anyhow::Result<(Ipv4Addr, Vec<Ipv6Addr>, u32)> {
+        let all = if_addrs::get_if_addrs()?;
         debug!("Available network interfaces: {:?}", all);
 
         // A quick and dirty way to pick the interface we want: find one that
@@ -186,10 +186,7 @@ async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(
                 warn!("No network interface with a suitable IPv6 address found");
                 find_fallback_candidate()
             })
-            .ok_or_else(|| {
-                error!("Cannot find network interface suitable for mDNS broadcasting");
-                ErrorCode::StdIoError
-            })?;
+            .context("Cannot find network interface suitable for mDNS broadcasting")?;
 
         let (iname, ip, ipv6, index) = candidate;
 

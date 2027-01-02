@@ -28,7 +28,6 @@ use socket2::{Domain, Protocol, Socket, Type};
 
 use rs_matter_transport::network::mdns::MDNS_PORT;
 use rs_matter_transport::network::{NetworkError, NetworkMulticast};
-use rs_matter_utils::error::Error;
 use rs_matter_utils::sync::MaybeSend;
 
 use super::{NetSocket, NetStack, NetTcpStack};
@@ -83,7 +82,7 @@ impl<T: NetTcpStack> NetStack for StdNetStack<T> {
         addr: SocketAddr,
         ipv4_interface: Ipv4Addr,
         ipv6_interface: u32,
-    ) -> impl Future<Output = Result<Self::Socket<'_>, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Socket<'_>, NetworkError>> + MaybeSend {
         ready(StdNetSocket::bind(addr, ipv4_interface, ipv6_interface))
     }
 
@@ -102,14 +101,13 @@ mod tcp {
     use crate::net::NetTcpStack;
     use crate::tcp::{TcpConfig, TcpNetwork, TcpNetworkBuffers, TcpNetworkSockets};
     use rs_matter_transport::network::NetworkError;
-    use rs_matter_utils::error::Error;
 
     /// An `async-io` TCP listener, usable with [`TcpNetwork`].
     pub struct StdTcpListener(pub Async<TcpListener>);
 
     impl StdTcpListener {
         /// Bind an async TCP listener on the given socket address.
-        pub fn bind(addr: SocketAddr) -> Result<Self, Error> {
+        pub fn bind(addr: SocketAddr) -> Result<Self, NetworkError> {
             let socket = Socket::new(Domain::for_address(addr), Type::STREAM, Some(Protocol::TCP))?;
             socket.set_reuse_address(true)?;
             if addr.is_ipv6() {
@@ -165,9 +163,9 @@ mod tcp {
         where
             Self: 's;
 
-        async fn bind(&self, addr: SocketAddr) -> Result<Self::Tcp<'_>, Error> {
+        async fn bind(&self, addr: SocketAddr) -> Result<Self::Tcp<'_>, NetworkError> {
             let listener = StdTcpListener::bind(addr)?;
-            Ok(TcpNetwork::new(listener, self.buffers, self.config)?)
+            TcpNetwork::new(listener, self.buffers, self.config)
         }
 
         fn supports_client(&self) -> bool {
@@ -191,7 +189,7 @@ impl StdNetSocket {
         addr: SocketAddr,
         ipv4_interface: Ipv4Addr,
         ipv6_interface: u32,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, NetworkError> {
         let socket = Socket::new(Domain::for_address(addr), Type::DGRAM, Some(Protocol::UDP))?;
 
         // The port is shared with the mDNS responder of the OS, if there is one

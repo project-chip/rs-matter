@@ -36,6 +36,7 @@ use futures_lite::StreamExt;
 
 use rand::Rng;
 
+use anyhow::Error;
 use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::cam_av_settings::{
     CamAvSettingsConfig, CamAvSettingsHandler, CamAvSettingsHooks, DptzView, CLUSTER_DPTZ_ONLY,
@@ -77,7 +78,6 @@ use rs_matter::dm::{
     ArrayAttributeRead, Async, Cluster, DataModel, Dataver, DmError, Endpoint, InvokeContext, Node,
     ReadContext, WriteContext,
 };
-use rs_matter::error::Error;
 use rs_matter::im::FabricIndex;
 use rs_matter::im::ImStatusErrorCode;
 use rs_matter::im::InteractionModel;

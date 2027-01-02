@@ -17,9 +17,6 @@
 
 //! The error of the network side of the transport.
 
-// Only for the bridge to the legacy `Error` below
-use crate::utils::error::ErrorCode;
-
 use crate::crypto::{CryptoError, CryptoErrorCode};
 use crate::dm::{RunError, RunErrorCode};
 use crate::utils::error::{BufferError, BufferErrorCode};
@@ -58,21 +55,6 @@ pub enum NetworkErrorCode {
 // the other jobs of the node. With `alloc` and `backtrace`, the error is kept as the source.
 rs_matter_utils::error_from!(NetworkError => RunError, |err| err.convert(RunErrorCode::Failed).into());
 
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `NetworkError`.
-impl From<NetworkErrorCode> for ErrorCode {
-    fn from(value: NetworkErrorCode) -> Self {
-        match value {
-            NetworkErrorCode::NoNetworkInterface => ErrorCode::NoNetworkInterface,
-            NetworkErrorCode::NotFound => ErrorCode::NotFound,
-            NetworkErrorCode::InvalidData => ErrorCode::InvalidData,
-            NetworkErrorCode::ResourceExhausted => ErrorCode::ResourceExhausted,
-            NetworkErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
-            NetworkErrorCode::Platform => ErrorCode::StdIoError,
-        }
-    }
-}
-
 impl From<BufferError> for NetworkError {
     rs_matter_utils::__error_track_caller! {
         fn from(err: BufferError) -> Self {
@@ -107,7 +89,7 @@ macro_rules! platform_error_from {
             impl From<$err> for NetworkError {
                 rs_matter_utils::__error_track_caller! {
                     fn from(err: $err) -> Self {
-                        crate::utils::error::Error2::new_with_source(
+                        crate::utils::error::Error::new_with_source(
                             NetworkErrorCode::Platform,
                             err,
                         )

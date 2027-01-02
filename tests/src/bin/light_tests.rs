@@ -40,6 +40,7 @@ use log::{error, info, trace};
 
 use futures_lite::StreamExt;
 
+use anyhow::Error;
 use rand::Rng;
 use rs_matter::crypto::{default_crypto, Crypto};
 use rs_matter::dm::clusters::app::color_control::{self, ColorControlHooks};
@@ -71,7 +72,6 @@ use rs_matter::dm::{
     Async, AttrChangeNotifier, Cluster, DataModel, Dataver, DmError, Endpoint, EventEmitter, Node,
     ReadContext,
 };
-use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;

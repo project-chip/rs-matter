@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -17,7 +17,7 @@
 
 use core::future::Future;
 
-use rs_matter_utils::error::Error;
+use rs_matter_dm_core::RunError;
 use rs_matter_utils::sync::MaybeSend;
 
 use crate::ble::GattPeripheral;
@@ -28,7 +28,7 @@ use super::PreexistingWireless;
 /// (e.g. the first part of a non-concurrent commissioning flow)
 pub trait GattTask: MaybeSend {
     /// Run the task with the given GATT peripheral
-    fn run<P>(&mut self, peripheral: P) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    fn run<P>(&mut self, peripheral: P) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         P: GattPeripheral;
 }
@@ -37,7 +37,7 @@ impl<T> GattTask for &mut T
 where
     T: GattTask,
 {
-    fn run<P>(&mut self, peripheral: P) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    fn run<P>(&mut self, peripheral: P) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         P: GattPeripheral,
     {
@@ -49,7 +49,10 @@ where
 /// (e.g. the first part of a non-concurrent commissioning workflow)
 pub trait GattDriver: MaybeSend {
     /// Setup the radio to operate in BLE mode and run the given task.
-    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    ///
+    /// Log why the driver fails before returning the error, as a [`RunError`] does not
+    /// hold it. An error of the task is logged already.
+    fn run<T>(&mut self, task: T) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         T: GattTask;
 }
@@ -58,7 +61,7 @@ impl<T> GattDriver for &mut T
 where
     T: GattDriver,
 {
-    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), Error>> + MaybeSend
+    fn run<A>(&mut self, task: A) -> impl Future<Output = Result<(), RunError>> + MaybeSend
     where
         A: GattTask,
     {
@@ -74,7 +77,7 @@ where
     M: MaybeSend,
     P: GattPeripheral,
 {
-    async fn run<T>(&mut self, mut task: T) -> Result<(), Error>
+    async fn run<T>(&mut self, mut task: T) -> Result<(), RunError>
     where
         T: GattTask,
     {

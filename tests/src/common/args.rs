@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -27,9 +27,9 @@
 // every parser is used by every binary.
 #![allow(dead_code)]
 
+use anyhow::Error;
 use rs_matter::dm::devices::test::TEST_BASIC_COMM;
 use rs_matter::dm::Node;
-use rs_matter::error::Error;
 use rs_matter::persist::FileKvBlobStore;
 use rs_matter::sc::pase::{Spake2pVerifierPassword, Spake2pVerifierPasswordRef};
 use rs_matter::{BasicCommData, Matter, MATTER_PORT};

@@ -52,7 +52,6 @@ use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, EmptyHandler, Endpoint, Node};
-use rs_matter::error::Error;
 use rs_matter::persist::DirKvBlobStore;
 use rs_matter::tlv::Nullable;
 use rs_matter::utils::sync::blocking::Mutex;
@@ -164,7 +163,7 @@ const BUMP_SIZE: usize = 32 * 1024;
 /// The stack is allocated statically to avoid program stack blowups.
 static MATTER_STACK: StaticCell<MatterStack<BUMP_SIZE, EthNetwork>> = StaticCell::new();
 
-fn main() -> Result<(), Error> {
+fn main() -> anyhow::Result<()> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
@@ -231,7 +230,7 @@ fn main() -> Result<(), Error> {
     ));
 
     // Run with a simple `block_on`. Any local executor would do.
-    futures_lite::future::block_on(matter)
+    Ok(futures_lite::future::block_on(matter)?)
 }
 
 /// The node hosts a Groups server, so it must support listening to groups.

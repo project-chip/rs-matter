@@ -59,13 +59,13 @@ use embassy_sync::zerocopy_channel::{Channel, Receiver, Sender};
 
 use log::info;
 
+use anyhow::Error;
 use rs_matter::acl::{AclEntry, AuthMode};
 use rs_matter::crypto::{test_only_crypto, CanonAeadKey, Crypto};
 use rs_matter::dm::clusters::app::on_off::{self, test::TestOnOffDeviceLogic};
 use rs_matter::dm::clusters::basic_info::BasicInfoConfig;
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::{Dataver, DmError, Privilege};
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::im::encoding::ReportDataResp;
 use rs_matter::im::{
     AttrPath, AttrStatus, GenericPath, ImStatusCode, InteractionModel, InteractionModelState,
@@ -828,8 +828,8 @@ fn message_on_a_session_the_peer_does_not_have_goes_unanswered() {
         // ...so the read fails once the client's retransmissions run out...
         let err = result.expect_err("a read on a session the peer does not have must fail");
         assert_eq!(
-            err.code(),
-            ErrorCode::TxTimeout,
+            err.downcast_ref().map(TransportError::code),
+            Some(TransportErrorCode::TxTimeout),
             "unexpected failure: {err:?}"
         );
         assert!(client_count.get() > 1, "the client never retransmitted");

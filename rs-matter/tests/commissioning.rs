@@ -42,10 +42,11 @@
 use core::pin::pin;
 use std::net::{TcpListener, UdpSocket};
 
-use log::{debug, info, warn};
+use log::{debug, info};
 
 use rand_core::Rng;
 
+use anyhow::{bail, Context, Error};
 use rs_matter::cert::gen::VALID_FOREVER;
 use rs_matter::cert::{MAX_CERT_TLV_AND_ASN1_LEN, MAX_CERT_TLV_LEN};
 use rs_matter::crypto::{
@@ -58,7 +59,6 @@ use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node, RunError};
-use rs_matter::error::Error;
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
 use rs_matter::im::ImStatusCode;
 use rs_matter::im::{InteractionModel, InteractionModelState};
@@ -892,8 +892,7 @@ async fn read_onoff_with_timeout(
     match select(&mut read_fut, &mut timeout).await {
         Either::First(result) => result,
         Either::Second(_) => {
-            warn!("Read operation timed out");
-            Err(rs_matter::error::ErrorCode::RxTimeout.into())
+            bail!("Read operation timed out")
         }
     }
 }
@@ -922,8 +921,7 @@ async fn read_vendor_name_with_timeout(
     match select(&mut read_fut, &mut timeout).await {
         Either::First(result) => result,
         Either::Second(_) => {
-            warn!("Read operation timed out");
-            Err(rs_matter::error::ErrorCode::RxTimeout.into())
+            bail!("Read operation timed out")
         }
     }
 }
@@ -958,8 +956,7 @@ async fn invoke_toggle_with_timeout(
     match select(&mut invoke_fut, &mut timeout).await {
         Either::First(result) => result,
         Either::Second(_) => {
-            warn!("Invoke operation timed out");
-            Err(rs_matter::error::ErrorCode::RxTimeout.into())
+            bail!("Invoke operation timed out")
         }
     }
 }
@@ -969,7 +966,7 @@ async fn invoke_toggle(exchange: Exchange<'_>) -> Result<ImStatusCode, Error> {
 
     // `OnOff::Toggle` is an empty-request DefaultSuccess command —
     // `on_off_toggle` returns `Ok(())` on success and converts the
-    // IM status to an `Error` otherwise. The remaining `ImStatusCode`
+    // IM status to an error otherwise. The remaining `ImStatusCode`
     // return type is preserved for the caller — on the happy path it
     // is always `Success`.
     exchange.on_off().toggle(1).await?;
@@ -982,21 +979,13 @@ async fn invoke_toggle(exchange: Exchange<'_>) -> Result<ImStatusCode, Error> {
 
 /// Create a dual-stack UDP socket for Matter communication (ephemeral port).
 fn create_dual_stack_socket() -> Result<async_io::Async<UdpSocket>, Error> {
-    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface)?;
-    socket
-        .set_reuse_address(true)
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface)?;
-    socket
-        .set_only_v6(false)
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface)?;
+    let socket = Socket::new(Domain::IPV6, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    socket.set_only_v6(false)?;
     let bind_addr = std::net::SocketAddrV6::new(std::net::Ipv6Addr::UNSPECIFIED, 0, 0, 0);
-    socket
-        .bind(&bind_addr.into())
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface)?;
+    socket.bind(&bind_addr.into())?;
     let socket: UdpSocket = socket.into();
-    async_io::Async::new_nonblocking(socket)
-        .map_err(|_| rs_matter::error::ErrorCode::NoNetworkInterface.into())
+    Ok(async_io::Async::new_nonblocking(socket)?)
 }
 
 /// Find a suitable network interface for the device's localhost endpoint.
@@ -1045,10 +1034,7 @@ fn find_network_interface() -> Result<(std::net::Ipv4Addr, bool, u32), Error> {
                     .map(|ip: std::net::Ipv4Addr| (ia.interface_name.clone(), ip, false))
             })
         })
-        .ok_or_else(|| {
-            warn!("Cannot find network interface suitable for mDNS");
-            rs_matter::error::ErrorCode::NoNetworkInterface
-        })?;
+        .context("Cannot find network interface suitable for mDNS")?;
 
     let if_index = nix::net::if_::if_nametoindex::<str>(iname.as_str()).unwrap_or(0);
 

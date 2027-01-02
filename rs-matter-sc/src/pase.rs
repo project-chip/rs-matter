@@ -35,9 +35,6 @@ use crate::utils::init::{init, Init};
 use crate::utils::maybe::Maybe;
 use crate::utils::timers::{Duration, Instant};
 
-// Only for the bridge to the legacy `Error` below
-use crate::utils::error::ErrorCode;
-
 use crate::tlv::{FromTLV, OctetStr, ToTLV};
 use crate::SessionParameters;
 pub use spake2p::{
@@ -90,19 +87,6 @@ pub enum CommWindowErrorCode {
     InvalidSalt,
     /// The random numbers for the window could not be generated.
     Crypto,
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `CommWindowError`.
-impl From<CommWindowErrorCode> for ErrorCode {
-    fn from(code: CommWindowErrorCode) -> Self {
-        match code {
-            CommWindowErrorCode::Busy => ErrorCode::Busy,
-            CommWindowErrorCode::InvalidTimeout => ErrorCode::InvalidCommand,
-            CommWindowErrorCode::InvalidSalt => ErrorCode::ConstraintError,
-            CommWindowErrorCode::Crypto => ErrorCode::InvalidData,
-        }
-    }
 }
 
 /// The type of commissioning window

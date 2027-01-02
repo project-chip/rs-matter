@@ -23,9 +23,6 @@ use crate::error::{TransportError, TransportErrorCode};
 use crate::im::{ImError, ImErrorCode, ImStatusErrorCode};
 use crate::tlv::{TlvError, TlvErrorCode};
 
-// Only for the bridge to the legacy `Error` below
-use crate::utils::error::ErrorCode;
-
 rs_matter_utils::error_type!(
     /// The error of a request to another node: the exchange failed, or the peer did
     /// not answer with what was asked for.
@@ -207,45 +204,6 @@ rs_matter_utils::error_from!(
     }
 );
 
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `ImClientError`.
-impl From<ImClientErrorCode> for ErrorCode {
-    fn from(code: ImClientErrorCode) -> Self {
-        match code {
-            ImClientErrorCode::TransportNoSession => TransportErrorCode::NoSession.into(),
-            ImClientErrorCode::TransportTxTimeout => TransportErrorCode::TxTimeout.into(),
-            ImClientErrorCode::TransportRxTimeout => TransportErrorCode::RxTimeout.into(),
-            ImClientErrorCode::TransportNotFound => TransportErrorCode::NotFound.into(),
-            ImClientErrorCode::TransportResourceExhausted => {
-                TransportErrorCode::ResourceExhausted.into()
-            }
-            ImClientErrorCode::TransportInvalidState => TransportErrorCode::InvalidState.into(),
-            ImClientErrorCode::TransportInvalidMessage => TransportErrorCode::InvalidMessage.into(),
-            ImClientErrorCode::TransportBufferTooSmall => TransportErrorCode::BufferTooSmall.into(),
-            ImClientErrorCode::TransportCrypto => TransportErrorCode::Crypto.into(),
-            ImClientErrorCode::TransportPersist => TransportErrorCode::Persist.into(),
-            ImClientErrorCode::Session => ErrorCode::NoSession,
-            ImClientErrorCode::Status(status) => status.to_error_code(),
-            ImClientErrorCode::InvalidResponse => ErrorCode::InvalidData,
-            ImClientErrorCode::ClusterSpecific02
-            | ImClientErrorCode::ClusterSpecific03
-            | ImClientErrorCode::ClusterSpecific04
-            | ImClientErrorCode::ClusterSpecific05
-            | ImClientErrorCode::ClusterSpecific06
-            | ImClientErrorCode::ClusterSpecific07
-            | ImClientErrorCode::ClusterSpecific08
-            | ImClientErrorCode::ClusterSpecific09
-            | ImClientErrorCode::ClusterSpecific0A
-            | ImClientErrorCode::ClusterSpecific0B
-            | ImClientErrorCode::ClusterSpecific0C
-            | ImClientErrorCode::ClusterSpecific0D
-            | ImClientErrorCode::ClusterSpecific0E
-            | ImClientErrorCode::ClusterSpecific0F
-            | ImClientErrorCode::ClusterSpecific10 => ErrorCode::Failure,
-        }
-    }
-}
-
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
@@ -334,13 +292,11 @@ mod tests {
                 code.is_peer_unresponsive(),
                 "{code:?}"
             );
-            assert_eq!(ErrorCode::from(*expected), ErrorCode::from(*code));
         }
     }
 
     #[test]
     fn status_of_the_peer_is_kept() {
-        // `PathsExhausted` has no legacy code
         for (code, expected) in [
             (
                 ImErrorCode::Status(ImStatusErrorCode::PathsExhausted),
@@ -361,7 +317,6 @@ mod tests {
             let code = ImClientError::from(err).code();
 
             assert_eq!(code.cluster_status(), status);
-            assert_eq!(ErrorCode::from(code), ErrorCode::Failure);
         }
     }
 

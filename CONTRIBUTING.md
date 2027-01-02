@@ -106,6 +106,8 @@ examples, including the choice of the mDNS backend. If you use Nix,
     implementations behave.
 -   [Matter Clusters - Implementation, Usage and Support](./docs/Matter_clusters-Implementation_usage_and_support.md)
     describes how clusters are implemented.
+-   [Errors in rs-matter](./docs/errors.md) describes which error to return, and
+    when two errors convert into each other.
 -   Please add tests for bug fixes and new features where possible, as unit
     tests next to the code or in the `tests` directory of the crate. Device
     behavior can also be covered by the C++ SDK tests that `cargo xtask itest`

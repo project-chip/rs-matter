@@ -17,11 +17,13 @@
 
 //! A module containing the mDNS code used in the examples
 
+use rs_matter::crypto::Crypto;
 use rs_matter::transport::network::mdns::{DottedName, MdnsRemoteService};
 use rs_matter::transport::network::{IpAddr, MatterRemoteService, SocketAddrV6};
 use rs_matter::utils::storage::String;
 use rs_matter::Matter;
-use rs_matter::{crypto::Crypto, error::Error};
+
+use anyhow::Error;
 
 use socket2::{Domain, Protocol, Socket, Type};
 
@@ -72,7 +74,9 @@ pub async fn run_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(), E
 async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(), Error> {
     use std::net::UdpSocket;
 
-    use log::{debug, error, info, warn};
+    use anyhow::Context;
+
+    use log::{debug, info, warn};
 
     use rs_matter::transport::network::{Ipv4Addr, Ipv6Addr};
 
@@ -83,9 +87,7 @@ async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(
     // examples work on Linux, macOS and Windows.
     #[inline(never)]
     fn initialize_network() -> Result<(Ipv4Addr, Vec<Ipv6Addr>, u32), Error> {
-        use rs_matter::error::ErrorCode;
-
-        let all = if_addrs::get_if_addrs().map_err(|_| ErrorCode::StdIoError)?;
+        let all = if_addrs::get_if_addrs()?;
         debug!("Available network interfaces: {:?}", all);
 
         // A quick and dirty way to pick the interface we want: find one that
@@ -153,10 +155,7 @@ async fn run_builtin_mdns<C: Crypto>(matter: &Matter<'_>, crypto: C) -> Result<(
                 warn!("No network interface with a suitable IPv6 address found");
                 find_fallback_candidate()
             })
-            .ok_or_else(|| {
-                error!("Cannot find network interface suitable for mDNS broadcasting");
-                ErrorCode::StdIoError
-            })?;
+            .context("Cannot find network interface suitable for mDNS broadcasting")?;
 
         let (iname, ip, ipv6, index) = candidate;
 

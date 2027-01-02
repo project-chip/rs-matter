@@ -31,13 +31,13 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 
 use log::warn;
 
+use anyhow::Error;
 use rs_matter::bdx::{
     self, Bdx, BdxDownloadInitiator, BdxDownloadResponder, BdxError, BdxErrorCode, BdxHandler,
     BdxReader, BdxResponder, BdxStatusErrorCode, BdxUploadInitiator, BdxUploadResponder, BdxWriter,
     ChainedBdxHandler, EmptyBdxHandler,
 };
 use rs_matter::dm::clusters::ota_prov::{OtaBdxHandler, OtaImages};
-use rs_matter::error::Error;
 use rs_matter::ota::{OtaError, OtaErrorCode};
 use rs_matter::respond::ExchangeHandler;
 use rs_matter::sc::{OpCode as ScOpCode, StatusReport};

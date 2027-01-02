@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -30,7 +30,7 @@ use rs_matter_dm::clusters::eth_diag::EthDiag;
 use rs_matter_dm::clusters::gen_comm::CommPolicy;
 use rs_matter_dm::clusters::gen_diag::{GenDiag, NetifDiag};
 use rs_matter_dm::clusters::net_comm::{
-    NetCtl, NetCtlStatus, NetworkCommissioningStatusEnum, NetworkType, Networks,
+    NetCtl, NetCtlStatus, NetworkCommissioningStatusEnum, NetworkType, Networks, NetworksError,
 };
 use rs_matter_dm::clusters::thread_diag::ThreadDiag;
 use rs_matter_dm::clusters::wifi_diag::{WifiDiag, WirelessDiag};
@@ -42,11 +42,10 @@ use rs_matter_dm::networks::wireless::{
 };
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm_core::persist::{KvBlobStore, KvBlobStoreAccess, NETWORKS_KEY};
-use rs_matter_dm_core::DataModel;
+use rs_matter_dm_core::{DataModel, RunError, RunErrorCode};
 use rs_matter_im::ReportDataHandler;
 use rs_matter_transport::network::btp::Btp;
 use rs_matter_transport::network::NoNetwork;
-use rs_matter_utils::error::{Error, ErrorCode};
 use rs_matter_utils::futures::{select, select3, select4, Coalesce};
 use rs_matter_utils::sync::MaybeSend;
 
@@ -60,7 +59,7 @@ use crate::wireless::{
     ThreadTask, UntilBleCommWindow, WifiCoexDriver, WifiCoexTask, WifiDriver, WifiTask,
     WirelessNetCtl,
 };
-use crate::{alloc_init, pin_alloc, MatterStack, RunOptions, StackCommPolicy, UserTask};
+use crate::{alloc_init, pin_alloc, weak_rand, MatterStack, RunOptions, StackCommPolicy, UserTask};
 
 /// A driver for Ethernet, Wifi or Thread, whichever it runs.
 ///
@@ -114,6 +113,28 @@ pub enum AnyNetDriver<E, W, T> {
     Thread(T),
 }
 
+impl<E, W, T> AnyNetDriver<E, W, T> {
+    /// The network the driver runs.
+    const fn network(&self) -> NetworkType {
+        match self {
+            Self::Eth(_) => NetworkType::Ethernet,
+            Self::Wifi(_) => NetworkType::Wifi,
+            Self::Thread(_) => NetworkType::Thread,
+        }
+    }
+
+    /// The error for a run over `requested`, which this driver does not run.
+    fn wrong_network(&self, requested: &str) -> RunError {
+        error!(
+            "The driver runs {:?}, but it was asked to run {}",
+            self.network(),
+            requested
+        );
+
+        RunErrorCode::Failed.into()
+    }
+}
+
 impl<E, W, T> AnyDriver for AnyNetDriver<E, W, T>
 where
     E: MaybeSend,
@@ -131,11 +152,7 @@ where
         Self: 'a;
 
     fn net_type(&self) -> NetworkType {
-        match self {
-            Self::Eth(_) => NetworkType::Ethernet,
-            Self::Wifi(_) => NetworkType::Wifi,
-            Self::Thread(_) => NetworkType::Thread,
-        }
+        self.network()
     }
 }
 
@@ -145,13 +162,13 @@ where
     W: MaybeSend,
     T: MaybeSend,
 {
-    async fn run<A>(&mut self, task: A) -> Result<(), Error>
+    async fn run<A>(&mut self, task: A) -> Result<(), RunError>
     where
         A: EthernetTask,
     {
         match self {
             Self::Eth(driver) => EthernetDriver::run(driver, task).await,
-            _ => Err(ErrorCode::InvalidAction.into()),
+            _ => Err(self.wrong_network("Ethernet")),
         }
     }
 }
@@ -162,13 +179,13 @@ where
     W: WifiCoexDriver,
     T: MaybeSend,
 {
-    async fn run<A>(&mut self, task: A) -> Result<(), Error>
+    async fn run<A>(&mut self, task: A) -> Result<(), RunError>
     where
         A: WifiCoexTask,
     {
         match self {
             Self::Wifi(driver) => WifiCoexDriver::run(driver, task).await,
-            _ => Err(ErrorCode::InvalidAction.into()),
+            _ => Err(self.wrong_network("Wifi")),
         }
     }
 }
@@ -179,13 +196,13 @@ where
     W: MaybeSend,
     T: ThreadCoexDriver,
 {
-    async fn run<A>(&mut self, task: A) -> Result<(), Error>
+    async fn run<A>(&mut self, task: A) -> Result<(), RunError>
     where
         A: ThreadCoexTask,
     {
         match self {
             Self::Thread(driver) => ThreadCoexDriver::run(driver, task).await,
-            _ => Err(ErrorCode::InvalidAction.into()),
+            _ => Err(self.wrong_network("Thread")),
         }
     }
 }
@@ -201,13 +218,13 @@ where
     where
         Self: 'a;
 
-    async fn run<A>(&mut self, task: A) -> Result<(), Error>
+    async fn run<A>(&mut self, task: A) -> Result<(), RunError>
     where
         A: WifiTask,
     {
         match self {
             Self::Wifi(driver) => WifiDriver::run(driver, task).await,
-            _ => Err(ErrorCode::InvalidAction.into()),
+            _ => Err(self.wrong_network("Wifi")),
         }
     }
 }
@@ -223,13 +240,13 @@ where
     where
         Self: 'a;
 
-    async fn run<A>(&mut self, task: A) -> Result<(), Error>
+    async fn run<A>(&mut self, task: A) -> Result<(), RunError>
     where
         A: ThreadTask,
     {
         match self {
             Self::Thread(driver) => ThreadDriver::run(driver, task).await,
-            _ => Err(ErrorCode::InvalidAction.into()),
+            _ => Err(self.wrong_network("Thread")),
         }
     }
 }
@@ -240,14 +257,14 @@ where
     W: GattDriver,
     T: GattDriver,
 {
-    async fn run<A>(&mut self, task: A) -> Result<(), Error>
+    async fn run<A>(&mut self, task: A) -> Result<(), RunError>
     where
         A: GattTask,
     {
         match self {
             Self::Wifi(driver) => GattDriver::run(driver, task).await,
             Self::Thread(driver) => GattDriver::run(driver, task).await,
-            Self::Eth(_) => Err(ErrorCode::InvalidAction.into()),
+            Self::Eth(_) => Err(self.wrong_network("BLE")),
         }
     }
 }
@@ -279,7 +296,7 @@ where
         handler: H,
         kv: K,
         options: O,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         W: AnyDriver + EthernetDriver + ThreadCoexDriver + WifiCoexDriver,
         C: Crypto,
@@ -302,7 +319,7 @@ where
             self.bump.reset();
         });
 
-        self.matter().reset_transport()?;
+        self.reset_transport()?;
 
         let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
@@ -348,7 +365,7 @@ where
         handler: H,
         kv: K,
         options: O,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         W: AnyDriver + EthernetDriver + GattDriver + ThreadDriver + WifiDriver,
         C: Crypto,
@@ -371,7 +388,7 @@ where
             self.bump.reset();
         });
 
-        self.matter().reset_transport()?;
+        self.reset_transport()?;
 
         let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
@@ -419,7 +436,7 @@ where
         handler: H,
         kv: K,
         options: O,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         W: AnyDriver + EthernetDriver + ThreadDriver + WifiDriver,
         C: Crypto,
@@ -446,7 +463,7 @@ where
             self.bump.reset();
         });
 
-        self.matter().reset_transport()?;
+        self.reset_transport()?;
 
         let (gen_diag, comm_policy, user, reports) = options.into_parts();
 
@@ -483,7 +500,7 @@ where
         comm_policy: &'t dyn CommPolicy,
         mut user: U,
         reports: R,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend + 't
     where
         W: AnyDriver + EthernetDriver + ThreadCoexDriver + WifiCoexDriver + 't,
         C: Crypto + 't,
@@ -534,7 +551,7 @@ where
         comm_policy: &'t dyn CommPolicy,
         mut user: U,
         reports: R,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend + 't
     where
         W: AnyDriver + EthernetDriver + GattDriver + ThreadDriver + WifiDriver + 't,
         C: Crypto + 't,
@@ -675,7 +692,7 @@ where
         comm_policy: &'t dyn CommPolicy,
         mut user: U,
         reports: R,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + 't
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend + 't
     where
         W: AnyDriver + EthernetDriver + ThreadDriver + WifiDriver + 't,
         C: Crypto + 't,
@@ -733,7 +750,7 @@ where
         store: K,
         buf: &mut [u8],
         default: NetworkType,
-    ) -> Result<NetworkType, Error>
+    ) -> Result<NetworkType, NetworksError>
     where
         K: KvBlobStore,
     {
@@ -774,7 +791,7 @@ where
         thread_diag: &dyn ThreadDiag,
         mut mdns: D,
         mut gatt: G,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -798,7 +815,7 @@ where
             &mut *self.networks,
             net_ctl,
             &self.handler,
-            self.crypto.weak_rand()?,
+            weak_rand(&self.crypto)?,
         );
         let im = self.stack.im(
             &self.crypto,
@@ -841,7 +858,7 @@ where
         wifi_diag: &dyn WifiDiag,
         thread_diag: &dyn ThreadDiag,
         mut mdns: D,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -886,7 +903,7 @@ where
             &mut *self.networks,
             net_ctl,
             &self.handler,
-            self.crypto.weak_rand()?,
+            weak_rand(&self.crypto)?,
         );
         let im = self.stack.im(
             &self.crypto,
@@ -938,7 +955,7 @@ where
         net_ctl: Q,
         mdns: D,
         gatt: G,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -985,7 +1002,7 @@ where
         net_ctl: Q,
         mdns: D,
         gatt: G,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -1031,7 +1048,7 @@ where
         netif: N,
         net_ctl: Q,
         mdns: D,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -1068,7 +1085,7 @@ where
         netif: N,
         net_ctl: Q,
         mdns: D,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         T: NetStack,
         N: NetifDiag + NetChangeNotif,
@@ -1105,7 +1122,7 @@ where
         netif: I,
         eth_diag: D,
         mut mdns: M,
-    ) -> Result<(), Error>
+    ) -> Result<(), RunError>
     where
         N: NetStack,
         I: NetifDiag + NetChangeNotif,
@@ -1140,7 +1157,7 @@ where
             &mut *self.networks,
             &net_ctl,
             &self.handler,
-            self.crypto.weak_rand()?,
+            weak_rand(&self.crypto)?,
         );
         let im = self.stack.im(
             &self.crypto,
@@ -1189,7 +1206,7 @@ where
     WQ: NetCtl + WifiDiag + NetChangeNotif,
     TQ: NetCtl + ThreadDiag + NetChangeNotif,
 {
-    async fn run<P>(&mut self, peripheral: P) -> Result<(), Error>
+    async fn run<P>(&mut self, peripheral: P) -> Result<(), RunError>
     where
         P: GattPeripheral,
     {
@@ -1221,7 +1238,7 @@ where
             &mut *self.networks,
             &net_ctl,
             &self.handler,
-            self.crypto.weak_rand()?,
+            weak_rand(&self.crypto)?,
         );
         let im = self.stack.im(
             &self.crypto,
@@ -1242,7 +1259,7 @@ where
 
 /// Return `net_type`, the network the driver runs, unless the networks store is for
 /// another network.
-fn check_net_type<S>(networks: &S, net_type: NetworkType) -> Result<NetworkType, Error>
+fn check_net_type<S>(networks: &S, net_type: NetworkType) -> Result<NetworkType, RunError>
 where
     S: Networks,
 {
@@ -1253,7 +1270,7 @@ where
                 net_type, stored
             );
 
-            Err(ErrorCode::InvalidAction.into())
+            Err(RunErrorCode::Failed.into())
         }
         _ => Ok(net_type),
     }

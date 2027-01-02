@@ -23,9 +23,6 @@
 use crate::crypto::CryptoError;
 use crate::utils::error::{BufferError, BufferErrorCode};
 
-// Only for the bridge to the legacy `Error` below
-use crate::utils::error::ErrorCode;
-
 rs_matter_utils::error_type!(
     /// The error of an exchange: a conversation with a peer that cannot start or
     /// cannot go on.
@@ -95,26 +92,6 @@ impl TransportErrorCode {
     }
 }
 
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `TransportError`.
-impl From<TransportErrorCode> for ErrorCode {
-    fn from(code: TransportErrorCode) -> Self {
-        match code {
-            TransportErrorCode::NoSession => ErrorCode::NoSession,
-            TransportErrorCode::TxTimeout => ErrorCode::TxTimeout,
-            TransportErrorCode::RxTimeout => ErrorCode::RxTimeout,
-            TransportErrorCode::NotFound => ErrorCode::NotFound,
-            TransportErrorCode::ResourceExhausted => ErrorCode::ResourceExhausted,
-            TransportErrorCode::InvalidState => ErrorCode::InvalidState,
-            TransportErrorCode::InvalidMessage | TransportErrorCode::Crypto => {
-                ErrorCode::InvalidData
-            }
-            TransportErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
-            TransportErrorCode::Persist => ErrorCode::StdIoError,
-        }
-    }
-}
-
 rs_matter_utils::error_type!(
     /// The error of a packet that cannot be encoded or decoded.
     ///
@@ -146,17 +123,6 @@ impl From<BufferError> for PacketError {
             };
 
             err.convert(code).into()
-        }
-    }
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `PacketError`.
-impl From<PacketErrorCode> for ErrorCode {
-    fn from(code: PacketErrorCode) -> Self {
-        match code {
-            PacketErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
-            PacketErrorCode::Invalid | PacketErrorCode::Crypto => ErrorCode::InvalidData,
         }
     }
 }

@@ -24,9 +24,9 @@ use core::pin::pin;
 
 use log::info;
 
+use anyhow::Error;
 use rs_matter::crypto::{test_only_crypto, Crypto};
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM};
-use rs_matter::error::Error;
 use rs_matter::respond::Responder;
 use rs_matter::sc::pase::{PaseInitiator, MAX_COMM_WINDOW_TIMEOUT_SECS};
 use rs_matter::sc::SecureChannel;

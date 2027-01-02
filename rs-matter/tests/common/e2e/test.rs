@@ -17,9 +17,9 @@
 
 #![allow(unused)]
 
+use anyhow::Error;
 use rs_matter::crypto::Crypto;
 use rs_matter::dm::DataModel;
-use rs_matter::error::Error;
 use rs_matter::transport::exchange::{Exchange, MessageMeta};
 use rs_matter::utils::futures::{block_on, select, Coalesce};
 use rs_matter::utils::storage::WriteBuf;

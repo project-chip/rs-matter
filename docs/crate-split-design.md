@@ -13,8 +13,8 @@ The split has two goals:
 
 Out of scope:
 
-- Error handling. `Error` and `ErrorCode` stay as they are, shared by all crates. Per-crate
-  error types are a separate topic.
+- Error handling. The split kept one `Error` and one `ErrorCode`, shared by all crates. Each
+  crate has errors of its own since then, see [errors.md](errors.md).
 - Behaviour changes. The split moves code and changes some APIs; it does not change what the
   stack does on the wire.
 - Separate versions per crate, at least initially. All `rs-matter-*` crates keep sharing one
@@ -192,7 +192,7 @@ counts are hand-written lines in the current code.
 
 | Crate | Contents | Lines | Depends on | Used by |
 |---|---|---|---|---|
-| `rs-matter-utils` | `utils`, with the zbus proxies behind the `zbus` feature; `Error`, `ErrorCode` (unchanged) as its `error` module | 16K | - | all |
+| `rs-matter-utils` | `utils`, with the zbus proxies behind the `zbus` feature; `Error`, `ErrorCode` (unchanged by the split) as its `error` module | 16K | - | all |
 | `rs-matter-tlv` | TLV | 9.1K | - | all below |
 | `rs-matter-crypto` | `Crypto` traits, canonical types, rand, backends (by feature), group key derivation | 6.7K | tlv | cert, pairing, dm-core, node, im, dm, onboard |
 | `rs-matter-cert` | operational certificates, x509 and CSR, attestation (DAC chain, CD, trust store), `DeviceAttestation` | 7.7K | tlv, crypto | node, dm, onboard |
@@ -293,8 +293,8 @@ Smaller items:
   `utils` gets an optional `bluer` dependency, enabled by the node's `bluer` feature. The
   other conversions (`std::io::Error`, `PoisonError`, `SystemTimeError`, `num_enum`) need
   only a `std` feature.
-- `Error` and `ErrorCode` are a module of `utils` rather than a crate of their own. They are
-  expected to go away with the per-crate errors, and a separate crate would be published
+- `Error` and `ErrorCode` are a module of `utils` rather than a crate of their own. They were
+  expected to go away with the per-crate errors, and a separate crate would have been published
   only to be retired soon after. Nothing depends on them without also depending on `utils`.
 - The test device data (`dm::devices::test`) goes to `node-core`, because it includes a
   `BasicInfoConfig` and a `BasicCommData`. The test DAC private key, which the test crypto

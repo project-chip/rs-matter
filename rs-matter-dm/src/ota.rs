@@ -26,9 +26,6 @@ use crate::tlv::{FromTLV, OctetStr, TLVElement, TLVTag, ToTLV, Utf8Str};
 use crate::utils::io::{Read, ReadExactError};
 use crate::utils::storage::WriteBuf;
 
-// Only for the bridge to the legacy `Error` below
-use crate::error::ErrorCode;
-
 rs_matter_utils::error_type!(
     /// The error of OTA images: of their header, and of where they are read from.
     ///
@@ -50,17 +47,6 @@ pub enum OtaErrorCode {
     Read,
     /// This is not a `bdx://` URL with a node ID and a file designator.
     InvalidUrl,
-}
-
-// TODO: Remove this bridge together with the legacy `Error`
-impl From<OtaErrorCode> for ErrorCode {
-    fn from(code: OtaErrorCode) -> Self {
-        match code {
-            OtaErrorCode::InvalidImage | OtaErrorCode::InvalidUrl => Self::InvalidData,
-            OtaErrorCode::BufferTooSmall => Self::BufferTooSmall,
-            OtaErrorCode::Read => Self::StdIoError,
-        }
-    }
 }
 
 /// The `ImageDigestType` of SHA-256 (its IANA hash algorithm ID).

@@ -25,9 +25,6 @@ use crate::transport::{TransportError, TransportErrorCode};
 use crate::utils::error::BufferError;
 use crate::ScStatusErrorCode;
 
-// Only for the bridge to the legacy `Error` below
-use crate::utils::error::ErrorCode;
-
 rs_matter_utils::error_type!(
     /// The error of a CASE or PASE handshake, and of the other messages of the Secure
     /// Channel protocol.
@@ -158,24 +155,6 @@ pub(crate) fn fixed_len_field<const N: usize>(
 pub(crate) fn no_room(err: BufferError) -> ScError {
     err.convert(ScErrorCode::Transport(TransportErrorCode::BufferTooSmall))
         .into()
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `ScError`.
-impl From<ScErrorCode> for ErrorCode {
-    fn from(code: ScErrorCode) -> Self {
-        match code {
-            ScErrorCode::Transport(code) => code.into(),
-            ScErrorCode::StatusBusy => ErrorCode::Busy,
-            ScErrorCode::StatusNoSharedTrustRoots => ErrorCode::NoSharedTrustRoots,
-            ScErrorCode::StatusInvalidParameter | ScErrorCode::NotAuthenticated => {
-                ErrorCode::Invalid
-            }
-            ScErrorCode::InvalidMessage | ScErrorCode::Crypto => ErrorCode::InvalidData,
-            ScErrorCode::NoFabric => ErrorCode::NotFound,
-            ScErrorCode::TransportNotSupported => ErrorCode::NoNetworkInterface,
-        }
-    }
 }
 
 #[cfg(test)]

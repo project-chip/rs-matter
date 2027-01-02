@@ -25,12 +25,12 @@ use num_derive::FromPrimitive;
 use rs_matter::utils::storage::Vec;
 use strum::{EnumDiscriminants, FromRepr};
 
+use anyhow::{Context, Error};
 use rs_matter::dm::{
     Access, ArrayAttributeWrite, Attribute, Cluster, Command, Dataver, DmError, DmErrorCode, Event,
     Handler, ImStatusCode, ImStatusErrorCode, InvokeContext, InvokeReply, MatchContext,
     NonBlockingHandler, Quality, ReadContext, ReadReply, Reply, WriteContext,
 };
-use rs_matter::error::{Error, ErrorCode};
 use rs_matter::tlv::{TLVArray, TLVElement, TLVTag, TLVWrite};
 use rs_matter::{attribute_enum, attributes, command_enum, commands, event_enum, events, with};
 
@@ -143,7 +143,9 @@ impl TestChecker {
             INIT.call_once(|| {
                 G_TEST_CHECKER = Some(Arc::new(Mutex::new(Self::new())));
             });
-            Ok(G_TEST_CHECKER.as_ref().ok_or(ErrorCode::Invalid)?.clone())
+            G_TEST_CHECKER
+                .clone()
+                .context("The checker is not initialized")
         }
     }
 }

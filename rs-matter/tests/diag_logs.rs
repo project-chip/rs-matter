@@ -36,11 +36,11 @@ use core::cell::RefCell;
 use core::future::Future;
 use core::pin::pin;
 
+use anyhow::Error;
 use rs_matter::bdx::{
     Bdx, BdxError, BdxErrorCode, BdxReader, BdxStatusErrorCode, BdxUploadInitiator, BdxWriter,
 };
 use rs_matter::dm::clusters::diag_logs::client::{DiagLogsBdxHandler, DiagLogsReceiver};
-use rs_matter::error::Error;
 use rs_matter::utils::futures::{select, Coalesce, Either};
 use rs_matter::utils::sync::Notification;
 use rs_matter::utils::timers::{Duration, Timer};

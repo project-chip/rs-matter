@@ -27,7 +27,6 @@ use crate::crypto::{
     CryptoError, CryptoSensitive, Digest, Hash, Kdf, PKC_CANON_PUBLIC_KEY_LEN,
 };
 use crate::dm::{DmError, DmErrorCode, Privilege};
-use crate::error::ErrorCode;
 use crate::group_keys::{GroupEpochKeyEntry, IpkKeySets, KeySet, GROUP_MAX_EPOCH_KEYS};
 use crate::im::ImStatusErrorCode;
 use crate::persist::{
@@ -80,29 +79,6 @@ pub enum FabricErrorCode {
     Crypto,
     /// A value cannot be decoded as TLV, e.g. an ACL entry.
     Malformed,
-}
-
-// TODO: Remove this bridge once all dependent crates have been refactored to
-// explicitly handle `FabricError`.
-//
-// Each code maps to the legacy code that was raised for the same failure, so
-// that the status a peer gets, and the codes that `rs-matter-dm` matches on,
-// stay as they were.
-impl From<FabricErrorCode> for ErrorCode {
-    fn from(value: FabricErrorCode) -> Self {
-        match value {
-            FabricErrorCode::NotFound => ErrorCode::NotFound,
-            FabricErrorCode::TableFull => ErrorCode::ResourceExhausted,
-            FabricErrorCode::FabricTableFull => ErrorCode::NocFabricTableFull,
-            FabricErrorCode::InvalidValue => ErrorCode::ConstraintError,
-            FabricErrorCode::LabelConflict => ErrorCode::NocLabelConflict,
-            FabricErrorCode::BufferTooSmall => ErrorCode::BufferTooSmall,
-            FabricErrorCode::NoFabric => ErrorCode::UnsupportedAccess,
-            FabricErrorCode::InvalidCert | FabricErrorCode::Crypto | FabricErrorCode::Malformed => {
-                ErrorCode::InvalidData
-            }
-        }
-    }
 }
 
 // No caller acts on the code of a certificate, crypto or TLV error that the
@@ -1764,7 +1740,6 @@ pub(crate) mod tests {
         AEAD_CANON_KEY_LEN,
     };
     use crate::dm::{Access, Privilege};
-    use crate::error::{Error, ErrorCode};
     use crate::im::GenericPath;
     use crate::persist::{
         KvBlobStore, KvBlobStoreAccess, MemKv, MemKvBlobStore, FABRIC_KEYS_START,
@@ -2661,11 +2636,12 @@ pub(crate) mod tests {
         assert_eq!(
             fabric
                 .acl_add_init(
-                    AclEntry::init(None, Privilege::VIEW, AuthMode::Pase).into_fallible::<Error>()
+                    AclEntry::init(None, Privilege::VIEW, AuthMode::Pase)
+                        .into_fallible::<FabricError>()
                 )
                 .unwrap_err()
                 .code(),
-            ErrorCode::ConstraintError
+            FabricErrorCode::InvalidValue
         );
         assert_eq!(fabric.acl().len(), count);
     }
@@ -2707,11 +2683,12 @@ pub(crate) mod tests {
             fabric
                 .acl_update_init(
                     5,
-                    AclEntry::init(None, Privilege::VIEW, AuthMode::Case).into_fallible::<Error>()
+                    AclEntry::init(None, Privilege::VIEW, AuthMode::Case)
+                        .into_fallible::<FabricError>()
                 )
                 .unwrap_err()
                 .code(),
-            ErrorCode::NotFound
+            FabricErrorCode::NotFound
         );
     }
 
@@ -2741,11 +2718,12 @@ pub(crate) mod tests {
         assert_eq!(
             fabric
                 .acl_add_init(
-                    AclEntry::init(None, Privilege::VIEW, AuthMode::Case).into_fallible::<Error>()
+                    AclEntry::init(None, Privilege::VIEW, AuthMode::Case)
+                        .into_fallible::<FabricError>()
                 )
                 .unwrap_err()
                 .code(),
-            ErrorCode::ResourceExhausted
+            FabricErrorCode::TableFull
         );
     }
 
@@ -4020,34 +3998,12 @@ pub(crate) mod tests {
     mod error {
         use crate::cert::{CertError, CertErrorCode};
         use crate::crypto::{CryptoError, CryptoErrorCode};
-        use crate::error::{Error, ErrorCode};
         use crate::tlv::{TlvError, TlvErrorCode};
 
         use crate::dm::{DmError, DmErrorCode};
         use crate::im::ImStatusErrorCode;
 
         use super::super::{FabricError, FabricErrorCode, FABRIC_ERROR_CODES};
-
-        #[test]
-        fn bridge_gives_the_legacy_code() {
-            for (code, legacy) in [
-                (FabricErrorCode::NotFound, ErrorCode::NotFound),
-                (FabricErrorCode::TableFull, ErrorCode::ResourceExhausted),
-                (
-                    FabricErrorCode::FabricTableFull,
-                    ErrorCode::NocFabricTableFull,
-                ),
-                (FabricErrorCode::InvalidValue, ErrorCode::ConstraintError),
-                (FabricErrorCode::LabelConflict, ErrorCode::NocLabelConflict),
-                (FabricErrorCode::BufferTooSmall, ErrorCode::BufferTooSmall),
-                (FabricErrorCode::NoFabric, ErrorCode::UnsupportedAccess),
-                (FabricErrorCode::InvalidCert, ErrorCode::InvalidData),
-                (FabricErrorCode::Crypto, ErrorCode::InvalidData),
-                (FabricErrorCode::Malformed, ErrorCode::InvalidData),
-            ] {
-                assert_eq!(Error::from(FabricError::from(code)).code(), legacy);
-            }
-        }
 
         #[test]
         fn statuses_for_the_peer() {

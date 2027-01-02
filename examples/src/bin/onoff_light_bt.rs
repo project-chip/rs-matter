@@ -73,7 +73,6 @@ use rs_matter::dm::networks::wifi::wpa_supp::WpaSuppCtl;
 use rs_matter::dm::networks::wireless::NoopWirelessNetCtl;
 use rs_matter::dm::networks::{NetChangeNotif, SysNetifs};
 use rs_matter::dm::{Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Node};
-use rs_matter::error::Error;
 use rs_matter::persist::DirKvBlobStore;
 #[cfg(all(target_os = "linux", feature = "zbus"))]
 use rs_matter::utils::zbus::Connection;
@@ -105,7 +104,7 @@ const BUMP_SIZE: usize = 64 * 1024;
 static MATTER_STACK: StaticCell<MatterStack<BUMP_SIZE, WifiNetworks>> = StaticCell::new();
 
 #[cfg(all(target_os = "linux", feature = "zbus"))]
-fn main() -> Result<(), Error> {
+fn main() -> anyhow::Result<()> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
@@ -151,7 +150,7 @@ fn main() -> Result<(), Error> {
 }
 
 #[cfg(windows)]
-fn main() -> Result<(), Error> {
+fn main() -> anyhow::Result<()> {
     env_logger::init_from_env(
         env_logger::Env::default().filter_or(env_logger::DEFAULT_FILTER_ENV, "info"),
     );
@@ -177,7 +176,7 @@ fn main() {
     eprintln!("It also runs on Windows. Other platforms have no GATT peripheral yet.");
 }
 
-fn run<N, G>(net_ctl: N, gatt: G) -> Result<(), Error>
+fn run<N, G>(net_ctl: N, gatt: G) -> anyhow::Result<()>
 where
     N: NetCtl + WifiDiag + NetChangeNotif,
     G: GattPeripheral,
@@ -232,7 +231,7 @@ where
     ));
 
     // Run with a simple `block_on`. Any local executor would do.
-    futures_lite::future::block_on(matter)
+    Ok(futures_lite::future::block_on(matter)?)
 }
 
 /// The node hosts a Groups server, so it must support listening to groups.

@@ -17,6 +17,7 @@
 
 //! Tests for the WebRTC Transport Provider cluster handler.
 
+use anyhow::Error;
 use rs_matter::crypto::Crypto;
 use rs_matter::dm::clusters::app::webrtc_prov::{
     AnswerOutcome, OfferParams, OutboundWork, SolicitOutcome, WebRtcHooks, WebRtcProvHandler,
@@ -31,7 +32,6 @@ use rs_matter::dm::devices::{DEV_TYPE_CAMERA, DEV_TYPE_ROOT_NODE};
 use rs_matter::dm::{
     Async, ChainedHandler, Cluster, DataModel, Dataver, DmError, EmptyHandler, Endpoint, Node,
 };
-use rs_matter::error::Error;
 use rs_matter::im::{
     CmdPath, CmdStatus, ImStatusCode, ImStatusErrorCode, InvReq, OpCode, PROTO_ID_INTERACTION_MODEL,
 };
