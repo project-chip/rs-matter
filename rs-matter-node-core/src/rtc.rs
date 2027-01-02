@@ -427,8 +427,7 @@ pub struct TrustedTimeSource {
 #[cfg(test)]
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
-    use crate::dm::{EventNumber, EventTLVWrite};
-    use crate::error::{Error, ErrorCode};
+    use crate::dm::{EventError, EventErrorCode, EventNumber, EventTLVWrite};
     use crate::persist::{MemKv, MemKvBlobStore};
     use crate::tlv::TlvError;
 
@@ -445,11 +444,11 @@ mod tests {
             _event_id: EventId,
             _priority: EventPriority,
             _f: F,
-        ) -> Result<EventNumber, Error>
+        ) -> Result<EventNumber, EventError>
         where
             F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
         {
-            Err(ErrorCode::ResourceExhausted.into())
+            Err(EventError::new(EventErrorCode::TooLarge))
         }
     }
 

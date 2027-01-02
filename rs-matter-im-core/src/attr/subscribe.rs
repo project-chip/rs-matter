@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -44,42 +44,42 @@ impl<'a> SubscribeReq<'a> {
 
     /// Return `Ok(true)` if this subscription request should keep existing subscriptions.
     pub fn keep_subs(&self) -> Result<bool, TlvError> {
-        self.0.r#struct()?.find_ctx(0)?.bool()
+        self.0.read(0)
     }
 
     /// Return the minimum interval floor for this subscription request.
     pub fn min_int_floor(&self) -> Result<u16, TlvError> {
-        self.0.r#struct()?.find_ctx(1)?.u16()
+        self.0.read(1)
     }
 
     /// Return the maximum interval ceiling for this subscription request.
     pub fn max_int_ceil(&self) -> Result<u16, TlvError> {
-        self.0.r#struct()?.find_ctx(2)?.u16()
+        self.0.read(2)
     }
 
     /// Return the attribute requests in this subscription request, if any.
     pub fn attr_requests(&self) -> Result<Option<TLVArray<'a, AttrPath>>, TlvError> {
-        Option::from_tlv(&self.0.r#struct()?.find_ctx(3)?)
+        self.0.read_opt(3)
     }
 
     /// Return the event requests in this subscription request, if any.
     pub fn event_requests(&self) -> Result<Option<TLVArray<'a, EventPath>>, TlvError> {
-        Option::from_tlv(&self.0.r#struct()?.find_ctx(4)?)
+        self.0.read_opt(4)
     }
 
     /// Return the event filters in this subscription request, if any.
     pub fn event_filters(&self) -> Result<Option<TLVArray<'a, EventFilter>>, TlvError> {
-        Option::from_tlv(&self.0.r#struct()?.find_ctx(5)?)
+        self.0.read_opt(5)
     }
 
     /// Return `Ok(true)` if this subscription request is fabric-filtered.
     pub fn fabric_filtered(&self) -> Result<bool, TlvError> {
-        self.0.r#struct()?.find_ctx(7)?.bool()
+        self.0.read(7)
     }
 
     /// Return the data version filters in this subscription request, if any.
     pub fn dataver_filters(&self) -> Result<Option<TLVArray<'a, DataVersionFilter>>, TlvError> {
-        Option::from_tlv(&self.0.r#struct()?.find_ctx(8)?)
+        self.0.read_opt(8)
     }
 
     /// Split the TLV of this subscription request around its data version filters:

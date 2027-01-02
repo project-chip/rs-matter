@@ -25,7 +25,9 @@ use core::num::NonZeroU8;
 use rs_matter::crypto::{test_only_crypto, Crypto};
 use rs_matter::error::Error;
 use rs_matter::im::encoding::ReportDataResp;
-use rs_matter::im::{AttrPath, GenericPath, InteractionModelState, OpCode};
+use rs_matter::im::{
+    AttrPath, GenericPath, ImStatusErrorCode, InteractionModelState, OpCode, StatusResp,
+};
 use rs_matter::im::{ImClient, SubscribeOutcome, TxOutcome};
 use rs_matter::persist::PERSISTENT_SUBSCRIPTIONS_START;
 use rs_matter::sc::ExchangeInitiator as _;
@@ -236,14 +238,19 @@ fn session_cleanup(failure: Failure) {
                     match failure {
                         // No answer is deposited; the real resolver times out.
                         Failure::Resolve => assert!(im.matter.transport().mdns_resolve_in_flight()),
-                        // Fail the old report with an unexpected answer. Whether
-                        // the device acknowledges that answer does not matter here.
+                        // Fail the old report with an unexpected answer, which
+                        // the device rejects.
                         Failure::BadResponse => {
                             let report = old_report.as_mut().unwrap();
-                            report
-                                .init_send()
-                                .await?
-                                .complete(0, 0, OpCode::ReadRequest)?;
+                            report.send(OpCode::ReadRequest, &[]).await?;
+
+                            let rx = report.recv().await?;
+                            rx.meta().check_opcode(OpCode::StatusResponse)?;
+                            let status = StatusResp::from_tlv(&TLVElement::new(rx.payload()))?;
+                            assert_eq!(status.status, ImStatusErrorCode::InvalidAction.into());
+                            drop(rx);
+
+                            report.acknowledge().await?;
                         }
                         // The device runs out of MRP retransmissions on its own.
                         Failure::Unacknowledged => (),

@@ -50,7 +50,7 @@ pub use buffer::*;
 pub use cluster::*;
 pub use command::*;
 pub use dataver::*;
-pub use error::{DmError, DmErrorCode, RunError, RunErrorCode};
+pub use error::{DmError, DmErrorCode, EventError, EventErrorCode, RunError, RunErrorCode};
 // For `DmErrorCode::Status`, and for the exported macros that create one
 pub use crate::im::{ImStatusCode, ImStatusErrorCode};
 pub use endpoint::*;

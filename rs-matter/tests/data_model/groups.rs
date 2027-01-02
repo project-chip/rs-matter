@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -54,6 +54,30 @@ const NODE: Node<'static> = Node {
 struct TestAddGroupIfIdentifyingReq<'a> {
     group_id: u16,
     group_name: &'a str,
+}
+
+/// TLV mirror of `AddGroupRequest`: positional context tags 0..=1.
+#[derive(Debug, Clone, PartialEq, ToTLV)]
+struct TestAddGroupReq<'a> {
+    group_id: u16,
+    group_name: &'a str,
+}
+
+/// TLV mirror of `RemoveGroupRequest`: context tag 0.
+#[derive(Debug, Clone, PartialEq, ToTLV)]
+struct TestRemoveGroupReq {
+    group_id: u16,
+}
+
+/// TLV mirror of `RemoveAllGroupsRequest`, which has no fields.
+#[derive(Debug, Clone, PartialEq, ToTLV)]
+struct TestRemoveAllGroupsReq {}
+
+/// TLV mirror of `AddGroupResponse` and `RemoveGroupResponse`: positional context tags 0..=1.
+#[derive(Debug, Clone, PartialEq, ToTLV)]
+struct TestGroupResp {
+    status: u8,
+    group_id: u16,
 }
 
 /// TLV mirror of `GetGroupMembershipRequest`: context tag 0.
@@ -253,4 +277,116 @@ fn test_add_group_if_identifying() {
     );
 
     expect_membership(&im, &dm, &[GROUP_ID]);
+}
+
+/// A change of the groups is a change of the `GroupTable` attribute, which is in the Group Key
+/// Management cluster of the root endpoint. It shows as a new data version of that cluster.
+#[test]
+fn test_group_changes_are_reported() {
+    init_env_logger();
+
+    let im = new_default_runner();
+    im.add_default_acl();
+
+    let grp_key_mgmt = GrpKeyMgmtHandler::new(Dataver::new(1), &im.matter);
+
+    let dm = (
+        NODE,
+        ChainedHandler::new(
+            |e, c| e == 0 && c == GrpKeyMgmtHandler::CLUSTER.id,
+            Async(grp_key_mgmt::HandlerAdaptor(&grp_key_mgmt)),
+            ChainedHandler::new(
+                |e, c| e == 1 && c == GroupsHandler::CLUSTER.id,
+                Async(GroupsHandler::new(Dataver::new(2), &im.matter).adapt()),
+                EmptyHandler,
+            ),
+        ),
+    );
+
+    let map_path = GenericPath::new(
+        Some(0),
+        Some(GrpKeyMgmtHandler::CLUSTER.id),
+        Some(grp_key_mgmt::AttributeId::GroupKeyMap as u32),
+    );
+    let map = &[TestGroupKeyMapEntry {
+        group_id: GROUP_ID,
+        group_key_set_id: KEY_SET_ID,
+    }][..];
+    im.handle_write_reqs(
+        &dm,
+        &[TestAttrData::new(
+            None,
+            AttrPath::from_gp(&map_path),
+            &map as _,
+        )],
+        &[AttrStatus::from_gp(&map_path, ImStatusCode::Success, None)],
+    );
+
+    // Whether the command changed the data version of the Group Key Management cluster
+    let invoke = |cmd: TestCmdData<'_>, resp: TestCmdResp<'_>| {
+        let before = grp_key_mgmt.dataver();
+
+        im.handle_commands(&dm, &[cmd], &[resp]);
+
+        grp_key_mgmt.dataver() != before
+    };
+
+    let add = |group_id: u16, status: ImStatusCode| {
+        invoke(
+            TestCmdData::new(
+                groups_cmd(groups::CommandId::AddGroup),
+                &TestAddGroupReq {
+                    group_id,
+                    group_name: "gp1",
+                },
+            ),
+            TestCmdResp::Cmd(TestCmdData::new(
+                groups_resp(groups::CommandResponseId::AddGroupResponse),
+                &TestGroupResp {
+                    status: status.to_u8(),
+                    group_id,
+                },
+            )),
+        )
+    };
+
+    let remove = |group_id: u16, status: ImStatusCode| {
+        invoke(
+            TestCmdData::new(
+                groups_cmd(groups::CommandId::RemoveGroup),
+                &TestRemoveGroupReq { group_id },
+            ),
+            TestCmdResp::Cmd(TestCmdData::new(
+                groups_resp(groups::CommandResponseId::RemoveGroupResponse),
+                &TestGroupResp {
+                    status: status.to_u8(),
+                    group_id,
+                },
+            )),
+        )
+    };
+
+    // There is no key for this group
+    assert!(!add(
+        GROUP_ID + 1,
+        ImStatusErrorCode::UnsupportedAccess.into()
+    ));
+    assert!(add(GROUP_ID, ImStatusCode::Success));
+
+    assert!(!remove(GROUP_ID + 1, ImStatusErrorCode::NotFound.into()));
+    assert!(remove(GROUP_ID, ImStatusCode::Success));
+
+    assert!(add(GROUP_ID, ImStatusCode::Success));
+    assert!(invoke(
+        TestCmdData::new(
+            groups_cmd(groups::CommandId::RemoveAllGroups),
+            &TestRemoveAllGroupsReq {},
+        ),
+        TestCmdResp::Status(CmdStatus::new(
+            groups_cmd(groups::CommandId::RemoveAllGroups),
+            ImStatusCode::Success,
+            None,
+            None,
+        )),
+    ));
 }

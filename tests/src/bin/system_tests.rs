@@ -458,11 +458,11 @@ fn main() -> Result<(), Error> {
         let mut actual = pin!(main_responder.run::<16>());
         let mut busy = pin!(busy_responder.run::<4>());
 
-        select(&mut actual, &mut busy).coalesce().await
+        Ok(select(&mut actual, &mut busy).coalesce().await?)
     });
 
     // Run the background job of the data model
-    let mut im_job = pin!(im.run());
+    let mut im_job = pin!(async { Ok(im.run().await?) });
 
     // Bind the UDP socket. When `--port` is overridden we have to bind to
     // the same port instead of the default `MATTER_SOCKET_BIND_ADDR` (which

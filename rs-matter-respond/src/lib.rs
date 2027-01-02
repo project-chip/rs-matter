@@ -29,19 +29,19 @@ use core::fmt::Display;
 use core::future::Future;
 use core::pin::{pin, Pin};
 
-use rs_matter_bdx::{Bdx, BdxHandler};
+use rs_matter_bdx::{Bdx, BdxErrorCode, BdxHandler};
 use rs_matter_crypto::Crypto;
 use rs_matter_dm_core::persist::KvBlobStoreAccess;
-use rs_matter_dm_core::{AttrChangeNotifier, DataModel};
+use rs_matter_dm_core::{AttrChangeNotifier, DataModel, RunError};
 use rs_matter_im::busy::BusyInteractionModel;
 use rs_matter_im::events::DEFAULT_MAX_EVENTS_BUF_SIZE;
 use rs_matter_im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
 use rs_matter_im::{InteractionModel, ReportDataHandler, PROTO_ID_INTERACTION_MODEL};
 use rs_matter_node::transport::exchange::Exchange;
+use rs_matter_node::transport::{TransportError, TransportErrorCode};
 use rs_matter_node::Matter;
 use rs_matter_sc::busy::BusySecureChannel;
-use rs_matter_sc::{AsyncScHandler, ScHost, SecureChannel};
-use rs_matter_utils::error::Error;
+use rs_matter_sc::{AsyncScHandler, ScError, ScErrorCode, ScHost, SecureChannel};
 use rs_matter_utils::futures::{select, select_slice, Coalesce};
 use rs_matter_utils::storage::pooled::ByteBuffers;
 use rs_matter_utils::storage::Vec;
@@ -58,16 +58,21 @@ const RESPOND_BUSY_MS: u32 = 500;
 ///
 /// The handler takes ownership of the exchange: once handling is done, the only
 /// thing left to do with the exchange is to drop it (which ends it).
+///
+/// So the handler answers its peer itself, also when the request fails, and logs what went
+/// wrong. The error it returns is the one of the exchange: the caller can only log it.
 pub trait ExchangeHandler: MaybeSendSync {
-    fn handle(&self, exchange: Exchange<'_>)
-        -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    fn handle(
+        &self,
+        exchange: Exchange<'_>,
+    ) -> impl Future<Output = Result<(), TransportError>> + MaybeSend;
 }
 
 impl<T> ExchangeHandler for &T
 where
     T: ExchangeHandler,
 {
-    fn handle(&self, exchange: Exchange<'_>) -> impl Future<Output = Result<(), Error>> {
+    fn handle(&self, exchange: Exchange<'_>) -> impl Future<Output = Result<(), TransportError>> {
         (*self).handle(exchange)
     }
 }
@@ -81,13 +86,13 @@ where
     K: KvBlobStoreAccess,
     R: ReportDataHandler,
 {
-    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), TransportError> {
         InteractionModel::handle(self, &mut exchange).await
     }
 }
 
 impl ExchangeHandler for BusyInteractionModel {
-    fn handle(&self, exchange: Exchange<'_>) -> impl Future<Output = Result<(), Error>> {
+    fn handle(&self, exchange: Exchange<'_>) -> impl Future<Output = Result<(), TransportError>> {
         BusyInteractionModel::handle(self, exchange)
     }
 }
@@ -101,20 +106,49 @@ impl<M: ScHost, C: Crypto, N: AttrChangeNotifier + MaybeSendSync, H: AsyncScHand
     fn handle(
         &self,
         exchange: Exchange<'_>,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend {
-        async move { Ok(SecureChannel::handle(self, exchange).await?) }
+    ) -> impl Future<Output = Result<(), TransportError>> + MaybeSend {
+        async move { exchange_result(SecureChannel::handle(self, exchange).await) }
     }
 }
 
 impl ExchangeHandler for BusySecureChannel {
-    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), Error> {
-        Ok(BusySecureChannel::handle(self, exchange).await?)
+    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), TransportError> {
+        exchange_result(BusySecureChannel::handle(self, exchange).await)
+    }
+}
+
+/// What is left for the responder of the result of a Secure Channel exchange.
+///
+/// The peer was already told of any other failure, such as a failed handshake, so that is only
+/// logged.
+fn exchange_result(result: Result<(), ScError>) -> Result<(), TransportError> {
+    let Err(err) = result else {
+        return Ok(());
+    };
+
+    match err.code() {
+        ScErrorCode::Transport(code) => Err(err.convert(code).into()),
+        _ => {
+            warn!("Secure Channel: Exchange failed: {:?}", err);
+            Ok(())
+        }
     }
 }
 
 impl<T: BdxHandler> ExchangeHandler for Bdx<T> {
-    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), Error> {
-        Ok(Bdx::handle(self, exchange).await?)
+    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), TransportError> {
+        let Err(err) = Bdx::handle(self, exchange).await else {
+            return Ok(());
+        };
+
+        match err.code() {
+            BdxErrorCode::Transport(code) => Err(err.convert(code).into()),
+            _ => {
+                // The peer was already told
+                warn!("BDX: Transfer failed: {:?}", err);
+                Ok(())
+            }
+        }
     }
 }
 
@@ -158,7 +192,7 @@ where
     H: ExchangeHandler,
     T: ExchangeHandler,
 {
-    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
+    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), TransportError> {
         // Peek the protocol id of the incoming message, then hand the exchange
         // (by value) to the matching handler.
         exchange.recv_fetch().await?;
@@ -181,7 +215,7 @@ where
 pub struct EmptyExchangeHandler;
 
 impl ExchangeHandler for EmptyExchangeHandler {
-    async fn handle(&self, _exchange: Exchange<'_>) -> Result<(), Error> {
+    async fn handle(&self, _exchange: Exchange<'_>) -> Result<(), TransportError> {
         Ok(())
     }
 }
@@ -233,8 +267,8 @@ where
         &self.handler
     }
 
-    /// Run the responder with a given number of handlers.
-    pub async fn run<const N: usize>(&self) -> Result<(), Error> {
+    /// Run the responder with a given number of handlers. Never returns.
+    pub async fn run<const N: usize>(&self) -> Result<(), RunError> {
         info!("{}: Creating {} handlers", self.name, N);
 
         let mut handlers = Vec::<_, N>::new();
@@ -259,9 +293,9 @@ where
         select_slice(handlers).await.0
     }
 
-    /// A handler for one exchange.
+    /// A handler for one exchange at a time. Never returns.
     #[inline(always)]
-    pub async fn handle(&self, handler_id: impl Display) -> Result<(), Error> {
+    pub async fn handle(&self, handler_id: impl Display) -> Result<(), RunError> {
         loop {
             // Ignore the error as it had been logged already
             let _ = self.respond_once(&handler_id).await;
@@ -271,7 +305,7 @@ where
     /// Respond to a single exchange.
     /// Useful in e.g. integration tests, where we know that we are expecting to respond to a single exchange within the run of the test.
     #[inline(always)]
-    pub async fn respond_once(&self, handler_id: impl Display) -> Result<(), Error> {
+    pub async fn respond_once(&self, handler_id: impl Display) -> Result<(), TransportError> {
         let exchange =
             Exchange::accept_after(self.matter.transport(), self.respond_after_ms).await?;
         // Capture the id up front: the handler takes the exchange by value.
@@ -296,13 +330,24 @@ where
         let result = self.handler.handle(exchange).await;
 
         if let Err(err) = &result {
-            error!(
-                "{}: Handler {} / exchange {}: Abandoned because of error {:?}",
-                self.name,
-                display2format!(&handler_id),
-                exchange_id,
-                err
-            );
+            // The peer going away is not a problem of this node
+            if err.is_peer_unresponsive() || err.code() == TransportErrorCode::NoSession {
+                warn!(
+                    "{}: Handler {} / exchange {}: Abandoned because the peer is gone: {:?}",
+                    self.name,
+                    display2format!(&handler_id),
+                    exchange_id,
+                    err
+                );
+            } else {
+                error!(
+                    "{}: Handler {} / exchange {}: Abandoned because of error {:?}",
+                    self.name,
+                    display2format!(&handler_id),
+                    exchange_id,
+                    err
+                );
+            }
         } else if self.log_warn() {
             warn!(
                 "{}: Handler {} / exchange {}: Completed",
@@ -436,8 +481,8 @@ where
         }
     }
 
-    /// Run the responder.
-    pub async fn run<const A: usize, const O: usize>(&self) -> Result<(), Error> {
+    /// Run the responder. Never returns.
+    pub async fn run<const A: usize, const O: usize>(&self) -> Result<(), RunError> {
         let mut actual = pin!(self.responder.run::<A>());
         let mut busy = pin!(self.busy_responder.run::<O>());
 

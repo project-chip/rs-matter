@@ -21,6 +21,7 @@
 use crate::utils::error::ErrorCode;
 
 use crate::crypto::{CryptoError, CryptoErrorCode};
+use crate::dm::{RunError, RunErrorCode};
 use crate::utils::error::{BufferError, BufferErrorCode};
 
 rs_matter_utils::error_type!(
@@ -52,6 +53,10 @@ pub enum NetworkErrorCode {
     /// Bluetooth stack, the mDNS daemon or the random number generator.
     Platform,
 }
+
+// A node cannot go on without its network, so that `Matter::run` can be awaited together with
+// the other jobs of the node. With `alloc` and `backtrace`, the error is kept as the source.
+rs_matter_utils::error_from!(NetworkError => RunError, |err| err.convert(RunErrorCode::Failed).into());
 
 // TODO: Remove this bridge once all dependent crates have been refactored to
 // explicitly handle `NetworkError`.

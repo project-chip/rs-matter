@@ -152,6 +152,38 @@ pub enum RunErrorCode {
 rs_matter_utils::error_from!(DmError => RunError, |err| err.convert(RunErrorCode::Failed).into());
 rs_matter_utils::error_from!(PersistError => RunError, |err| err.convert(RunErrorCode::Failed).into());
 
+rs_matter_utils::error_type!(
+    /// The error of emitting an event.
+    ///
+    /// An event reports something that already happened, so failing to emit it is
+    /// rarely a reason to fail the operation that it reports: log it and carry on.
+    /// That is why this error does not convert into [`DmError`]. An operation which
+    /// does need the event, e.g. because its response contains the event number,
+    /// has to pick the status to fail with.
+    pub EventError, EventErrorCode
+);
+
+/// The errors of emitting an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum EventErrorCode {
+    /// The event does not fit even in an empty events queue. The queue is too
+    /// small for the events of the node.
+    TooLarge,
+    /// The data of the event could not be written as TLV.
+    Data,
+}
+
+// TODO: Remove this bridge together with the legacy `Error`
+impl From<EventErrorCode> for ErrorCode {
+    fn from(code: EventErrorCode) -> Self {
+        match code {
+            EventErrorCode::TooLarge => Self::ResourceExhausted,
+            EventErrorCode::Data => Self::InvalidData,
+        }
+    }
+}
+
 // TODO: Remove the two bridges of `RunError` together with the legacy `Error`
 
 impl From<RunErrorCode> for ErrorCode {

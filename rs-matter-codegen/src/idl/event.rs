@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2026 Project CHIP Authors
+ * Copyright (c) 2026-2027 Project CHIP Authors
  *
  * Licensed under the Apache License, Version 2.0 (the "License");
  * you may not use this file except in compliance with the License.
@@ -60,7 +60,7 @@ fn event(e: &Event, entities: &EntityContext, context: &IdlGenerateContext) -> T
         impl #name<'_> {
             const PRIORITY: #krate::im::EventPriority = #krate::im::EventPriority::#priority;
 
-            pub fn emit_for<F>(emitter: impl #krate::dm::EventEmitter, endpoint_id: #krate::dm::EndptId, f: F) -> Result<#krate::dm::EventNumber, #krate::error::Error>
+            pub fn emit_for<F>(emitter: impl #krate::dm::EventEmitter, endpoint_id: #krate::dm::EndptId, f: F) -> Result<#krate::dm::EventNumber, #krate::dm::EventError>
             where
                 F: FnOnce(#name_builder<#krate::dm::EventTLVWrite<'_>>) -> Result<#krate::dm::EventTLVWrite<'_>, #krate::tlv::TlvError>,
             {
@@ -77,7 +77,7 @@ fn event(e: &Event, entities: &EntityContext, context: &IdlGenerateContext) -> T
                 )
             }
 
-            pub fn emit<F>(emitter: impl #krate::dm::OwnEventEmitter, f: F) -> Result<#krate::dm::EventNumber, #krate::error::Error>
+            pub fn emit<F>(emitter: impl #krate::dm::OwnEventEmitter, f: F) -> Result<#krate::dm::EventNumber, #krate::dm::EventError>
             where
                 F: FnOnce(#name_builder<#krate::dm::EventTLVWrite<'_>>) -> Result<#krate::dm::EventTLVWrite<'_>, #krate::tlv::TlvError>,
             {

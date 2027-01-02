@@ -348,7 +348,7 @@ impl<C: Crypto> E2eRunner<C> {
 
         let responder = Responder::new_default(&dm);
 
-        select4(
+        Ok(select4(
             async {
                 Ok(matter_client
                     .run(
@@ -378,7 +378,7 @@ impl<C: Crypto> E2eRunner<C> {
             dm.run(),
         )
         .coalesce()
-        .await
+        .await?)
     }
 
     /// Like [`run`](Self::run), but drives a custom [`ExchangeHandler`] on the
@@ -407,7 +407,7 @@ impl<C: Crypto> E2eRunner<C> {
 
         let responder = Responder::new("test-responder", handler, &self.matter, 0);
 
-        select3(
+        Ok(select3(
             async {
                 Ok(matter_client
                     .run(
@@ -432,7 +432,7 @@ impl<C: Crypto> E2eRunner<C> {
             responder.run::<4>(),
         )
         .coalesce()
-        .await
+        .await?)
     }
 
     fn new_matter(dev_det: &'static BasicInfoConfig<'static>) -> Matter<'static> {

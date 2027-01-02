@@ -601,7 +601,7 @@ impl ClusterHandler for NocHandler<'_> {
                 ChangeTypeEnum::Added,
                 entry,
                 fab_idx,
-            )?;
+            );
         }
 
         Ok(response

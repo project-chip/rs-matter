@@ -328,7 +328,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
                 ctx.kv(),
                 notify_mdns,
                 notify_change,
-            )?;
+            );
 
             self.matter.transport().notify_session_removed();
 

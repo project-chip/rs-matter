@@ -686,10 +686,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
         self.changed(&ctx, fab_idx)?;
 
         if aux_changed {
-            // Best-effort: the join has already been committed
-            if let Err(e) = notify_auxiliary_access_updated(&ctx, peer_node_id, fab_idx) {
-                warn!("Failed to notify the auxiliary ACL change: {:?}", e);
-            }
+            notify_auxiliary_access_updated(&ctx, peer_node_id, fab_idx);
         }
 
         Ok(())
@@ -812,9 +809,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
         self.changed(&ctx, fab_idx)?;
 
         if aux_changed {
-            if let Err(e) = notify_auxiliary_access_updated(&ctx, peer_node_id, fab_idx) {
-                warn!("Failed to notify the auxiliary ACL change: {:?}", e);
-            }
+            notify_auxiliary_access_updated(&ctx, peer_node_id, fab_idx);
         }
 
         let mut builder = response.group_id(group_id)?.endpoints()?;
@@ -906,9 +901,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
         self.changed(&ctx, fab_idx)?;
 
         if aux_changed {
-            if let Err(e) = notify_auxiliary_access_updated(&ctx, peer_node_id, fab_idx) {
-                warn!("Failed to notify the auxiliary ACL change: {:?}", e);
-            }
+            notify_auxiliary_access_updated(&ctx, peer_node_id, fab_idx);
         }
 
         Ok(())

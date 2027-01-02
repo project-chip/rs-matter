@@ -42,15 +42,17 @@ use crate::crypto::Crypto;
 use crate::dm::AuxAclCheck as _;
 use crate::dm::{
     AsyncHandler, AttrChangeNotifier, AttrDetails, Attribute, DataModel, DeviceLoad, DmError,
-    DmErrorCode, EventEmitter, EventTLVWrite, HandlerContext, ImStats, LifecycleOp,
-    MatchContextInstance, Metadata, EVENT_DATA_TAG,
+    DmErrorCode, EventEmitter, EventError, EventTLVWrite, HandlerContext, ImStats, LifecycleOp,
+    MatchContextInstance, Metadata, RunError, EVENT_DATA_TAG,
 };
-use crate::error::{Error, ErrorCode};
 use crate::events::{EventReader, Events, DEFAULT_MAX_EVENTS_BUF_SIZE};
+use crate::interaction::{
+    request_failed, undecodable, unwritable, InteractionError, InteractionErrorCode,
+};
 use crate::invoker::HandlerInvoker;
 use crate::persist::{KvBlobStoreAccess, PersistError};
 use crate::sc::pase::CommWindowError;
-use crate::sc::ExchangeInitiator as _;
+use crate::sc::{ExchangeInitiator as _, ScErrorCode};
 use crate::subscriptions::{
     icd_max_int_secs, subscription_max_int_secs, KeepAlive, ReportContext as SubscriptionReport,
     Subscriptions, SubscriptionsBuffers, DEFAULT_MAX_SUBSCRIPTIONS,
@@ -60,7 +62,7 @@ use crate::tlv::{
     ToTLV,
 };
 use crate::transport::exchange::{Exchange, ExchangeId};
-use crate::transport::MAX_TX_UDP_PAYLOAD_SIZE;
+use crate::transport::{TransportError, TransportErrorCode, MAX_TX_UDP_PAYLOAD_SIZE};
 use crate::utils::epoch::UtcTime;
 use crate::utils::futures::{select, select3, Coalesce, Either};
 use crate::utils::init::{init, Init};
@@ -103,6 +105,7 @@ pub mod busy;
 mod context;
 pub mod events;
 pub mod expand;
+mod interaction;
 pub mod invoker;
 mod report;
 pub mod subscriptions;
@@ -179,7 +182,7 @@ impl<const NS: usize, const NE: usize> InteractionModelState<NS, NE> {
     /// removing them from `kv` using the scratch buffer provided by `kv`.
     ///
     /// Driven by [`InteractionModel::factory_reset`].
-    fn reset_persist<K>(&self, kv: K) -> Result<(), Error>
+    fn reset_persist<K>(&self, kv: K) -> Result<(), PersistError>
     where
         K: KvBlobStoreAccess,
     {
@@ -203,7 +206,7 @@ impl<const NS: usize, const NE: usize> InteractionModelState<NS, NE> {
     /// provided by `kv`; `utc_us` replaces an epoch that cannot be loaded.
     ///
     /// Driven by [`InteractionModel::startup`].
-    fn load_persist<K>(&self, kv: K, utc_us: u64) -> Result<(), Error>
+    fn load_persist<K>(&self, kv: K, utc_us: u64) -> Result<(), PersistError>
     where
         K: KvBlobStoreAccess,
     {
@@ -407,7 +410,7 @@ where
     ///
     /// The `Matter`-level counterpart is [`Matter::startup`] - call that one
     /// first.
-    pub async fn startup(&self) -> Result<(), Error> {
+    pub async fn startup(&self) -> Result<(), DmError> {
         let utc_us = self.matter.with_state(|state| state.rtc.utc_time().any());
 
         self.state.load_persist(&self.kv, utc_us)?;
@@ -417,7 +420,7 @@ where
         self.broadcast_lifecycle(LifecycleOp::Startup)?;
 
         // Needs the events watermark loaded above.
-        self.resume_subscriptions()
+        Ok(self.resume_subscriptions()?)
     }
 
     /// Factory-reset the Data Model persistable state.
@@ -434,13 +437,13 @@ where
     ///
     /// Call when the node is factory-reset, alongside the `Matter`-level
     /// counterpart, [`Matter::factory_reset`].
-    pub async fn factory_reset(&self) -> Result<(), Error> {
+    pub async fn factory_reset(&self) -> Result<(), DmError> {
         let reset = self.state.reset_persist(&self.kv);
         let broadcast = self.broadcast_lifecycle(LifecycleOp::FactoryReset);
 
         reset?;
 
-        Ok(broadcast?)
+        broadcast
     }
 
     /// Emit the boot events, once per process lifetime: the
@@ -490,7 +493,7 @@ where
     /// a software update, a factory reset, a user-requested restart), then
     /// keep [`Self::run`] going briefly so that subscribers get it: it is the
     /// last event the node should record.
-    pub fn emit_shut_down(&self) -> Result<(), Error> {
+    pub fn emit_shut_down(&self) -> Result<(), EventError> {
         // The event has no fields
         self.emit_event(
             crate::dm::ROOT_ENDPOINT_ID,
@@ -515,13 +518,13 @@ where
     #[allow(clippy::manual_async_fn)]
     pub fn run<'r>(
         &'r self,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend + use<'r, 'a, C, B, T, K, R, NS, NE>
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend + use<'r, 'a, C, B, T, K, R, NS, NE>
     {
         async move {
             self.emit_boot_events_once();
 
             let mut timeouts = pin!(self.run_timeout_checks());
-            let mut handler = pin!(async { Ok(self.handler.run(self).await?) });
+            let mut handler = pin!(self.handler.run(self));
             let mut subs = pin!(self.process_subscriptions(self.matter));
 
             select3(&mut timeouts, &mut handler, &mut subs)
@@ -530,7 +533,8 @@ where
         }
     }
 
-    async fn run_timeout_checks(&self) -> Result<(), Error> {
+    /// Never returns.
+    async fn run_timeout_checks(&self) -> Result<(), RunError> {
         loop {
             // Until the fail-safe or the commissioning window expires - or one of
             // them is armed / opened anew.
@@ -550,11 +554,11 @@ where
             )
             .await;
 
-            self.check_timeouts(None)?;
+            self.check_timeouts(None);
         }
     }
 
-    fn check_timeouts(&self, exch_id: Option<ExchangeId>) -> Result<(), Error> {
+    fn check_timeouts(&self, exch_id: Option<ExchangeId>) {
         let mut notify_mdns = || self.matter.transport().notify_comm_window_changed();
         let mut notify_change =
             |endpt_id, clust_id| self.notify_cluster_changed(endpt_id, clust_id);
@@ -576,15 +580,15 @@ where
                 &self.kv,
                 &mut notify_mdns,
                 &mut notify_change,
-            )?;
+            );
 
             // Close the commissioning window on timeout
             state
                 .pase
                 .check_comm_window_timeout(&mut notify_mdns, &mut notify_change);
 
-            Ok::<_, Error>(expiry)
-        })?;
+            expiry
+        });
 
         // Outside `with_state`, since the broadcasts run the handlers inline
         // and they are free to access the Matter state themselves
@@ -593,94 +597,125 @@ where
 
             expiry.notify(self);
         }
-
-        Ok(())
     }
 
     /// Answer a responding exchange using the `DataModel` instance wrapped by this exchange handler.
-    pub async fn handle(&self, exchange: &mut Exchange<'_>) -> Result<(), Error> {
-        let fetch_meta = |exchange: &mut Exchange| {
-            let meta = exchange.rx()?.meta();
-            if meta.proto_id != PROTO_ID_INTERACTION_MODEL {
-                Err(ErrorCode::InvalidProto)?;
-            }
-
-            Result::<_, Error>::Ok(meta)
-        };
-
+    ///
+    /// A request that fails is answered with a status, unless it is a group message, which
+    /// never gets an answer. So the error returned is the one of the exchange: there is
+    /// nobody to answer, and nothing left to do but to drop the exchange.
+    pub async fn handle(&self, exchange: &mut Exchange<'_>) -> Result<(), TransportError> {
         if exchange.rx().is_err() {
             exchange.recv_fetch().await?;
         }
 
         let is_groupcast = exchange.is_groupcast()?;
 
-        let mut meta = fetch_meta(exchange)?;
+        let mut status = None;
 
-        let timeout_instant = if !is_groupcast && meta.opcode::<OpCode>()? == OpCode::TimedRequest {
+        if let Err(err) = self.interact(exchange, is_groupcast).await {
+            match err.code().status() {
+                Ok(ImStatusErrorCode::Failure) => {
+                    warn!("IM: Request failed: {:?}", err);
+                    status = Some(ImStatusErrorCode::Failure);
+                }
+                Ok(code) => {
+                    debug!("IM: Request rejected: {:?}", err);
+                    status = Some(code);
+                }
+                Err(code) => return Err(err.convert(code).into()),
+            }
+        }
+
+        if is_groupcast {
+            return Ok(());
+        }
+
+        if let Some(status) = status {
+            send_status(exchange, status.into()).await?;
+        }
+
+        exchange.acknowledge().await
+    }
+
+    /// Process the interaction that the message in `exchange` starts, including its response.
+    async fn interact(
+        &self,
+        exchange: &mut Exchange<'_>,
+        is_groupcast: bool,
+    ) -> Result<(), InteractionError> {
+        let mut opcode = Self::opcode(exchange)?;
+
+        let timeout_instant = if opcode == OpCode::TimedRequest && !is_groupcast {
             let timeout = self.timed(exchange).await?;
 
             exchange.recv_fetch().await?;
-            meta = fetch_meta(exchange)?;
+            opcode = Self::opcode(exchange)?;
+
+            if !matches!(opcode, OpCode::WriteRequest | OpCode::InvokeRequest) {
+                return Err(ImStatusErrorCode::InvalidAction.into());
+            }
 
             Some(timeout)
         } else {
             None
         };
 
-        self.check_timeouts(Some(exchange.id()))?;
+        self.check_timeouts(Some(exchange.id()));
 
-        // TODO: Handle the cases where we receive a timeout request
-        // before read and subscribe. This is probably not allowed.
+        match opcode {
+            OpCode::WriteRequest => self.write(exchange, timeout_instant, is_groupcast).await,
+            OpCode::InvokeRequest => self.invoke(exchange, timeout_instant, is_groupcast).await,
+            OpCode::ReadRequest if !is_groupcast => self.read(exchange).await,
+            OpCode::SubscribeRequest if !is_groupcast => self.subscribe(exchange).await,
+            OpCode::ReportData if !is_groupcast => self.handle_report_data(exchange).await,
+            // Does not start an interaction, or not as a group message
+            _ => Err(ImStatusErrorCode::InvalidAction.into()),
+        }
+    }
 
-        match meta.opcode::<OpCode>()? {
-            OpCode::ReadRequest if is_groupcast => {
-                debug!("Received a groupcast message for opcode: ReadRequest")
-            }
-            OpCode::ReadRequest if !is_groupcast => self.read(exchange).await?,
-            OpCode::WriteRequest => self.write(exchange, timeout_instant, is_groupcast).await?,
-            OpCode::InvokeRequest => self.invoke(exchange, timeout_instant, is_groupcast).await?,
-            OpCode::SubscribeRequest if is_groupcast => {
-                debug!("Received a groupcast message for opcode: SubscribeRequest")
-            }
-            OpCode::SubscribeRequest if !is_groupcast => self.subscribe(exchange).await?,
-            OpCode::ReportData if is_groupcast => {
-                debug!("Received a groupcast message for opcode: ReportData")
-            }
-            OpCode::ReportData if !is_groupcast => self.handle_report_data(exchange).await?,
-            OpCode::TimedRequest if !is_groupcast => {
-                Self::send_status(exchange, ImStatusErrorCode::InvalidAction.into()).await?
-            }
-            _ if is_groupcast => {
-                // Silently drop unsupported opcodes for group messages
-            }
-            opcode => {
-                debug!("Invalid opcode: {:?}", opcode);
-                Err(ErrorCode::InvalidOpcode)?
-            }
+    /// The opcode of the message in `exchange`.
+    fn opcode(exchange: &Exchange<'_>) -> Result<OpCode, InteractionError> {
+        let meta = exchange.rx()?.meta();
+
+        if meta.proto_id != PROTO_ID_INTERACTION_MODEL {
+            return Err(TransportError::from(TransportErrorCode::InvalidMessage).into());
         }
 
-        if !is_groupcast {
-            exchange.acknowledge().await?;
-        }
+        Ok(meta
+            .opcode()
+            .map_err(|_| ImStatusErrorCode::InvalidAction)?)
+    }
 
-        Ok(())
+    /// The fabric and the node ID of the peer, or `None` if the session has no fabric.
+    fn peer(
+        &self,
+        exchange: &Exchange<'_>,
+    ) -> Result<Option<(NonZeroU8, NodeId)>, InteractionError> {
+        exchange
+            .transaction_id()
+            .with_state(self.matter, |state| {
+                let sess = exchange.id().session(state.sessions);
+
+                Ok::<_, DmError>(
+                    NonZeroU8::new(sess.get_local_fabric_idx()).zip(sess.get_peer_node_id()),
+                )
+            })
+            .map_err(request_failed)
     }
 
     /// Respond to a `ReadReq` request.
-    async fn read(&self, exchange: &mut Exchange<'_>) -> Result<(), Error> {
-        let Some((mut tx, rx)) = self.buffers(exchange, false).await? else {
-            return Ok(());
-        };
+    async fn read(&self, exchange: &mut Exchange<'_>) -> Result<(), InteractionError> {
+        let (mut tx, rx) = self.buffers(exchange, false).await?;
 
         let read_req = ReadReq::new(TLVElement::new(&rx));
         debug!("IM: Read request: {:?}", read_req);
 
-        if let Err(err) = Self::validate_read(&read_req) {
-            debug!("Invalid read request: {:?}", err);
-            return Self::send_status(exchange, ImStatusErrorCode::from(err.code()).into()).await;
-        }
-
         let req = ReportDataReq::Read(&read_req);
+
+        if !Self::validate_read(&req).map_err(undecodable)? {
+            return Err(ImStatusErrorCode::InvalidAction.into());
+        }
 
         let mut wb = WriteBuf::new(&mut tx);
 
@@ -704,33 +739,46 @@ where
         Ok(())
     }
 
-    /// Validate a `ReadReq` request prior to processing.
-    fn validate_read(req: &ReadReq<'_>) -> Result<(), Error> {
-        if let Some(attr_requests) = req.attr_requests()? {
-            for attr_req in attr_requests {
-                Self::validate_attr_wildcard_path(&attr_req?)?;
+    /// Whether the attribute paths of a read request are valid.
+    ///
+    /// Decodes the whole request, so that a malformed one is rejected before any of its data
+    /// is reported.
+    fn validate_read(req: &ReportDataReq<'_>) -> Result<bool, TlvError> {
+        for path in req.attr_requests()?.into_iter().flatten() {
+            if !Self::is_valid_wildcard(&path?) {
+                return Ok(false);
             }
+        }
+
+        for path in req.event_requests()?.into_iter().flatten() {
+            path?;
+        }
+
+        Self::decode_filters(req)?;
+
+        Ok(true)
+    }
+
+    /// Decode the parts of a read or subscribe request other than its paths.
+    fn decode_filters(req: &ReportDataReq<'_>) -> Result<(), TlvError> {
+        req.fabric_filtered()?;
+
+        for filter in req.event_filters()?.into_iter().flatten() {
+            filter?;
+        }
+
+        for filter in req.dataver_filters()?.into_iter().flatten() {
+            filter?;
         }
 
         Ok(())
     }
 
-    /// Per-spec validation of an `AttrPath` that may contain wildcards.
-    ///
     /// Per Matter spec, when a path uses a wildcard cluster
     /// but specifies a concrete attribute id, that attribute id must be a
-    /// global (system) attribute. Any other combination must be rejected with
-    /// `INVALID_ACTION`.
-    fn validate_attr_wildcard_path(path: &AttrPath) -> Result<(), Error> {
-        if path.cluster.is_none() {
-            if let Some(attr_id) = path.attr {
-                if !Attribute::is_system_attr(attr_id) {
-                    return Err(ErrorCode::InvalidAction.into());
-                }
-            }
-        }
-
-        Ok(())
+    /// global (system) attribute.
+    fn is_valid_wildcard(path: &AttrPath) -> bool {
+        path.cluster.is_some() || path.attr.is_none_or(Attribute::is_system_attr)
     }
 
     /// Respond to a `WriteReq` request.
@@ -743,22 +791,17 @@ where
         exchange: &mut Exchange<'_>,
         timeout_instant: Option<Instant>,
         is_groupcast: bool,
-    ) -> Result<(), Error> {
-        while exchange.rx().is_ok() {
-            // Loop while there are more write request chunks to process
-
-            let Some((mut tx, rx)) = self.buffers(exchange, true).await? else {
-                break;
-            };
+    ) -> Result<(), InteractionError> {
+        // Loop while there are more write request chunks to process
+        loop {
+            let (mut tx, rx) = self.buffers(exchange, true).await?;
 
             let req = WriteReq::new(TLVElement::new(&rx));
             debug!("IM: Write request: {:?}", req);
 
-            let timed = req.timed_request()?;
+            Self::check_timed(timeout_instant, req.timed_request().map_err(undecodable)?)?;
 
-            if self.timed_out(exchange, timeout_instant, timed).await? {
-                break;
-            }
+            let more_chunks = Self::validate_write(&req).map_err(undecodable)?;
 
             let mut wb = WriteBuf::new(&mut tx);
 
@@ -767,14 +810,32 @@ where
 
             resp.respond(&mut wb, &self.handler, is_groupcast).await?;
 
-            if req.more_chunks()? {
-                // This write request is just one of the chunks, so we need to wait and process
-                // the next chunk as well
-                exchange.recv_fetch().await?;
+            if !more_chunks {
+                break Ok(());
+            }
+
+            // This write request is just one of the chunks, so we need to wait and process
+            // the next chunk as well
+            exchange.recv_fetch().await?;
+
+            if Self::opcode(exchange)? != OpCode::WriteRequest {
+                break Err(ImStatusErrorCode::InvalidAction.into());
             }
         }
+    }
 
-        Ok(())
+    /// Whether more chunks of the write request come after this one.
+    ///
+    /// Decodes the whole chunk, so that a malformed one is rejected before any of its
+    /// attributes is written.
+    fn validate_write(req: &WriteReq<'_>) -> Result<bool, TlvError> {
+        req.supress_response()?;
+
+        for data in &req.write_requests()? {
+            data?;
+        }
+
+        req.more_chunks()
     }
 
     /// Respond to an `InvokeReq` request.
@@ -787,60 +848,18 @@ where
         exchange: &mut Exchange<'_>,
         timeout_instant: Option<Instant>,
         is_groupcast: bool,
-    ) -> Result<(), Error> {
-        let Some((mut tx, rx)) = self.buffers(exchange, false).await? else {
-            return Ok(());
-        };
+    ) -> Result<(), InteractionError> {
+        let (mut tx, rx) = self.buffers(exchange, false).await?;
 
         let req = InvReq::new(TLVElement::new(&rx));
         debug!("IM: Invoke request: {:?}", req);
 
-        let timed = req.timed_request()?;
-
-        if self.timed_out(exchange, timeout_instant, timed).await? {
-            return Ok(());
-        }
+        Self::check_timed(timeout_instant, req.timed_request().map_err(undecodable)?)?;
 
         let max_paths = self.matter.dev_det().max_paths_per_invoke as usize;
 
-        if let Some(reqs) = req.inv_requests()? {
-            let mut count = 0;
-            for r in &reqs {
-                let _ = r?;
-                count += 1;
-            }
-
-            if count > max_paths {
-                return Self::send_status(exchange, ImStatusErrorCode::InvalidAction.into()).await;
-            }
-
-            // Per Matter Core spec: when an `InvokeRequestMessage`
-            // carries multiple `CommandDataIB` entries, each MUST include a unique
-            // `CommandRef` and the request paths SHALL be unique. `count` is bounded
-            // by `max_paths_per_invoke` (typically a single-digit number), so the
-            // O(n²) pairwise check below is cheaper than allocating buffers.
-            if count > 1 {
-                for (i, req_i) in reqs.iter().enumerate() {
-                    let req_i = req_i?;
-                    if req_i.command_ref.is_none() {
-                        return Self::send_status(
-                            exchange,
-                            ImStatusErrorCode::InvalidAction.into(),
-                        )
-                        .await;
-                    }
-                    for req_j in reqs.iter().skip(i + 1) {
-                        let req_j = req_j?;
-                        if req_i.path == req_j.path || req_i.command_ref == req_j.command_ref {
-                            return Self::send_status(
-                                exchange,
-                                ImStatusErrorCode::InvalidAction.into(),
-                            )
-                            .await;
-                        }
-                    }
-                }
-            }
+        if !Self::validate_invoke(&req, max_paths).map_err(undecodable)? {
+            return Err(ImStatusErrorCode::InvalidAction.into());
         }
 
         let mut wb = WriteBuf::new(&mut tx);
@@ -850,42 +869,74 @@ where
         resp.respond(&mut wb, &self.handler, is_groupcast).await
     }
 
+    /// Whether the request has no more than `max_paths` commands, which can be told apart.
+    ///
+    /// Decodes the whole request, so that a malformed one is rejected before any of its
+    /// commands is invoked.
+    fn validate_invoke(req: &InvReq<'_>, max_paths: usize) -> Result<bool, TlvError> {
+        req.suppress_response()?;
+
+        let Some(reqs) = req.inv_requests()? else {
+            return Ok(true);
+        };
+
+        let mut count = 0;
+        for r in &reqs {
+            let _ = r?;
+            count += 1;
+        }
+
+        if count > max_paths {
+            return Ok(false);
+        }
+
+        // Per Matter Core spec: when an `InvokeRequestMessage`
+        // carries multiple `CommandDataIB` entries, each MUST include a unique
+        // `CommandRef` and the request paths SHALL be unique. `count` is bounded
+        // by `max_paths_per_invoke` (typically a single-digit number), so the
+        // O(n²) pairwise check below is cheaper than allocating buffers.
+        if count > 1 {
+            for (i, req_i) in reqs.iter().enumerate() {
+                let req_i = req_i?;
+                if req_i.command_ref.is_none() {
+                    return Ok(false);
+                }
+                for req_j in reqs.iter().skip(i + 1) {
+                    let req_j = req_j?;
+                    if req_i.path == req_j.path || req_i.command_ref == req_j.command_ref {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+
+        Ok(true)
+    }
+
     /// Respond to a `SubscribeReq` request by priming the subscription (i.e. doing an initial data report)
     /// and if the priming is successful, sending a `SubscribeResp` response to the peer and registering
     /// the subscription details in the `Subscriptions` instance.
-    async fn subscribe(&self, exchange: &mut Exchange<'_>) -> Result<(), Error> {
-        let Some((mut tx, rx)) = self.buffers(exchange, false).await? else {
-            return Ok(());
-        };
+    async fn subscribe(&self, exchange: &mut Exchange<'_>) -> Result<(), InteractionError> {
+        let (mut tx, rx) = self.buffers(exchange, false).await?;
 
         let req = SubscribeReq::new(TLVElement::new(&rx));
         debug!("IM: Subscribe request: {:?}", req);
 
         let accessor = exchange
             .transaction_id()
-            .accessor(self.matter, self.handler.aux_acl_enabled())?;
+            .accessor(self.matter, self.handler.aux_acl_enabled())
+            .map_err(request_failed)?;
 
-        let (min_int_secs, max_int_ceil) = match self.validate_subscribe(&req, &accessor) {
-            Ok(intervals) => intervals,
-            Err(err) => {
-                debug!("Invalid subscribe request: {:?}", err);
-                return Self::send_status(exchange, ImStatusErrorCode::from(err.code()).into())
-                    .await;
-            }
-        };
+        let (min_int_secs, max_int_ceil, keep_subs) = self
+            .validate_subscribe(&req, &accessor)
+            .map_err(undecodable)?
+            .ok_or(ImStatusErrorCode::InvalidAction)?;
 
-        let (fab_idx, peer_node_id) =
-            exchange.transaction_id().with_state(self.matter, |state| {
-                let sess = exchange.id().session(state.sessions);
+        let (fab_idx, peer_node_id) = self
+            .peer(exchange)?
+            .ok_or(ImStatusErrorCode::UnsupportedAccess)?;
 
-                let fab_idx =
-                    NonZeroU8::new(sess.get_local_fabric_idx()).ok_or(ErrorCode::Invalid)?;
-                let peer_node_id = sess.get_peer_node_id().ok_or(ErrorCode::Invalid)?;
-
-                Ok::<_, Error>((fab_idx, peer_node_id))
-            })?;
-
-        if !req.keep_subs()? {
+        if !keep_subs {
             self.state.subscriptions.replace(
                 &self.subscriptions_buffers,
                 fab_idx,
@@ -898,18 +949,20 @@ where
 
         let now = Instant::now();
 
-        let Some(mut rctx) = self.state.subscriptions.add(
-            now,
-            fab_idx,
-            peer_node_id,
-            min_int_secs,
-            max_int_secs,
-            self.state.events.watermark(),
-            &rx,
-            &self.subscriptions_buffers,
-        ) else {
-            return Self::send_status(exchange, ImStatusErrorCode::ResourceExhausted.into()).await;
-        };
+        let mut rctx = self
+            .state
+            .subscriptions
+            .add(
+                now,
+                fab_idx,
+                peer_node_id,
+                min_int_secs,
+                max_int_secs,
+                self.state.events.watermark(),
+                &rx,
+                &self.subscriptions_buffers,
+            )
+            .ok_or(ImStatusErrorCode::ResourceExhausted)?;
 
         let primed = self
             .report_data(&mut rctx, &mut tx, exchange, Some(&rx), true)
@@ -921,8 +974,9 @@ where
         if primed {
             exchange
                 .send_with(|_, wb| {
-                    SubscribeResp::write(wb, rctx.subscription().ids().id, max_int_secs)?;
-                    Ok::<_, Error>(Some(OpCode::SubscribeResponse.into()))
+                    SubscribeResp::write(wb, rctx.subscription().ids().id, max_int_secs)
+                        .map_err(unwritable)?;
+                    Ok::<_, InteractionError>(Some(OpCode::SubscribeResponse.into()))
                 })
                 .await?;
 
@@ -976,24 +1030,21 @@ where
     /// establishment: for each chunk we ack with `StatusResponse(Success)` and
     /// fetch the next until `more_chunks` clears. The terminal MRP ack is left to
     /// the caller's `exchange.acknowledge()` (idempotent after our `send_status`).
-    async fn handle_report_data(&self, exchange: &mut Exchange<'_>) -> Result<(), Error> {
+    async fn handle_report_data(
+        &self,
+        exchange: &mut Exchange<'_>,
+    ) -> Result<(), InteractionError> {
         // The peer identity is a property of the (secure) session, constant
         // across every chunk of this report.
-        let (fabric_idx, peer_node_id) =
-            exchange.transaction_id().with_state(self.matter, |state| {
-                let sess = exchange.id().session(state.sessions);
-
-                let fabric_idx =
-                    NonZeroU8::new(sess.get_local_fabric_idx()).ok_or(ErrorCode::Invalid)?;
-                let peer_node_id = sess.get_peer_node_id().ok_or(ErrorCode::Invalid)?;
-
-                Ok::<_, Error>((fabric_idx, peer_node_id))
-            })?;
+        let (fabric_idx, peer_node_id) = self
+            .peer(exchange)?
+            .ok_or(ImStatusErrorCode::InvalidSubscription)?;
 
         loop {
             let (result, more_chunks, suppress_response) = {
                 let rx = exchange.rx()?;
-                let report = ReportDataResp::from_tlv(&TLVElement::new(rx.payload()))?;
+                let report = ReportDataResp::from_tlv(&TLVElement::new(rx.payload()))
+                    .map_err(undecodable)?;
 
                 let subscription = crate::SubscriptionCtx {
                     fabric_idx,
@@ -1018,7 +1069,7 @@ where
 
             // Spec forbids `suppress_response=true` alongside `more_chunks=true`.
             if more_chunks && suppress_response {
-                return Self::send_status(exchange, ImStatusErrorCode::InvalidAction.into()).await;
+                return Err(ImStatusErrorCode::InvalidAction.into());
             }
 
             // A non-Success handler result disowns the (sub)report; report the
@@ -1029,12 +1080,10 @@ where
             // failure status MUST always be sent (Matter Core spec), so the
             // publisher can tear down a subscription we no longer track (e.g. our
             // `InvalidSubscription`). Sending it regardless of `suppress_response`.
-            if let Err(status) = result {
-                return Self::send_status(exchange, status.into()).await;
-            }
+            result?;
 
             if !suppress_response {
-                Self::send_status(exchange, ImStatusCode::Success).await?;
+                send_status(exchange, ImStatusCode::Success).await?;
             }
 
             if !more_chunks {
@@ -1043,70 +1092,72 @@ where
 
             // Next chunk rides in on the same exchange.
             exchange.recv_fetch().await?;
+
+            if Self::opcode(exchange)? != OpCode::ReportData {
+                return Err(ImStatusErrorCode::InvalidAction.into());
+            }
         }
 
         Ok(())
     }
 
-    /// Validates the subscription request and returns its min interval floor and max interval ceiling
+    /// Validates the subscription request and returns its min interval floor, its max interval
+    /// ceiling, and whether the peer keeps its other subscriptions. `None` if it is not valid.
+    ///
+    /// Decodes the whole request, so that a malformed one is rejected before any of its data
+    /// is reported.
     fn validate_subscribe(
         &self,
         req: &SubscribeReq<'_>,
         accessor: &Accessor<'_>,
-    ) -> Result<(u16, u16), Error> {
+    ) -> Result<Option<(u16, u16, bool)>, TlvError> {
         // A path that is unsupported or not accessible does not fail the request:
         // the priming report carries an error status for it, and the subscription
         // keeps the remaining paths. The request is rejected with `InvalidAction`
         // only if it is malformed, or if none of its paths is valid.
+        let min_int_floor = req.min_int_floor()?;
+        let max_int_ceil = req.max_int_ceil()?;
+        let keep_subs = req.keep_subs()?;
 
-        let intervals = match (req.min_int_floor(), req.max_int_ceil()) {
-            (Ok(min_int_floor), Ok(max_int_ceil)) if min_int_floor <= max_int_ceil => {
-                (min_int_floor, max_int_ceil)
-            }
-            _ => return Err(ErrorCode::InvalidAction.into()),
-        };
+        if min_int_floor > max_int_ceil {
+            return Ok(None);
+        }
+
+        Self::decode_filters(&ReportDataReq::Subscribe(req))?;
 
         self.handler.access(|node| {
             let mut valid = false;
 
-            if let Some(attr_requests) = req.attr_requests()? {
-                for attr_req in attr_requests {
-                    let path = attr_req?;
+            for path in req.attr_requests()?.into_iter().flatten() {
+                let path = path?;
 
-                    if path.is_wildcard() {
-                        Self::validate_attr_wildcard_path(&path)?;
-                    }
+                if !Self::is_valid_wildcard(&path) {
+                    return Ok(None);
+                }
 
-                    if !valid {
-                        valid = if path.is_wildcard() {
-                            node.has_accessible_attr(&path, accessor)
-                        } else {
-                            node.validate_attr_path(&path, false, false, accessor)
-                                .is_ok()
-                        };
-                    }
+                if !valid {
+                    valid = if path.is_wildcard() {
+                        node.has_accessible_attr(&path, accessor)
+                    } else {
+                        node.validate_attr_path(&path, false, false, accessor)
+                            .is_ok()
+                    };
                 }
             }
 
-            if let Some(event_reqs) = req.event_requests()? {
-                for event_req in event_reqs {
-                    let path = event_req?;
+            for path in req.event_requests()?.into_iter().flatten() {
+                let path = path?;
 
-                    if !valid {
-                        valid = if path.is_wildcard() {
-                            node.has_accessible_event(&path, accessor)
-                        } else {
-                            node.validate_event_path(&path, accessor).is_ok()
-                        };
-                    }
+                if !valid {
+                    valid = if path.is_wildcard() {
+                        node.has_accessible_event(&path, accessor)
+                    } else {
+                        node.validate_event_path(&path, accessor).is_ok()
+                    };
                 }
             }
 
-            if !valid {
-                return Err(ErrorCode::InvalidAction.into());
-            }
-
-            Ok(intervals)
+            Ok(valid.then_some((min_int_floor, max_int_ceil, keep_subs)))
         })
     }
 
@@ -1152,7 +1203,7 @@ where
     /// Compiled to a no-op (returning `Ok`) unless the `persistent-subscriptions`
     /// feature is enabled.
     #[cfg(feature = "persistent-subscriptions")]
-    fn resume_subscriptions(&self) -> Result<(), Error> {
+    fn resume_subscriptions(&self) -> Result<(), PersistError> {
         let now = Instant::now();
         let watermark = self.state.events.watermark();
 
@@ -1182,15 +1233,15 @@ where
     /// feature is off.
     #[cfg(not(feature = "persistent-subscriptions"))]
     #[inline(always)]
-    fn resume_subscriptions(&self) -> Result<(), Error> {
+    fn resume_subscriptions(&self) -> Result<(), PersistError> {
         Ok(())
     }
 
     /// Process all valid subscriptions in an endless loop, checking for changes
-    /// and reporting them to the peers.
+    /// and reporting them to the peers. Never returns.
     // TODO: Report from a small pool of initiators (e.g. one per subscriber), so that
     // a slow or unreachable subscriber does not hold up the reports to all others.
-    async fn process_subscriptions(&self, matter: &Matter<'_>) -> Result<(), Error> {
+    async fn process_subscriptions(&self, matter: &Matter<'_>) -> Result<(), RunError> {
         loop {
             // Sleep until the soonest subscription deadline: the end of a
             // `min_int` quiet period for a subscription holding back a change,
@@ -1374,7 +1425,7 @@ where
         matter: &Matter<'_>,
         rctx: &mut SubscriptionReport<'_, '_, NS>,
         send_if_empty: bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, InteractionError> {
         // Route the report by the subscriber's `(fabric, node)`: reuse the best
         // live session to that peer, or (with the `case-responder-only` feature
         // off) establish a fresh one on demand. A subscription is identified by
@@ -1384,14 +1435,30 @@ where
         // `&C`, `rustc` cannot prove the future of `Self::run` `Send` (feature `send-sync`)
         let crypto = HandlerContext::crypto(self);
         let mut exchange =
-            Exchange::initiate(matter, crypto, ids.fab_idx, ids.peer_node_id).await?;
+            match Exchange::initiate(matter, crypto, ids.fab_idx, ids.peer_node_id).await {
+                Ok(exchange) => exchange,
+                Err(err) => {
+                    // The caller only needs to know that the subscriber got no report
+                    let code = match err.code() {
+                        ScErrorCode::Transport(code) => code,
+                        _ => {
+                            warn!("No session for subscription {:?}: {:?}", ids, err);
+                            TransportErrorCode::NoSession
+                        }
+                    };
+
+                    return Err(err.convert(InteractionErrorCode::from(code)).into());
+                }
+            };
 
         let max_tx = exchange.max_tx_payload_size()?;
 
         // Without a buffer, the report fails like any other, and is retried
-        let Some(mut tx) = self.buffers.get(max_tx).await else {
-            return Err(ErrorCode::ResourceExhausted.into());
-        };
+        let mut tx = self
+            .buffers
+            .get(max_tx)
+            .await
+            .ok_or(ImStatusErrorCode::ResourceExhausted)?;
 
         let session_id = exchange.id().session_id();
 
@@ -1418,43 +1485,34 @@ where
     }
 
     /// Process a `TimedReq` request, which is used to set a timeout for the following Write/Invoke request.
-    async fn timed(&self, exchange: &mut Exchange<'_>) -> Result<Instant, Error> {
-        let req = TimedReq::from_tlv(&get_root_node_struct(exchange.rx()?.payload())?)?;
+    async fn timed(&self, exchange: &mut Exchange<'_>) -> Result<Instant, InteractionError> {
+        let req = get_root_node_struct(exchange.rx()?.payload())
+            .and_then(|root| TimedReq::from_tlv(&root))
+            .map_err(undecodable)?;
         debug!("IM: Timed request: {:?}", req);
 
         let timeout_instant = req.timeout_instant();
 
-        Self::send_status(exchange, ImStatusCode::Success).await?;
+        send_status(exchange, ImStatusCode::Success).await?;
 
         Ok(timeout_instant)
     }
 
-    /// A utility to check whether a timed request has timed out, and if so, send a timeout status response
-    async fn timed_out(
-        &self,
-        exchange: &mut Exchange<'_>,
+    /// Check whether a write or an invoke request is timed when it should be, and in time.
+    ///
+    /// Arguments:
+    /// - `timeout_instant` - until when the request can be made, if it follows a timed request
+    /// - `timed_req` - whether the request says that it follows a timed request
+    fn check_timed(
         timeout_instant: Option<Instant>,
         timed_req: bool,
-    ) -> Result<bool, Error> {
-        let status = {
-            if timed_req != timeout_instant.is_some() {
-                Some(ImStatusErrorCode::TimedRequestMisMatch)
-            } else if timeout_instant
-                .map(|timeout_instant| Instant::now() > timeout_instant)
-                .unwrap_or(false)
-            {
-                Some(ImStatusErrorCode::Timeout)
-            } else {
-                None
-            }
-        };
-
-        if let Some(status) = status {
-            Self::send_status(exchange, status.into()).await?;
-
-            Ok(true)
+    ) -> Result<(), ImStatusErrorCode> {
+        if timed_req != timeout_instant.is_some() {
+            Err(ImStatusErrorCode::TimedRequestMisMatch)
+        } else if timeout_instant.is_some_and(|timeout_instant| Instant::now() > timeout_instant) {
+            Err(ImStatusErrorCode::Timeout)
         } else {
-            Ok(false)
+            Ok(())
         }
     }
 
@@ -1474,7 +1532,7 @@ where
         exchange: &mut Exchange<'_>,
         priming_req: Option<&[u8]>,
         send_if_empty: bool,
-    ) -> Result<bool, Error>
+    ) -> Result<bool, InteractionError>
     where
         T: DataModel,
     {
@@ -1532,116 +1590,59 @@ where
 
     /// A utility to fetch a pair of TX/RX buffers for processing an Interaction Model request.
     ///
-    /// If there are no free buffers available, this method will send a `Busy` status response to the peer.
+    /// Fails with the status `Busy` if there are no free buffers available.
     ///
     /// Upon returning:
     /// - The RX buffer will contain the payload of the received Interaction Model request
-    /// - The TX buffer will be ready to be written to; see `small_tx` for its length
+    /// - The TX buffer will be ready to be written to. It will be `exchange.max_tx_payload_size()`
+    ///   long - but no longer than a UDP message if `small_tx`
     ///
     /// Arguments:
     /// - `small_tx` - whether the response always fits a UDP message, even on a session
     ///   which carries larger ones. Write responses do: they are statuses, which are chunked
-    ///
-    /// Returns:
-    /// - `Ok(Some((tx, rx)))` - if both TX and RX buffers are available
-    /// - `Ok(None)` - if no buffers are available, and a `Busy` status response has been sent
-    /// - `Err(Error)` - if an error occurred while fetching the buffers or sending the status response
     async fn buffers(
         &self,
         exchange: &mut Exchange<'_>,
         small_tx: bool,
-    ) -> Result<Option<(B::Buffer<'a>, B::Buffer<'a>)>, Error> {
-        if let Some(tx) = self.tx_buffer(exchange, small_tx).await? {
-            if let Some(rx) = self.rx_buffer(exchange).await? {
-                return Ok(Some((tx, rx)));
-            }
+    ) -> Result<(B::Buffer<'a>, B::Buffer<'a>), InteractionError> {
+        let mut tx_len = exchange.max_tx_payload_size()?;
+        if small_tx {
+            tx_len = tx_len.min(MAX_TX_UDP_PAYLOAD_SIZE);
         }
 
-        Ok(None)
-    }
+        let tx = self.buffer(tx_len).await?;
+        let mut rx = self.buffer(exchange.rx()?.payload().len()).await?;
 
-    /// A utility to fetch a RX buffer for processing an Interaction Model request.
-    ///
-    /// If there are no free buffers available, this method will send a `Busy` status response to the peer.
-    ///
-    /// Upon returning, the RX buffer will contain the payload of the received Interaction Model request.
-    ///
-    /// Returns:
-    /// - `Ok(Some(rx))` - if a RX buffer is available
-    /// - `Ok(None)` - if no RX buffer is available, and a `Busy` status response has been sent
-    /// - `Err(Error)` - if an error occurred while fetching the buffer or sending the status response
-    async fn rx_buffer(&self, exchange: &mut Exchange<'_>) -> Result<Option<B::Buffer<'a>>, Error> {
-        let len = exchange.rx()?.payload().len();
+        rx.copy_from_slice(exchange.rx()?.payload());
 
-        if let Some(mut buffer) = self.buffer(exchange, len).await? {
-            buffer.copy_from_slice(exchange.rx()?.payload());
+        exchange.rx_done()?;
 
-            exchange.rx_done()?;
-
-            Ok(Some(buffer))
-        } else {
-            Ok(None)
-        }
-    }
-
-    /// A utility to fetch a TX buffer for processing an Interaction Model request.
-    ///
-    /// If there are no free buffers available, this method will send a `Busy` status response to the peer.
-    ///
-    /// Upon returning, the TX buffer will be `exchange.max_tx_payload_size()` long - but
-    /// no longer than a UDP message if `small` - and will be ready to be written to.
-    ///
-    /// Returns:
-    /// - `Ok(Some(tx))` - if a TX buffer is available
-    /// - `Ok(None)` - if no TX buffer is available, and a `Busy` status response has been sent
-    /// - `Err(Error)` - if an error occurred while fetching the buffer or sending the status response
-    async fn tx_buffer(
-        &self,
-        exchange: &mut Exchange<'_>,
-        small: bool,
-    ) -> Result<Option<B::Buffer<'a>>, Error> {
-        let mut len = exchange.max_tx_payload_size()?;
-        if small {
-            len = len.min(MAX_TX_UDP_PAYLOAD_SIZE);
-        }
-
-        self.buffer(exchange, len).await
+        Ok((tx, rx))
     }
 
     /// A utility to fetch a buffer of `len` bytes for processing an Interaction Model request.
     ///
-    /// If there are no free buffers available, this method will send a `Busy` status response to the peer.
+    /// Fails with the status `Busy` if there is no free buffer available.
     ///
     /// Upon returning, the contents of the buffer are unspecified.
-    ///
-    /// Returns:
-    /// - `Ok(Some(buffer))` - if a buffer is available
-    /// - `Ok(None)` - if no buffer is available, and a `Busy` status response has been sent
-    /// - `Err(Error)` - if an error occurred while fetching the buffer or sending the status response
-    async fn buffer(
-        &self,
-        exchange: &mut Exchange<'_>,
-        len: usize,
-    ) -> Result<Option<B::Buffer<'a>>, Error> {
-        if let Some(buffer) = self.buffers.get(len).await {
-            Ok(Some(buffer))
-        } else {
-            Self::send_status(exchange, ImStatusErrorCode::Busy.into()).await?;
-
-            Ok(None)
-        }
+    async fn buffer(&self, len: usize) -> Result<B::Buffer<'a>, ImStatusErrorCode> {
+        self.buffers.get(len).await.ok_or(ImStatusErrorCode::Busy)
     }
+}
 
-    /// A utility to send a status response to the peer.
-    async fn send_status(exchange: &mut Exchange<'_>, status: ImStatusCode) -> Result<(), Error> {
-        exchange
-            .send_with(|_, wb| {
-                StatusResp::write(wb, status)?;
+/// A utility to send a status response to the peer.
+pub(crate) async fn send_status(
+    exchange: &mut Exchange<'_>,
+    status: ImStatusCode,
+) -> Result<(), TransportError> {
+    exchange
+        .send_with(|_, wb| {
+            StatusResp::write(wb, status)
+                .map_err(|err| err.convert(TransportErrorCode::BufferTooSmall))?;
 
-                Ok(Some(OpCode::StatusResponse.into()))
-            })
-            .await
-    }
+            Ok(Some(OpCode::StatusResponse.into()))
+        })
+        .await
 }
 
 impl<C, B, T, K, R, const NS: usize, const NE: usize> InteractionModel<'_, C, B, T, K, R, NS, NE>
@@ -1816,7 +1817,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<u64, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
@@ -1842,7 +1843,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         value: u32,
-    ) -> Result<u64, Error> {
+    ) -> Result<EventNumber, EventError> {
         let result = self.emit_event(endpoint_id, cluster_id, event_id, priority, |mut tw| {
             tw.start_struct(&EVENT_DATA_TAG)?;
             tw.u32(&TLVTag::Context(0), value)?;
@@ -1883,6 +1884,10 @@ struct ReportDataResponder<'m, 'a, 'b, 'c, const NE: usize, C> {
     events: &'a Events<NE>,
     /// Whether anything was sent to the peer.
     sent: bool,
+    /// The length of the message under way before its first list.
+    header_len: usize,
+    /// How much of `LONG_READS_TLV_RESERVE_SIZE` the message under way did not use yet.
+    reserved: usize,
 }
 
 impl<'m, 'a, 'b, 'c, const NE: usize, C> ReportDataResponder<'m, 'a, 'b, 'c, NE, C>
@@ -1892,6 +1897,10 @@ where
     // This is the amount of space we reserve for the structure/array closing TLVs
     // to be attached towards the end of long reads
     const LONG_READS_TLV_RESERVE_SIZE: usize = 24;
+
+    // The size of the start of a list with a context tag, and of its end
+    const LIST_START_SIZE: usize = 2;
+    const LIST_END_SIZE: usize = 1;
 
     /// Create a new `ReportDataResponder`.
     const fn new(
@@ -1910,6 +1919,8 @@ where
             event_reader,
             events,
             sent: false,
+            header_len: 0,
+            reserved: 0,
         }
     }
 
@@ -1930,23 +1941,40 @@ where
         metadata: M,
         changes_only: bool,
         mut filter: F,
-    ) -> Result<bool, Error>
+    ) -> Result<bool, InteractionError>
     where
         M: Metadata,
         F: FnMut(EndptId, ClusterId, u32) -> bool,
     {
+        let accessor = self
+            .invoker
+            .exchange()
+            .transaction_id()
+            .accessor(self.matter, metadata.aux_acl_enabled())
+            .map_err(request_failed)?;
+
         let mut empty = true;
 
-        self.start_reply(wb)?;
+        self.start_reply(wb).map_err(unwritable)?;
 
         if !self
-            .report_attributes(wb, &mut empty, &metadata, changes_only, &mut filter)
+            .report_attributes(
+                wb,
+                &mut empty,
+                &metadata,
+                &accessor,
+                changes_only,
+                &mut filter,
+            )
             .await?
         {
             return Ok(false);
         }
 
-        if !self.report_events(wb, &mut empty, &metadata).await? {
+        if !self
+            .report_events(wb, &mut empty, &metadata, &accessor)
+            .await?
+        {
             return Ok(false);
         }
 
@@ -1965,63 +1993,59 @@ where
         wb: &mut WriteBuf<'_>,
         empty: &mut bool,
         metadata: M,
+        accessor: &Accessor<'_>,
         changes_only: bool,
         mut filter: F,
-    ) -> Result<bool, Error>
+    ) -> Result<bool, InteractionError>
     where
         M: Metadata,
         F: FnMut(EndptId, ClusterId, u32) -> bool,
     {
-        let accessor = self
-            .invoker
-            .exchange()
-            .transaction_id()
-            .accessor(self.matter, metadata.aux_acl_enabled())?;
+        if self.req.attr_requests().map_err(undecodable)?.is_none() {
+            return Ok(true);
+        }
 
-        if self.req.attr_requests()?.is_some() {
-            wb.start_array(&TLVTag::Context(ReportDataRespTag::AttributeReports as u8))?;
+        self.start_list(ReportDataRespTag::AttributeReports, wb)
+            .map_err(unwritable)?;
 
-            for item in expand_read(&metadata, self.req, &accessor, changes_only, &mut filter)? {
-                let item = item?;
+        for item in expand_read(&metadata, self.req, accessor, changes_only, &mut filter)
+            .map_err(undecodable)?
+        {
+            let item = item.map_err(undecodable)?;
 
-                *empty = false;
+            *empty = false;
 
-                loop {
-                    let result = self.invoker.process_read(&item, &mut *wb).await;
+            while let Err(err) = self.invoker.process_read(&item, &mut *wb).await {
+                if err.code() != DmErrorCode::TlvNoSpace {
+                    return Err(request_failed(err));
+                }
 
-                    match result {
-                        Ok(()) => break,
-                        Err(err) if err.code() == ErrorCode::NoSpace => {
-                            let array_attr = item.as_ref().ok().filter(|attr| {
-                                attr.list_index.is_none()
-                                    // The whole attribute is requested
-                                    // Check if it is an array, and if so, send it as individual items instead
-                                    && attr.array
-                            });
+                let array_attr = item.as_ref().ok().filter(|attr| {
+                    attr.list_index.is_none()
+                        // The whole attribute is requested
+                        // Check if it is an array, and if so, send it as individual items instead
+                        && attr.array
+                });
 
-                            if let Some(array_attr) = array_attr {
-                                if self.send_array_items(array_attr, wb).await? {
-                                    break;
-                                } else {
-                                    return Ok(false);
-                                }
-                            } else {
-                                debug!("<<< No TX space, chunking >>>");
-                                if !self
-                                    .send(ReportDataChunkState::ChunkingAttributes, false, wb)
-                                    .await?
-                                {
-                                    return Ok(false);
-                                }
-                            }
-                        }
-                        Err(err) => Err(err)?,
+                if let Some(array_attr) = array_attr {
+                    if self.send_array_items(array_attr, wb).await? {
+                        break;
+                    } else {
+                        return Ok(false);
                     }
                 }
-            }
 
-            wb.end_container()?;
+                debug!("<<< No TX space, chunking >>>");
+                if !self
+                    .send(ReportDataChunkState::ChunkingAttributes, false, wb)
+                    .await?
+                {
+                    return Ok(false);
+                }
+            }
         }
+
+        self.end_list(wb).map_err(unwritable)?;
 
         Ok(true)
     }
@@ -2031,67 +2055,64 @@ where
         wb: &mut WriteBuf<'_>,
         empty: &mut bool,
         metadata: M,
-    ) -> Result<bool, Error>
+        accessor: &Accessor<'_>,
+    ) -> Result<bool, InteractionError>
     where
         M: Metadata,
     {
-        let accessor = self
-            .invoker
-            .exchange()
-            .transaction_id()
-            .accessor(self.matter, metadata.aux_acl_enabled())?;
+        let Some(event_reqs) = self.req.event_requests().map_err(undecodable)? else {
+            return Ok(true);
+        };
 
-        if let Some(event_reqs) = self.req.event_requests()? {
-            wb.start_array(&TLVTag::Context(ReportDataRespTag::EventReports as _))?;
+        let event_filters = self.req.event_filters().map_err(undecodable)?;
 
-            // Validate concrete event paths against node metadata
-            // and emit EventStatusIB for non-wildcard paths that don't match.
-            // Not done in the later reports of a subscription, which cover its valid paths only
-            let report_statuses = !matches!(self.req, ReportDataReq::SubscribeReport(_));
+        self.start_list(ReportDataRespTag::EventReports, wb)
+            .map_err(unwritable)?;
 
-            for event_req in event_reqs.iter() {
-                let path = event_req?;
+        // Validate concrete event paths against node metadata
+        // and emit EventStatusIB for non-wildcard paths that don't match.
+        // Not done in the later reports of a subscription, which cover its valid paths only
+        let report_statuses = !matches!(self.req, ReportDataReq::SubscribeReport(_));
 
-                if report_statuses && !path.is_wildcard() {
-                    if let Err(status) =
-                        metadata.access(|node| node.validate_event_path(&path, &accessor))
-                    {
-                        if matches!(status, ImStatusErrorCode::UnsupportedEvent) {
-                            // The spec asks for an `UnsupportedEvent` status, but the C++ SDK sends none
-                            // for an unknown event of an existing cluster, and its `TestEventsById.yaml`
-                            // expects an empty response
-                            continue;
+        for event_req in event_reqs.iter() {
+            let path = event_req.map_err(undecodable)?;
+
+            if report_statuses && !path.is_wildcard() {
+                if let Err(status) =
+                    metadata.access(|node| node.validate_event_path(&path, accessor))
+                {
+                    if matches!(status, ImStatusErrorCode::UnsupportedEvent) {
+                        // The spec asks for an `UnsupportedEvent` status, but the C++ SDK sends none
+                        // for an unknown event of an existing cluster, and its `TestEventsById.yaml`
+                        // expects an empty response
+                        continue;
+                    }
+
+                    *empty = false;
+
+                    let resp = EventResp::Status(EventStatus::new(path, status.into(), None));
+
+                    while let Err(err) = resp.to_tlv(&TLVTag::Anonymous, &mut *wb) {
+                        if err.code() != TlvErrorCode::NoSpace {
+                            return Err(unwritable(err));
                         }
 
-                        *empty = false;
-
-                        let resp = EventResp::Status(EventStatus::new(path, status.into(), None));
-
-                        let mut result = resp.to_tlv(&TLVTag::Anonymous, &mut *wb);
-
-                        if let Err(e) = &result {
-                            if e.code() == TlvErrorCode::NoSpace {
-                                debug!("<<< No TX space, chunking >>>");
-                                if !self
-                                    .send(ReportDataChunkState::ChunkingEvents, false, &mut *wb)
-                                    .await?
-                                {
-                                    return Ok(false);
-                                }
-
-                                result = resp.to_tlv(&TLVTag::Anonymous, &mut *wb);
-                            }
+                        debug!("<<< No TX space, chunking >>>");
+                        if !self
+                            .send(ReportDataChunkState::ChunkingEvents, false, &mut *wb)
+                            .await?
+                        {
+                            return Ok(false);
                         }
-
-                        result?;
                     }
                 }
             }
+        }
 
-            let event_filters = self.req.event_filters()?;
-
-            loop {
-                let finished = self.events.fetch(|events| {
+        loop {
+            let finished = self
+                .events
+                .fetch(|events| {
                     metadata.access(|node| {
                         for event in events {
                             let result = self.event_reader.process_read(
@@ -2099,40 +2120,39 @@ where
                                 &event_reqs,
                                 &event_filters,
                                 node,
-                                &accessor,
+                                accessor,
                                 &mut *wb,
                             );
 
-                            if let Err(e) = &result {
-                                if e.code() == ErrorCode::NoSpace {
-                                    return Ok::<_, Error>(false);
+                            match result {
+                                Ok(true) => *empty = false,
+                                Ok(false) => (),
+                                Err(err) if err.code() == TlvErrorCode::NoSpace => {
+                                    return Ok(false);
                                 }
-                            }
-
-                            if result? {
-                                *empty = false;
+                                Err(err) => return Err(err),
                             }
                         }
 
                         Ok(true)
                     })
-                })?;
+                })
+                .map_err(unwritable)?;
 
-                if finished {
-                    break;
-                }
-
-                debug!("<<< No TX space, chunking >>>");
-                if !self
-                    .send(ReportDataChunkState::ChunkingEvents, false, wb)
-                    .await?
-                {
-                    return Ok(false);
-                }
+            if finished {
+                break;
             }
 
-            wb.end_container()?;
+            debug!("<<< No TX space, chunking >>>");
+            if !self
+                .send(ReportDataChunkState::ChunkingEvents, false, wb)
+                .await?
+            {
+                return Ok(false);
+            }
         }
+
+        self.end_list(wb).map_err(unwritable)?;
 
         Ok(true)
     }
@@ -2148,27 +2168,27 @@ where
         &mut self,
         attr: &AttrDetails,
         wb: &mut WriteBuf<'_>,
-    ) -> Result<bool, Error> {
-        let mut attr = attr.clone();
+    ) -> Result<bool, InteractionError> {
+        let mut item = attr.clone();
 
         // First generate an empty array
         let mut list_index = None;
-        attr.list_chunked = true;
-        attr.list_index = Some(Nullable::new(list_index));
+        item.list_chunked = true;
+        item.list_index = Some(Nullable::new(list_index));
+
+        // The status of the attribute, once an item fails. It replaces the items sent so far
+        let mut failed = None;
 
         loop {
-            let pos = wb.get_tail();
-
-            let result = self.invoker.read(&attr, &mut *wb).await;
-
-            if result.is_err() {
-                // If we got an error, we rewind to the position before the read
-                // and handle it accordingly
-                wb.rewind_to(pos);
-            }
+            let result = match failed {
+                None => self.invoker.process_read_item(&item, &mut *wb).await,
+                Some(status) => HandlerInvoker::<C>::write_status(attr, status, &mut *wb)
+                    .map(|()| Err(None))
+                    .map_err(DmError::from),
+            };
 
             match result {
-                Ok(()) => {
+                Ok(Ok(())) => {
                     // The empty array payload was sent
                     // Now iterate over the array and send each item one by one as separate payload
 
@@ -2179,8 +2199,11 @@ where
                     };
 
                     list_index = Some(new_list_index);
-                    attr.list_index = Some(Nullable::some(new_list_index));
+                    item.list_index = Some(Nullable::some(new_list_index));
                 }
+                // Got to the end of the array, or its status is written
+                Ok(Err(None)) => break,
+                Ok(Err(Some(status))) => failed = Some(status),
                 Err(err) if err.code() == DmErrorCode::TlvNoSpace => {
                     debug!("<<< No TX space, chunking >>>");
                     if !self
@@ -2190,10 +2213,7 @@ where
                         return Ok(false);
                     }
                 }
-                // Got to the end of the array
-                // TODO: Do not take a TLV error for the end
-                Err(err) if ErrorCode::from(err.code()) == ErrorCode::ConstraintError => break,
-                Err(err) => Err(err)?,
+                Err(err) => return Err(request_failed(err)),
             }
         }
 
@@ -2206,13 +2226,28 @@ where
     /// - `state`: tracks chunking state - are we just sending a chunk packet or are we done and wrapping up?
     /// - `suppress_last_resp`: whether to suppress the response from the peer, this is ignored if state is != Done
     /// - `wb`: the buffer containing the reply. Once the reply is sent, the buffer is re-initialized for a new reply if `more_chunks` is `true`
+    ///
+    /// Returns `false` if there is nothing more to send: the last reply was sent with its response
+    /// suppressed, or the peer does not want any more.
     async fn send(
         &mut self,
         state: ReportDataChunkState,
         suppress_last_resp: bool,
         wb: &mut WriteBuf<'_>,
-    ) -> Result<bool, Error> {
-        self.end_reply(state, suppress_last_resp, wb)?;
+    ) -> Result<bool, InteractionError> {
+        let next_list = match state {
+            ReportDataChunkState::ChunkingAttributes => Some(ReportDataRespTag::AttributeReports),
+            ReportDataChunkState::ChunkingEvents => Some(ReportDataRespTag::EventReports),
+            ReportDataChunkState::Done => None,
+        };
+
+        if next_list.is_some() && wb.get_tail() <= self.header_len + Self::LIST_START_SIZE {
+            // What does not fit in an empty message does not fit in the next one either
+            return Err(ImStatusErrorCode::Failure.into());
+        }
+
+        self.end_reply(state, suppress_last_resp, wb)
+            .map_err(unwritable)?;
 
         self.sent = true;
 
@@ -2221,72 +2256,95 @@ where
             .send(OpCode::ReportData, wb.as_slice())
             .await?;
 
-        let cont = match state {
-            ReportDataChunkState::ChunkingAttributes => {
-                let cont = self.recv_status_success().await?;
-                self.start_reply(wb)?;
-                wb.start_array(&TLVTag::Context(ReportDataRespTag::AttributeReports as u8))?;
-                cont
-            }
-            ReportDataChunkState::ChunkingEvents => {
-                let cont = self.recv_status_success().await?;
-                self.start_reply(wb)?;
-                wb.start_array(&TLVTag::Context(ReportDataRespTag::EventReports as u8))?;
-                cont
-            }
-            ReportDataChunkState::Done => {
-                if !suppress_last_resp {
-                    self.recv_status_success().await?
-                } else {
-                    false
-                }
-            }
-        };
+        if next_list.is_none() && suppress_last_resp {
+            return Ok(false);
+        }
+
+        let cont = self.recv_status_success().await?;
+
+        if let Some(next_list) = next_list {
+            self.start_reply(wb)
+                .and_then(|_| self.start_list(next_list, wb))
+                .map_err(unwritable)?;
+        }
 
         Ok(cont)
     }
 
     /// Receive a status response from the peer
     ///
-    /// If the response is not a status response, the method will fail with an `Invalid` error.
-    ///
-    /// Return `Ok(true)` if the response is a success response, `Ok(false)` if the response is not a success response.
-    async fn recv_status_success(&mut self) -> Result<bool, Error> {
-        let rx = self.invoker.exchange().recv().await?;
-        let opcode = rx.meta().proto_opcode;
+    /// Return `Ok(true)` if the response is a success response, or `Ok(false)` if the peer ended the
+    /// interaction: with another status, or by sending something else, which is answered with `INVALID_ACTION`.
+    async fn recv_status_success(&mut self) -> Result<bool, TransportError> {
+        let exchange = self.invoker.exchange();
 
-        if opcode != OpCode::StatusResponse as u8 {
-            warn!(
-                "Got opcode {:02x}, while expecting status code {:02x}",
-                opcode,
-                OpCode::StatusResponse as u8
-            );
+        let rx = exchange.recv().await?;
+        let meta = rx.meta();
 
-            return Err(ErrorCode::Invalid.into());
-        }
+        let is_status = meta.proto_id == PROTO_ID_INTERACTION_MODEL
+            && meta.proto_opcode == OpCode::StatusResponse as u8;
 
-        let resp = StatusResp::from_tlv(&get_root_node_struct(rx.payload())?)?;
+        let status = is_status
+            .then(|| {
+                get_root_node_struct(rx.payload()).and_then(|root| StatusResp::from_tlv(&root))
+            })
+            .and_then(Result::ok)
+            .map(|resp| resp.status);
 
-        if resp.status == ImStatusCode::Success {
-            Ok(true)
-        } else {
-            warn!(
-                "Got status response {:?}, aborting interaction",
-                resp.status
-            );
+        drop(rx);
 
-            drop(rx);
+        match status {
+            Some(ImStatusCode::Success) => Ok(true),
+            Some(status) => {
+                warn!("Got status response {:?}, aborting interaction", status);
 
-            self.invoker.exchange().acknowledge().await?;
+                exchange.acknowledge().await?;
 
-            Ok(false)
+                Ok(false)
+            }
+            None => {
+                warn!("Got something else than a status response, aborting interaction");
+
+                send_status(exchange, ImStatusErrorCode::InvalidAction.into()).await?;
+
+                Ok(false)
+            }
         }
     }
 
+    /// Start one of the lists of a reply.
+    ///
+    /// In the reserved space, as the previous list may have taken all of the rest.
+    fn start_list(
+        &mut self,
+        tag: ReportDataRespTag,
+        wb: &mut WriteBuf<'_>,
+    ) -> Result<(), TlvError> {
+        self.release(Self::LIST_START_SIZE, wb)?;
+        wb.start_array(&TLVTag::Context(tag as u8))
+    }
+
+    /// End one of the lists of a reply, in the reserved space as well.
+    fn end_list(&mut self, wb: &mut WriteBuf<'_>) -> Result<(), TlvError> {
+        self.release(Self::LIST_END_SIZE, wb)?;
+        wb.end_container()
+    }
+
+    /// Make `size` bytes of the reserved space available for writing.
+    fn release(&mut self, size: usize, wb: &mut WriteBuf<'_>) -> Result<(), TlvError> {
+        wb.expand(size)
+            .map_err(|err| err.convert(TlvErrorCode::NoSpace))?;
+        self.reserved -= size;
+
+        Ok(())
+    }
+
     /// Start a reply by initializing the `WriteBuf` and writing the initial TLVs.
-    fn start_reply(&self, wb: &mut WriteBuf<'_>) -> Result<(), Error> {
+    fn start_reply(&mut self, wb: &mut WriteBuf<'_>) -> Result<(), TlvError> {
         wb.reset();
-        wb.shrink(Self::LONG_READS_TLV_RESERVE_SIZE)?;
+        wb.shrink(Self::LONG_READS_TLV_RESERVE_SIZE)
+            .map_err(|err| err.convert(TlvErrorCode::NoSpace))?;
+        self.reserved = Self::LONG_READS_TLV_RESERVE_SIZE;
 
         wb.start_struct(&TLVTag::Anonymous)?;
 
@@ -2303,17 +2361,19 @@ where
             assert!(matches!(self.req, ReportDataReq::Read(_)));
         }
 
+        self.header_len = wb.get_tail();
+
         Ok(())
     }
 
     /// End a reply by writing the closing TLVs and potentially indicating that there are more chunks to send.
     fn end_reply(
-        &self,
+        &mut self,
         state: ReportDataChunkState,
         suppress_resp: bool,
         wb: &mut WriteBuf<'_>,
-    ) -> Result<(), Error> {
-        wb.expand(Self::LONG_READS_TLV_RESERVE_SIZE)?;
+    ) -> Result<(), TlvError> {
+        self.release(self.reserved, wb)?;
 
         match state {
             ReportDataChunkState::ChunkingAttributes | ReportDataChunkState::ChunkingEvents => {
@@ -2333,19 +2393,22 @@ where
             }
         };
 
-        // InteractionModelRevision is mandatory in all IM messages from
-        // Matter 1.0 onward (TLV tag 0xFF). matter.js validates this
-        // strictly and refuses to commission devices that omit it; the
-        // reference chip-tool happens to tolerate the absence.
-        wb.u8(
-            &TLVTag::Context(crate::encoding::IM_REVISION_TAG),
-            IM_REVISION,
-        )?;
-
-        wb.end_container()?;
-
-        Ok(())
+        end_message(wb)
     }
+}
+
+/// End a message of the Interaction Model.
+fn end_message(wb: &mut WriteBuf<'_>) -> Result<(), TlvError> {
+    // InteractionModelRevision is mandatory in all IM messages from
+    // Matter 1.0 onward (TLV tag 0xFF). matter.js validates this
+    // strictly and refuses to commission devices that omit it; the
+    // reference chip-tool happens to tolerate the absence.
+    wb.u8(
+        &TLVTag::Context(crate::encoding::IM_REVISION_TAG),
+        IM_REVISION,
+    )?;
+
+    wb.end_container()
 }
 
 /// Used to avoid duplicating the chunking logic for events and attributes; they both
@@ -2400,7 +2463,7 @@ where
         wb: &mut WriteBuf<'_>,
         metadata: M,
         suppress_resp: bool,
-    ) -> Result<(), Error>
+    ) -> Result<(), InteractionError>
     where
         M: Metadata,
     {
@@ -2408,29 +2471,23 @@ where
             .invoker
             .exchange()
             .transaction_id()
-            .accessor(self.matter, metadata.aux_acl_enabled())?;
+            .accessor(self.matter, metadata.aux_acl_enabled())
+            .map_err(request_failed)?;
 
-        wb.reset();
+        Self::start_reply(wb).map_err(unwritable)?;
 
-        wb.start_struct(&TLVTag::Anonymous)?;
-        wb.start_array(&TLVTag::Context(WriteRespTag::WriteResponses as u8))?;
-
-        for item in expand_write(metadata, self.req, &accessor)? {
-            self.invoker.process_write(&item?, &mut *wb).await?;
+        for item in expand_write(metadata, self.req, &accessor).map_err(undecodable)? {
+            self.invoker
+                .process_write(&item.map_err(undecodable)?, &mut *wb)
+                .await
+                .map_err(request_failed)?;
         }
 
         if suppress_resp {
             return Ok(());
         }
 
-        wb.end_container()?;
-        // Mandatory `interactionModelRevision` (tag 0xFF); see note in
-        // the ReportData emitter above.
-        wb.u8(
-            &TLVTag::Context(crate::encoding::IM_REVISION_TAG),
-            IM_REVISION,
-        )?;
-        wb.end_container()?;
+        Self::end_reply(wb).map_err(unwritable)?;
 
         self.invoker
             .exchange()
@@ -2438,6 +2495,21 @@ where
             .await?;
 
         Ok(())
+    }
+
+    /// Start the reply, up to and including the start of the list of statuses.
+    fn start_reply(wb: &mut WriteBuf<'_>) -> Result<(), TlvError> {
+        wb.reset();
+
+        wb.start_struct(&TLVTag::Anonymous)?;
+        wb.start_array(&TLVTag::Context(WriteRespTag::WriteResponses as u8))
+    }
+
+    /// End the reply, from the end of the list of statuses on.
+    fn end_reply(wb: &mut WriteBuf<'_>) -> Result<(), TlvError> {
+        wb.end_container()?;
+
+        end_message(wb)
     }
 }
 
@@ -2481,31 +2553,20 @@ where
         wb: &mut WriteBuf<'_>,
         metadata: M,
         suppress_resp: bool,
-    ) -> Result<(), Error>
+    ) -> Result<(), InteractionError>
     where
         M: Metadata,
     {
-        wb.reset();
+        let has_requests = self.req.inv_requests().map_err(undecodable)?.is_some();
 
-        wb.start_struct(&TLVTag::Anonymous)?;
-
-        // Suppress Response -> TODO: Need to revisit this for cases where we send a command back
-        wb.bool(
-            &TLVTag::Context(InvRespTag::SupressResponse as u8),
-            suppress_resp,
-        )?;
-
-        let has_requests = self.req.inv_requests()?.is_some();
-
-        if has_requests {
-            wb.start_array(&TLVTag::Context(InvRespTag::InvokeResponses as u8))?;
-        }
+        Self::start_reply(has_requests, suppress_resp, wb).map_err(unwritable)?;
 
         let accessor = self
             .invoker
             .exchange()
             .transaction_id()
-            .accessor(self.matter, metadata.aux_acl_enabled())?;
+            .accessor(self.matter, metadata.aux_acl_enabled())
+            .map_err(request_failed)?;
 
         // When the Groupcast testing mode is armed for listener testing by
         // this group session's fabric, record an observation per processed
@@ -2566,10 +2627,16 @@ where
 
         let large_messages = self.invoker.exchange().supports_large_payload()?;
 
-        for item in expand_invoke(metadata, self.req, &accessor, large_messages)? {
-            let item = item?;
+        for item in
+            expand_invoke(metadata, self.req, &accessor, large_messages).map_err(undecodable)?
+        {
+            let item = item.map_err(undecodable)?;
             #[cfg_attr(not(feature = "groups"), allow(unused_variables))]
-            let invoked = self.invoker.process_invoke(&item, &mut *wb).await?;
+            let invoked = self
+                .invoker
+                .process_invoke(&item, &mut *wb)
+                .await
+                .map_err(request_failed)?;
 
             #[cfg(feature = "groups")]
             if invoked {
@@ -2622,18 +2689,7 @@ where
             return Ok(());
         }
 
-        if has_requests {
-            wb.end_container()?;
-        }
-
-        // Mandatory `interactionModelRevision` (tag 0xFF) at the end of
-        // every IM message — see the matching note in the ReportData
-        // emitter above.
-        wb.u8(
-            &TLVTag::Context(crate::encoding::IM_REVISION_TAG),
-            IM_REVISION,
-        )?;
-        wb.end_container()?;
+        Self::end_reply(has_requests, wb).map_err(unwritable)?;
 
         self.invoker
             .exchange()
@@ -2641,5 +2697,37 @@ where
             .await?;
 
         Ok(())
+    }
+
+    /// Start the reply, up to and including the start of the list of responses.
+    fn start_reply(
+        has_requests: bool,
+        suppress_resp: bool,
+        wb: &mut WriteBuf<'_>,
+    ) -> Result<(), TlvError> {
+        wb.reset();
+
+        wb.start_struct(&TLVTag::Anonymous)?;
+
+        // Suppress Response -> TODO: Need to revisit this for cases where we send a command back
+        wb.bool(
+            &TLVTag::Context(InvRespTag::SupressResponse as u8),
+            suppress_resp,
+        )?;
+
+        if has_requests {
+            wb.start_array(&TLVTag::Context(InvRespTag::InvokeResponses as u8))?;
+        }
+
+        Ok(())
+    }
+
+    /// End the reply, from the end of the list of responses on.
+    fn end_reply(has_requests: bool, wb: &mut WriteBuf<'_>) -> Result<(), TlvError> {
+        if has_requests {
+            wb.end_container()?;
+        }
+
+        end_message(wb)
     }
 }

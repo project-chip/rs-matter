@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -35,27 +35,27 @@ impl<'a> ReadReq<'a> {
 
     /// Return the attribute requests in this read request, if any.
     pub fn attr_requests(&self) -> Result<Option<TLVArray<'a, AttrPath>>, TlvError> {
-        Option::from_tlv(&self.0.r#struct()?.find_ctx(0)?)
+        self.0.read_opt(0)
     }
 
     /// Return the event requests in this read request, if any.
     pub fn event_requests(&self) -> Result<Option<TLVArray<'a, EventPath>>, TlvError> {
-        Option::from_tlv(&self.0.r#struct()?.find_ctx(1)?)
+        self.0.read_opt(1)
     }
 
     /// Return the event filters in this read request, if any.
     pub fn event_filters(&self) -> Result<Option<TLVArray<'a, EventFilter>>, TlvError> {
-        Option::from_tlv(&self.0.r#struct()?.find_ctx(2)?)
+        self.0.read_opt(2)
     }
 
     /// Return Ok(`true`) if this read request is fabric-filtered.
     pub fn fabric_filtered(&self) -> Result<bool, TlvError> {
-        self.0.r#struct()?.find_ctx(3)?.bool()
+        self.0.read(3)
     }
 
     /// Return the data version filters in this read request, if any.
     pub fn dataver_filters(&self) -> Result<Option<TLVArray<'a, DataVersionFilter>>, TlvError> {
-        Option::from_tlv(&self.0.r#struct()?.find_ctx(4)?)
+        self.0.read_opt(4)
     }
 }
 

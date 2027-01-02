@@ -29,7 +29,6 @@ use crate::encoding::{
     AttrData, AttrPath, AttrStatus, CmdData, CmdStatus, DataVersionFilter, GenericPath,
     ImStatusErrorCode, InvReq, ReportDataReq, WriteReq,
 };
-use crate::error::Error;
 use crate::tlv::{TLVArray, TLVElement, TlvError};
 use crate::utils::sync::blocking::CellMutex;
 
@@ -49,7 +48,7 @@ pub fn expand_read<'m, M, F>(
     accessor: &'m Accessor<'m>,
     changes_only: bool,
     filter: F,
-) -> Result<impl Iterator<Item = Result<Result<AttrDetails, AttrStatus>, Error>> + 'm, Error>
+) -> Result<impl Iterator<Item = Result<Result<AttrDetails, AttrStatus>, TlvError>> + 'm, TlvError>
 where
     M: Metadata + 'm,
     F: FnMut(EndptId, ClusterId, u32) -> bool + 'm,
@@ -88,8 +87,8 @@ pub fn expand_write<'m, M>(
     req: &'m WriteReq,
     accessor: &'m Accessor<'m>,
 ) -> Result<
-    impl Iterator<Item = Result<Result<(AttrDetails, TLVElement<'m>), AttrStatus>, Error>> + 'm,
-    Error,
+    impl Iterator<Item = Result<Result<(AttrDetails, TLVElement<'m>), AttrStatus>, TlvError>> + 'm,
+    TlvError,
 >
 where
     M: Metadata + 'm,
@@ -119,8 +118,8 @@ pub fn expand_invoke<'m, M>(
     accessor: &'m Accessor<'m>,
     large_messages: bool,
 ) -> Result<
-    impl Iterator<Item = Result<Result<(CmdDetails, TLVElement<'m>), CmdStatus>, Error>> + 'm,
-    Error,
+    impl Iterator<Item = Result<Result<(CmdDetails, TLVElement<'m>), CmdStatus>, TlvError>> + 'm,
+    TlvError,
 >
 where
     M: Metadata + 'm,
@@ -184,7 +183,7 @@ trait PathExpansionItem<'a> {
         cluster_id: ClusterId,
         leaf_id: u32,
         array: bool,
-    ) -> Result<Self::Expanded<'a>, Error>;
+    ) -> Result<Self::Expanded<'a>, TlvError>;
 
     /// Convert the item into an error status if the expansion failed.
     fn into_status(self, status: ImStatusErrorCode) -> Self::Status;
@@ -208,7 +207,7 @@ impl<'a> PathExpansionItem<'a> for AttrReadPath<'a> {
         cluster_id: ClusterId,
         leaf_id: u32,
         array: bool,
-    ) -> Result<Self::Expanded<'a>, Error> {
+    ) -> Result<Self::Expanded<'a>, TlvError> {
         Ok(AttrDetails {
             endpoint_id,
             cluster_id,
@@ -247,7 +246,7 @@ impl<'a> PathExpansionItem<'a> for AttrData<'a> {
         cluster_id: ClusterId,
         leaf_id: u32,
         array: bool,
-    ) -> Result<Self::Expanded<'a>, Error> {
+    ) -> Result<Self::Expanded<'a>, TlvError> {
         let expanded = (
             AttrDetails {
                 endpoint_id,
@@ -293,7 +292,7 @@ impl<'a> PathExpansionItem<'a> for CmdData<'a> {
         cluster_id: ClusterId,
         leaf_id: u32,
         _array: bool,
-    ) -> Result<Self::Expanded<'a>, Error> {
+    ) -> Result<Self::Expanded<'a>, TlvError> {
         let expanded = (
             CmdDetails::new(
                 endpoint_id,
@@ -426,14 +425,14 @@ where
     fn next(
         &mut self,
         node: &Node<'_>,
-    ) -> Option<Result<Result<T::Expanded<'a>, T::Status>, Error>> {
+    ) -> Option<Result<Result<T::Expanded<'a>, T::Status>, TlvError>> {
         loop {
             // Fetch an item to expand if not already there
             if self.item.is_none() {
                 let item = self.items.as_mut().and_then(|items| items.next())?;
 
                 match item {
-                    Err(err) => break Some(Err(err.into())),
+                    Err(err) => break Some(Err(err)),
                     Ok(item) => self.item = Some(item),
                 }
 
@@ -793,7 +792,7 @@ where
     T: PathExpansionItem<'a>,
     F: FnMut(EndptId, ClusterId, u32) -> bool,
 {
-    type Item = Result<Result<T::Expanded<'a>, T::Status>, Error>;
+    type Item = Result<Result<T::Expanded<'a>, T::Status>, TlvError>;
 
     fn next(&mut self) -> Option<Self::Item> {
         let metadata = &self.metadata;
@@ -809,7 +808,7 @@ fn dataver(
     dataver_filters: Option<&TLVArray<DataVersionFilter>>,
     ep: EndptId,
     cl: ClusterId,
-) -> Result<Option<u32>, Error> {
+) -> Result<Option<u32>, TlvError> {
     if let Some(dataver_filters) = dataver_filters {
         for filter in dataver_filters {
             let filter = filter?;
@@ -832,7 +831,7 @@ mod test {
         Quality,
     };
     use crate::encoding::{GenericPath, ImStatusErrorCode};
-    use crate::error::{Error, ErrorCode};
+    use crate::tlv::{TlvError, TlvErrorCode};
 
     use super::{Operation, PathExpanderIterator, PathExpansionItem};
 
@@ -864,7 +863,7 @@ mod test {
             cluster_id: ClusterId,
             leaf_id: u32,
             _array: bool,
-        ) -> Result<Self::Expanded<'a>, Error> {
+        ) -> Result<Self::Expanded<'a>, TlvError> {
             Ok(GenericPath::new(
                 Some(endpoint_id),
                 Some(cluster_id),
@@ -898,7 +897,7 @@ mod test {
             cluster_id: ClusterId,
             leaf_id: u32,
             _array: bool,
-        ) -> Result<Self::Expanded<'a>, Error> {
+        ) -> Result<Self::Expanded<'a>, TlvError> {
             Ok(GenericPath::new(
                 Some(endpoint_id),
                 Some(cluster_id),
@@ -917,7 +916,7 @@ mod test {
         node: &Node,
         input: &[GenericPath],
         large_messages: bool,
-        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, ErrorCode>],
+        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, TlvErrorCode>],
     ) {
         let matter = test_matter();
         let accessor = Accessor::new(
@@ -950,7 +949,7 @@ mod test {
     fn test(
         node: &Node,
         input: &[GenericPath],
-        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, ErrorCode>],
+        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, TlvErrorCode>],
     ) {
         test_with_filter(node, input, |_, _, _| true, expected)
     }
@@ -961,7 +960,7 @@ mod test {
         node: &Node,
         input: &[GenericPath],
         filter: impl FnMut(EndptId, ClusterId, u32) -> bool,
-        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, ErrorCode>],
+        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, TlvErrorCode>],
     ) {
         let matter = test_matter();
         let accessor = Accessor::new(
@@ -1512,7 +1511,7 @@ mod test {
         initial: &'static Node<'static>,
         input: &[GenericPath],
         mut after_yield: impl FnMut(usize, &SwappableMetadata),
-        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, ErrorCode>],
+        expected: &[Result<Result<GenericPath, ImStatusErrorCode>, TlvErrorCode>],
     ) {
         let matter = test_matter();
         let accessor = Accessor::new(

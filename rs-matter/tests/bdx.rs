@@ -29,6 +29,8 @@ mod common;
 use core::future::Future;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
+use log::warn;
+
 use rs_matter::bdx::{
     self, Bdx, BdxDownloadInitiator, BdxDownloadResponder, BdxError, BdxErrorCode, BdxHandler,
     BdxReader, BdxResponder, BdxStatusErrorCode, BdxUploadInitiator, BdxUploadResponder, BdxWriter,
@@ -39,7 +41,7 @@ use rs_matter::error::{Error, ErrorCode};
 use rs_matter::respond::ExchangeHandler;
 use rs_matter::sc::{OpCode as ScOpCode, StatusReport};
 use rs_matter::transport::exchange::{Exchange, MessageMeta};
-use rs_matter::transport::MAX_TX_UDP_PAYLOAD_SIZE;
+use rs_matter::transport::{TransportError, MAX_TX_UDP_PAYLOAD_SIZE};
 use rs_matter::utils::futures::{select, Coalesce, Either};
 use rs_matter::utils::storage::pooled::PooledBuffers;
 use rs_matter::utils::storage::ReadBuf;
@@ -106,6 +108,18 @@ fn image_of(len: usize) -> Vec<u8> {
     (0..len).map(|i| (i % 251) as u8).collect()
 }
 
+/// Serve a transfer. An [`ExchangeHandler`] returns only the error of its exchange, and the
+/// peer was already told when the transfer fails, so that is only logged.
+async fn serve<E: core::fmt::Debug>(
+    transfer: impl Future<Output = Result<(), E>>,
+) -> Result<(), TransportError> {
+    if let Err(err) = transfer.await {
+        warn!("Transfer failed: {:?}", err);
+    }
+
+    Ok(())
+}
+
 /// Responder for the download test: serves the next image (one per accepted
 /// exchange) via [`BdxDownloadResponder`], advertising a definite length.
 struct DownloadResponder<'a> {
@@ -114,14 +128,17 @@ struct DownloadResponder<'a> {
 }
 
 impl ExchangeHandler for DownloadResponder<'_> {
-    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), Error> {
-        let image = &self.images[self.next.fetch_add(1, Ordering::Relaxed)];
-        let responder = BdxDownloadResponder::accept(exchange).await?;
-        assert_eq!(responder.fd(), FILE_DESIGNATOR);
-        let mut wbuf = [0u8; 1024];
-        let mut writer = responder.reply(&mut wbuf, Some(image.len() as u64)).await?;
-        write_all(&mut writer, image).await?;
-        Ok(writer.finish().await?)
+    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), TransportError> {
+        serve::<BdxError>(async {
+            let image = &self.images[self.next.fetch_add(1, Ordering::Relaxed)];
+            let responder = BdxDownloadResponder::accept(exchange).await?;
+            assert_eq!(responder.fd(), FILE_DESIGNATOR);
+            let mut wbuf = [0u8; 1024];
+            let mut writer = responder.reply(&mut wbuf, Some(image.len() as u64)).await?;
+            write_all(&mut writer, image).await?;
+            writer.finish().await
+        })
+        .await
     }
 }
 
@@ -163,17 +180,20 @@ struct BlockSizeResponder<'a> {
 }
 
 impl ExchangeHandler for BlockSizeResponder<'_> {
-    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), Error> {
-        let responder = BdxDownloadResponder::accept(exchange).await?;
-        // Room for blocks larger than the one asked for.
-        let mut wbuf = [0u8; 4096];
-        let mut writer = responder
-            .reply(&mut wbuf, Some(self.image.len() as u64))
-            .await?;
-        self.block_size
-            .store(writer.max_block_size(), Ordering::Relaxed);
-        write_all(&mut writer, self.image).await?;
-        Ok(writer.finish().await?)
+    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), TransportError> {
+        serve::<BdxError>(async {
+            let responder = BdxDownloadResponder::accept(exchange).await?;
+            // Room for blocks larger than the one asked for.
+            let mut wbuf = [0u8; 4096];
+            let mut writer = responder
+                .reply(&mut wbuf, Some(self.image.len() as u64))
+                .await?;
+            self.block_size
+                .store(writer.max_block_size(), Ordering::Relaxed);
+            write_all(&mut writer, self.image).await?;
+            writer.finish().await
+        })
+        .await
     }
 }
 
@@ -279,13 +299,16 @@ struct OffsetDownloadResponder<'a> {
 }
 
 impl ExchangeHandler for OffsetDownloadResponder<'_> {
-    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), Error> {
-        let responder = BdxDownloadResponder::accept(exchange).await?;
-        let tail = &self.image[responder.start_offset() as usize..];
-        let mut wbuf = [0u8; 1024];
-        let mut writer = responder.reply(&mut wbuf, Some(tail.len() as u64)).await?;
-        write_all(&mut writer, tail).await?;
-        Ok(writer.finish().await?)
+    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), TransportError> {
+        serve::<BdxError>(async {
+            let responder = BdxDownloadResponder::accept(exchange).await?;
+            let tail = &self.image[responder.start_offset() as usize..];
+            let mut wbuf = [0u8; 1024];
+            let mut writer = responder.reply(&mut wbuf, Some(tail.len() as u64)).await?;
+            write_all(&mut writer, tail).await?;
+            writer.finish().await
+        })
+        .await
     }
 }
 
@@ -325,13 +348,16 @@ struct OffsetUploadResponder<'a> {
 }
 
 impl ExchangeHandler for OffsetUploadResponder<'_> {
-    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), Error> {
-        let responder = BdxUploadResponder::accept(exchange).await?;
-        assert_eq!(responder.start_offset(), self.offset);
-        let mut reader = responder.reply().await?;
-        let received = read_all(&mut reader).await?;
-        assert_eq!(&received, &self.image[self.offset as usize..]);
-        Ok(())
+    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), TransportError> {
+        serve::<BdxError>(async {
+            let responder = BdxUploadResponder::accept(exchange).await?;
+            assert_eq!(responder.start_offset(), self.offset);
+            let mut reader = responder.reply().await?;
+            let received = read_all(&mut reader).await?;
+            assert_eq!(&received, &self.image[self.offset as usize..]);
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -374,14 +400,17 @@ struct UploadResponder<'a> {
 }
 
 impl ExchangeHandler for UploadResponder<'_> {
-    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), Error> {
-        let image = &self.images[self.next.fetch_add(1, Ordering::Relaxed)];
-        let responder = BdxUploadResponder::accept(exchange).await?;
-        assert_eq!(responder.fd(), FILE_DESIGNATOR);
-        let mut reader = responder.reply().await?;
-        let received = read_all(&mut reader).await?;
-        assert_eq!(&received, image, "upload size {}", image.len());
-        Ok(())
+    async fn handle(&self, exchange: Exchange<'_>) -> Result<(), TransportError> {
+        serve::<BdxError>(async {
+            let image = &self.images[self.next.fetch_add(1, Ordering::Relaxed)];
+            let responder = BdxUploadResponder::accept(exchange).await?;
+            assert_eq!(responder.fd(), FILE_DESIGNATOR);
+            let mut reader = responder.reply().await?;
+            let received = read_all(&mut reader).await?;
+            assert_eq!(&received, image, "upload size {}", image.len());
+            Ok(())
+        })
+        .await
     }
 }
 
@@ -570,10 +599,13 @@ async fn send_bdx_status(
 struct RejectInitHandler;
 
 impl ExchangeHandler for RejectInitHandler {
-    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
-        exchange.recv_fetch().await?;
-        exchange.rx_done()?;
-        send_bdx_status(&mut exchange, BdxStatusErrorCode::FileDesignatorUnknown).await
+    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), TransportError> {
+        serve::<Error>(async {
+            exchange.recv_fetch().await?;
+            exchange.rx_done()?;
+            send_bdx_status(&mut exchange, BdxStatusErrorCode::FileDesignatorUnknown).await
+        })
+        .await
     }
 }
 
@@ -612,49 +644,52 @@ fn test_bdx_download_rejected_at_negotiation() {
 struct AbortMidStreamHandler;
 
 impl ExchangeHandler for AbortMidStreamHandler {
-    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
-        // Accept the ReceiveInit as a (driving) sender.
-        exchange.recv_fetch().await?;
-        exchange.rx_done()?;
-        exchange
-            .send_with(|_, wb| {
-                bdx::TransferAccept {
-                    receive: true,
-                    transfer_control: bdx::TransferControl {
-                        version: bdx::BDX_VERSION,
-                        sender_drive: true,
-                        receiver_drive: false,
-                        async_mode: false,
-                    },
-                    range_control: bdx::RangeControl::default(),
-                    max_block_size: 256,
-                    length: 0,
-                    metadata: &[],
-                }
-                .write(wb)?;
-                Ok::<_, Error>(Some(bdx::OpCode::ReceiveAccept.into()))
-            })
-            .await?;
+    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), TransportError> {
+        serve::<Error>(async {
+            // Accept the ReceiveInit as a (driving) sender.
+            exchange.recv_fetch().await?;
+            exchange.rx_done()?;
+            exchange
+                .send_with(|_, wb| {
+                    bdx::TransferAccept {
+                        receive: true,
+                        transfer_control: bdx::TransferControl {
+                            version: bdx::BDX_VERSION,
+                            sender_drive: true,
+                            receiver_drive: false,
+                            async_mode: false,
+                        },
+                        range_control: bdx::RangeControl::default(),
+                        max_block_size: 256,
+                        length: 0,
+                        metadata: &[],
+                    }
+                    .write(wb)?;
+                    Ok::<_, Error>(Some(bdx::OpCode::ReceiveAccept.into()))
+                })
+                .await?;
 
-        // Send the first block...
-        exchange
-            .send_with(|_, wb| {
-                bdx::Block {
-                    block_counter: 0,
-                    data: b"abcd",
-                }
-                .write(wb)?;
-                Ok::<_, Error>(Some(bdx::OpCode::Block.into()))
-            })
-            .await?;
+            // Send the first block...
+            exchange
+                .send_with(|_, wb| {
+                    bdx::Block {
+                        block_counter: 0,
+                        data: b"abcd",
+                    }
+                    .write(wb)?;
+                    Ok::<_, Error>(Some(bdx::OpCode::Block.into()))
+                })
+                .await?;
 
-        // ...consume its BlockAck, then abort instead of sending the next block.
-        exchange.recv_fetch().await?;
-        exchange.rx_done()?;
-        send_bdx_status(
-            &mut exchange,
-            BdxStatusErrorCode::TransferFailedUnknownError,
-        )
+            // ...consume its BlockAck, then abort instead of sending the next block.
+            exchange.recv_fetch().await?;
+            exchange.rx_done()?;
+            send_bdx_status(
+                &mut exchange,
+                BdxStatusErrorCode::TransferFailedUnknownError,
+            )
+            .await
+        })
         .await
     }
 }
@@ -833,24 +868,27 @@ struct WrongMessageHandler {
 }
 
 impl ExchangeHandler for WrongMessageHandler {
-    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), Error> {
-        exchange.recv_fetch().await?;
-
-        if self.accept {
-            // `ReceiveAccept`: receiver drive, no range control, blocks of 256 bytes
-            let accept = bdx::OpCode::ReceiveAccept.meta();
-            send_raw(&mut exchange, accept, &[0x20, 0, 0, 1]).await?;
-
+    async fn handle(&self, mut exchange: Exchange<'_>) -> Result<(), TransportError> {
+        serve::<Error>(async {
             exchange.recv_fetch().await?;
-            assert_eq!(exchange.rx()?.meta(), bdx::OpCode::BlockQuery.meta());
-        }
 
-        send_raw(&mut exchange, self.meta, &[1, 2]).await?;
+            if self.accept {
+                // `ReceiveAccept`: receiver drive, no range control, blocks of 256 bytes
+                let accept = bdx::OpCode::ReceiveAccept.meta();
+                send_raw(&mut exchange, accept, &[0x20, 0, 0, 1]).await?;
 
-        let status = recv_bdx_status(&mut exchange).await?;
-        self.status.store(status as usize, Ordering::Relaxed);
+                exchange.recv_fetch().await?;
+                assert_eq!(exchange.rx()?.meta(), bdx::OpCode::BlockQuery.meta());
+            }
 
-        Ok(())
+            send_raw(&mut exchange, self.meta, &[1, 2]).await?;
+
+            let status = recv_bdx_status(&mut exchange).await?;
+            self.status.store(status as usize, Ordering::Relaxed);
+
+            Ok(())
+        })
+        .await
     }
 }
 

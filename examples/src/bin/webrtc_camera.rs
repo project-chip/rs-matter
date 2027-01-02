@@ -1306,8 +1306,8 @@ fn main() -> Result<(), Error> {
     futures_lite::future::block_on(im.startup())?;
 
     let responder = DefaultResponder::new(&im);
-    let mut respond = pin!(responder.run::<4, 4>());
-    let mut im_job = pin!(im.run());
+    let mut respond = pin!(async { Ok(responder.run::<4, 4>().await?) });
+    let mut im_job = pin!(async { Ok(im.run().await?) });
 
     let udp_socket = Async::<UdpSocket>::bind(MATTER_SOCKET_BIND_ADDR)?;
 

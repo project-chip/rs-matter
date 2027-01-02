@@ -24,13 +24,12 @@ use crate::im::EventPriority;
 use crate::persist::KvBlobStoreAccess;
 use crate::tlv::{TLVElement, TLVTag, TLVWrite, TlvError};
 use crate::utils::epoch::UtcTime;
-use crate::utils::error::Error;
 use crate::utils::futures::{select, Coalesce};
 use crate::utils::storage::pooled::ByteBuffers;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 use crate::{
-    DmError, DmErrorCode, EventId, EventNumber, EventTLVWrite, ImStats, ImStatusErrorCode,
-    Metadata, RunError, EVENT_DATA_TAG,
+    DmError, DmErrorCode, EventError, EventId, EventNumber, EventTLVWrite, ImStats,
+    ImStatusErrorCode, Metadata, RunError, EVENT_DATA_TAG,
 };
 
 use super::{
@@ -175,7 +174,7 @@ pub trait EventEmitter {
     ///
     /// # Returns
     /// - `Ok(EventNumber)`: The sequence number of the emitted event, if the event was successfully emitted.
-    /// - `Err(Error)`: An error if the event could not be emitted.
+    /// - `Err(EventError)`: An error if the event could not be emitted.
     fn emit_event<F>(
         &self,
         endpoint_id: EndptId,
@@ -183,7 +182,7 @@ pub trait EventEmitter {
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>;
 
@@ -198,7 +197,7 @@ pub trait EventEmitter {
         event_id: EventId,
         priority: EventPriority,
         value: u32,
-    ) -> Result<EventNumber, Error> {
+    ) -> Result<EventNumber, EventError> {
         self.emit_event(endpoint_id, cluster_id, event_id, priority, |mut tw| {
             tw.start_struct(&EVENT_DATA_TAG)?;
             tw.u32(&TLVTag::Context(0), value)?;
@@ -218,7 +217,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {
@@ -232,7 +231,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         value: u32,
-    ) -> Result<EventNumber, Error> {
+    ) -> Result<EventNumber, EventError> {
         (**self).emit_u32_event(endpoint_id, cluster_id, event_id, priority, value)
     }
 }
@@ -250,13 +249,13 @@ pub trait OwnEventEmitter {
     ///
     /// # Returns
     /// - `Ok(EventNumber)`: The sequence number of the emitted event, if the event was successfully emitted.
-    /// - `Err(Error)`: An error if the event could not be emitted.
+    /// - `Err(EventError)`: An error if the event could not be emitted.
     fn emit_own_event<F>(
         &self,
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>;
 }
@@ -270,7 +269,7 @@ where
         event_id: EventId,
         priority: EventPriority,
         f: F,
-    ) -> Result<EventNumber, Error>
+    ) -> Result<EventNumber, EventError>
     where
         F: FnOnce(EventTLVWrite<'_>) -> Result<(), TlvError>,
     {

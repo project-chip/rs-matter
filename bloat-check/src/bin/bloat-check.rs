@@ -76,7 +76,7 @@ use rs_matter::dm::networks::wireless::{
     NetCtlState, NetCtlStateMutex, NetCtlWithStatusImpl, WifiNetworks,
 };
 use rs_matter::dm::networks::NetChangeNotif;
-use rs_matter::dm::{Async, Dataver, DmError, Endpoint, FnMatcher, Node};
+use rs_matter::dm::{Async, Dataver, DmError, Endpoint, FnMatcher, Node, RunError};
 use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
@@ -478,7 +478,7 @@ fn main() -> ! {
 fn respond_task_fut<'d, 'a>(
     responder: &'a AppResponder<'d, 'a>,
     handler_id: u8,
-) -> impl Future<Output = Result<(), Error>> + 'a {
+) -> impl Future<Output = Result<(), RunError>> + 'a {
     responder.responder().handle(handler_id)
 }
 
@@ -492,7 +492,7 @@ async fn respond_task(responder: &'static AppResponder<'static, 'static>, handle
 fn respond_busy_task_fut<'d, 'a>(
     responder: &'a AppResponder<'d, 'a>,
     handler_id: u8,
-) -> impl Future<Output = Result<(), Error>> + 'a {
+) -> impl Future<Output = Result<(), RunError>> + 'a {
     responder.busy_responder().handle(handler_id)
 }
 
@@ -505,7 +505,7 @@ async fn respond_busy_task(responder: &'static AppResponder<'static, 'static>, h
 #[inline(always)]
 fn im_task_fut<'a>(
     im: &'a AppInteractionModel<'a>,
-) -> impl Future<Output = Result<(), Error>> + 'a {
+) -> impl Future<Output = Result<(), RunError>> + 'a {
     im.run()
 }
 

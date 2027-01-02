@@ -57,7 +57,7 @@ use rs_matter::dm::clusters::desc::{self, ClusterHandler as _};
 use rs_matter::dm::devices::test::{TEST_DEV_ATT, TEST_DEV_COMM, TEST_DEV_DET};
 use rs_matter::dm::devices::DEV_TYPE_ON_OFF_LIGHT;
 use rs_matter::dm::networks::SysNetifs;
-use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node};
+use rs_matter::dm::{endpoints, Async, DataModel, Dataver, Endpoint, Node, RunError};
 use rs_matter::error::Error;
 use rs_matter::im::subscriptions::DEFAULT_MAX_SUBSCRIPTIONS;
 use rs_matter::im::ImStatusCode;
@@ -297,11 +297,11 @@ commissioning_test! {
 }
 
 trait TransportRun {
-    async fn run_transport(&self) -> Result<(), Error>;
+    async fn run_transport(&self) -> Result<(), RunError>;
 }
 
 impl TransportRun for async_io::Async<UdpSocket> {
-    async fn run_transport(&self) -> Result<(), Error> {
+    async fn run_transport(&self) -> Result<(), RunError> {
         core::future::pending().await
     }
 }
@@ -313,7 +313,7 @@ impl<
         const TX: usize,
     > TransportRun for TcpNetwork<'_, L, N, SLOTS, TX>
 {
-    async fn run_transport(&self) -> Result<(), Error> {
+    async fn run_transport(&self) -> Result<(), RunError> {
         Ok(self.run().await?)
     }
 }

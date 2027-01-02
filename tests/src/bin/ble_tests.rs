@@ -203,8 +203,8 @@ fn run_wifi(connection: Connection, adapter: Option<String>) -> Result<(), Error
 
     let responder = DefaultResponder::new(&im);
 
-    let mut respond = pin!(responder.run::<4, 4>());
-    let mut im_job = pin!(im.run());
+    let mut respond = pin!(async { Ok(responder.run::<4, 4>().await?) });
+    let mut im_job = pin!(async { Ok(im.run().await?) });
 
     if !matter.has_fabrics() {
         matter.print_standard_qr_text(DiscoveryCapabilities::BLE)?;
@@ -350,8 +350,8 @@ fn run_thread(connection: Connection, adapter: Option<String>) -> Result<(), Err
 
     let responder = DefaultResponder::new(&im);
 
-    let mut respond = pin!(responder.run::<4, 4>());
-    let mut im_job = pin!(im.run());
+    let mut respond = pin!(async { Ok(responder.run::<4, 4>().await?) });
+    let mut im_job = pin!(async { Ok(im.run().await?) });
 
     if !matter.has_fabrics() {
         matter.print_standard_qr_text(DiscoveryCapabilities::BLE)?;

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -227,27 +227,17 @@ impl<'a> InvReq<'a> {
 
     /// Return `true` if the request indicates that the response should be suppressed.
     pub fn suppress_response(&self) -> Result<bool, TlvError> {
-        self.0
-            .r#struct()?
-            .find_ctx(0)?
-            .non_empty()
-            .map(|t| t.bool())
-            .unwrap_or(Ok(false))
+        Ok(self.0.read_opt(0)?.unwrap_or(false))
     }
 
     /// Return `true` if the request indicates that it is a timed request.
     pub fn timed_request(&self) -> Result<bool, TlvError> {
-        self.0
-            .r#struct()?
-            .find_ctx(1)?
-            .non_empty()
-            .map(|t| t.bool())
-            .unwrap_or(Ok(false))
+        Ok(self.0.read_opt(1)?.unwrap_or(false))
     }
 
     /// Return the invocation requests contained in this request.
     pub fn inv_requests(&self) -> Result<Option<TLVArray<'a, CmdData<'a>>>, TlvError> {
-        Option::from_tlv(&self.0.r#struct()?.find_ctx(2)?)
+        self.0.read_opt(2)
     }
 }
 
