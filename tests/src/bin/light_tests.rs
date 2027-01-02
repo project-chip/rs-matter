@@ -68,7 +68,7 @@ use rs_matter::dm::devices::{
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{
-    Async, AttrChangeNotifier, Cluster, DataModel, Dataver, Endpoint, EventEmitter, Node,
+    Async, AttrChangeNotifier, Cluster, DataModel, Dataver, DmError, Endpoint, EventEmitter, Node,
     ReadContext,
 };
 use rs_matter::error::Error;
@@ -387,7 +387,7 @@ async fn toggle(
 ) -> Result<(), Error> {
     let exchange = Exchange::initiate(matter, crypto, fab_idx, node).await?;
 
-    exchange.on_off().toggle(endpoint).await
+    Ok(exchange.on_off().toggle(endpoint).await?)
 }
 
 /// Multicast an encrypted, fire-and-forget `OnOff::Toggle` to `group_id`.
@@ -417,7 +417,9 @@ async fn group_toggle(
                 })?
                 .end()
         })
-        .await
+        .await?;
+
+    Ok(())
 }
 
 /// The node hosts Groups and Binding servers, so it must support both listening
@@ -591,11 +593,11 @@ impl switch_cluster::ClusterHandler for SwitchHandler<'_> {
         self.dataver.changed();
     }
 
-    fn number_of_positions(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn number_of_positions(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(2)
     }
 
-    fn current_position(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn current_position(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.position.get())
     }
 }
@@ -845,7 +847,7 @@ impl ModeSelectHooks for ModeSelectDeviceLogic {
         LIGHT_PATTERNS
     }
 
-    fn change_to_mode(&self, mode: ModeId) -> Result<(), Error> {
+    fn change_to_mode(&self, mode: ModeId) -> Result<(), DmError> {
         trace!("ModeSelectDeviceLogic: light pattern -> {mode}");
         self.current.lock(|current| *current = mode);
 

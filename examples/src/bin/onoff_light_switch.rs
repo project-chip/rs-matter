@@ -63,7 +63,7 @@ use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{
     Async, Cluster, DataModel, Dataver, EmptyHandler, Endpoint, Handler, HandlerContext,
-    MatchContext, Node, NonBlockingHandler, ReadContext, ReadReply,
+    MatchContext, Node, NonBlockingHandler, ReadContext, ReadReply, RunError,
 };
 use rs_matter::dm::{DmError, DmErrorCode, ImStatusErrorCode};
 use rs_matter::error::Error;
@@ -179,7 +179,7 @@ struct SwitchTask<'a, const N: usize> {
 }
 
 impl<const N: usize> SwitchTask<'_, N> {
-    async fn run_switch(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run_switch(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         // Async stdin: `blocking::Unblock` moves the blocking `Stdin` onto a thread
         // pool so reads don't stall the executor.
         let mut stdin = BufReader::new(blocking::Unblock::new(std::io::stdin()));
@@ -189,12 +189,18 @@ impl<const N: usize> SwitchTask<'_, N> {
 
         loop {
             line.clear();
-            let n = stdin.read_line(&mut line).await?;
-            if n == 0 {
-                // `run` must not return, as that would stop the node. It just has
-                // nothing left to do here.
-                info!("stdin closed; there will be no more presses");
-                return pending().await;
+            // `run` must not return, as that would stop the node. It just has
+            // nothing left to do once stdin is gone.
+            match stdin.read_line(&mut line).await {
+                Ok(0) => {
+                    info!("stdin closed; there will be no more presses");
+                    return pending().await;
+                }
+                Ok(_) => (),
+                Err(e) => {
+                    warn!("Reading stdin failed: {e:?}; there will be no more presses");
+                    return pending().await;
+                }
             }
 
             info!("Switch: Enter pressed; emitting events and toggling bound lights...");
@@ -288,7 +294,10 @@ impl<const N: usize> Handler for SwitchTask<'_, N> {
 
     fn bump_dataver(&self, _ctx: impl MatchContext) {}
 
-    fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    fn run(
+        &self,
+        ctx: impl HandlerContext,
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend {
         self.run_switch(ctx)
     }
 }
@@ -307,7 +316,7 @@ async fn toggle(
 ) -> Result<(), Error> {
     let exchange = Exchange::initiate(matter, crypto, fab_idx, node).await?;
 
-    exchange.on_off().toggle(endpoint).await
+    Ok(exchange.on_off().toggle(endpoint).await?)
 }
 
 /// Multicast an encrypted, fire-and-forget `OnOff::Toggle` to `group_id`.
@@ -337,7 +346,9 @@ async fn group_toggle(
                 })?
                 .end()
         })
-        .await
+        .await?;
+
+    Ok(())
 }
 
 /// A minimal **momentary** Generic Switch cluster handler.
@@ -385,11 +396,11 @@ impl switch::ClusterHandler for SwitchHandler {
         self.dataver.changed();
     }
 
-    fn number_of_positions(&self, _ctx: impl rs_matter::dm::ReadContext) -> Result<u8, Error> {
+    fn number_of_positions(&self, _ctx: impl rs_matter::dm::ReadContext) -> Result<u8, DmError> {
         Ok(2)
     }
 
-    fn current_position(&self, _ctx: impl rs_matter::dm::ReadContext) -> Result<u8, Error> {
+    fn current_position(&self, _ctx: impl rs_matter::dm::ReadContext) -> Result<u8, DmError> {
         // Always resting/released; the press is conveyed via events.
         Ok(0)
     }

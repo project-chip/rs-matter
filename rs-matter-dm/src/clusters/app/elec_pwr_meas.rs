@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -49,11 +49,12 @@ use crate::dm::clusters::decl::globals::{
 };
 use crate::dm::EndptId;
 use crate::dm::{
-    ArrayAttributeRead, AttrChangeNotifier, AttrId, Cluster, Dataver, HandlerContext, LifecycleOp,
-    ReadContext,
+    ArrayAttributeRead, AttrChangeNotifier, AttrId, Cluster, Dataver, DmError, HandlerContext,
+    LifecycleOp, ReadContext, RunError,
 };
-use crate::error::{Error, ErrorCode};
-use crate::im::{AmperageMilliA, PowerMilliVA, PowerMilliVAR, PowerMilliW, VoltageMilliV};
+use crate::im::{
+    AmperageMilliA, ImStatusErrorCode, PowerMilliVA, PowerMilliVAR, PowerMilliW, VoltageMilliV,
+};
 use crate::tlv::{Nullable, TLVBuilderParent};
 use crate::utils::futures::{select, Either};
 use crate::utils::sync::{MaybeSend, MaybeSendSync, Signal};
@@ -398,7 +399,7 @@ impl<H: ElecPwrMeasHooks> ClusterHandler for ElecPwrMeasHandler<H> {
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, _ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, _ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         if matches!(op, LifecycleOp::Startup) {
             self.validate();
         }
@@ -406,7 +407,7 @@ impl<H: ElecPwrMeasHooks> ClusterHandler for ElecPwrMeasHandler<H> {
         Ok(())
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         let mut hooks_fut = pin!(self.hooks.run(|message| self.out_of_band_message(message)));
 
         loop {
@@ -421,13 +422,13 @@ impl<H: ElecPwrMeasHooks> ClusterHandler for ElecPwrMeasHandler<H> {
 
     /// The kind of supply the readings describe. Fixed at manufacture, and
     /// checked against the feature map by [`Self::validate`].
-    fn power_mode(&self, _ctx: impl ReadContext) -> Result<PowerModeEnum, Error> {
+    fn power_mode(&self, _ctx: impl ReadContext) -> Result<PowerModeEnum, DmError> {
         Ok(H::POWER_MODE)
     }
 
     /// The number of measurement types supported: the `Accuracy` list's
     /// length.
-    fn number_of_measurement_types(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn number_of_measurement_types(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(H::ACCURACY.len() as u8)
     }
 
@@ -439,7 +440,7 @@ impl<H: ElecPwrMeasHooks> ClusterHandler for ElecPwrMeasHandler<H> {
             MeasurementAccuracyStructArrayBuilder<P>,
             MeasurementAccuracyStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(mut array) => {
                 for accuracy in H::ACCURACY {
@@ -450,7 +451,7 @@ impl<H: ElecPwrMeasHooks> ClusterHandler for ElecPwrMeasHandler<H> {
             }
             ArrayAttributeRead::ReadOne(index, item) => {
                 let Some(accuracy) = H::ACCURACY.get(index as usize) else {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
 
                 write_accuracy(item, accuracy)
@@ -459,51 +460,57 @@ impl<H: ElecPwrMeasHooks> ClusterHandler for ElecPwrMeasHandler<H> {
         }
     }
 
-    fn voltage(&self, _ctx: impl ReadContext) -> Result<Nullable<VoltageMilliV>, Error> {
+    fn voltage(&self, _ctx: impl ReadContext) -> Result<Nullable<VoltageMilliV>, DmError> {
         Ok(self.hooks.voltage().into())
     }
 
-    fn active_current(&self, _ctx: impl ReadContext) -> Result<Nullable<AmperageMilliA>, Error> {
+    fn active_current(&self, _ctx: impl ReadContext) -> Result<Nullable<AmperageMilliA>, DmError> {
         Ok(self.hooks.active_current().into())
     }
 
-    fn active_power(&self, _ctx: impl ReadContext) -> Result<Nullable<PowerMilliW>, Error> {
+    fn active_power(&self, _ctx: impl ReadContext) -> Result<Nullable<PowerMilliW>, DmError> {
         Ok(self.hooks.active_power().into())
     }
 
-    fn reactive_current(&self, _ctx: impl ReadContext) -> Result<Nullable<AmperageMilliA>, Error> {
+    fn reactive_current(
+        &self,
+        _ctx: impl ReadContext,
+    ) -> Result<Nullable<AmperageMilliA>, DmError> {
         Ok(self.hooks.reactive_current().into())
     }
 
-    fn apparent_current(&self, _ctx: impl ReadContext) -> Result<Nullable<AmperageMilliA>, Error> {
+    fn apparent_current(
+        &self,
+        _ctx: impl ReadContext,
+    ) -> Result<Nullable<AmperageMilliA>, DmError> {
         Ok(self.hooks.apparent_current().into())
     }
 
-    fn reactive_power(&self, _ctx: impl ReadContext) -> Result<Nullable<PowerMilliVAR>, Error> {
+    fn reactive_power(&self, _ctx: impl ReadContext) -> Result<Nullable<PowerMilliVAR>, DmError> {
         Ok(self.hooks.reactive_power().into())
     }
 
-    fn apparent_power(&self, _ctx: impl ReadContext) -> Result<Nullable<PowerMilliVA>, Error> {
+    fn apparent_power(&self, _ctx: impl ReadContext) -> Result<Nullable<PowerMilliVA>, DmError> {
         Ok(self.hooks.apparent_power().into())
     }
 
-    fn rms_voltage(&self, _ctx: impl ReadContext) -> Result<Nullable<VoltageMilliV>, Error> {
+    fn rms_voltage(&self, _ctx: impl ReadContext) -> Result<Nullable<VoltageMilliV>, DmError> {
         Ok(self.hooks.rms_voltage().into())
     }
 
-    fn rms_current(&self, _ctx: impl ReadContext) -> Result<Nullable<AmperageMilliA>, Error> {
+    fn rms_current(&self, _ctx: impl ReadContext) -> Result<Nullable<AmperageMilliA>, DmError> {
         Ok(self.hooks.rms_current().into())
     }
 
-    fn rms_power(&self, _ctx: impl ReadContext) -> Result<Nullable<PowerMilliW>, Error> {
+    fn rms_power(&self, _ctx: impl ReadContext) -> Result<Nullable<PowerMilliW>, DmError> {
         Ok(self.hooks.rms_power().into())
     }
 
-    fn frequency(&self, _ctx: impl ReadContext) -> Result<Nullable<i64>, Error> {
+    fn frequency(&self, _ctx: impl ReadContext) -> Result<Nullable<i64>, DmError> {
         Ok(self.hooks.frequency().into())
     }
 
-    fn power_factor(&self, _ctx: impl ReadContext) -> Result<Nullable<i64>, Error> {
+    fn power_factor(&self, _ctx: impl ReadContext) -> Result<Nullable<i64>, DmError> {
         Ok(self.hooks.power_factor().into())
     }
 }

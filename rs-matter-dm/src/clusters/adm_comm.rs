@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -22,8 +22,9 @@ use core::num::NonZeroU8;
 use rand_core::Rng;
 
 use crate::crypto::Crypto;
-use crate::dm::{Cluster, Dataver, InvokeContext, ReadContext};
+use crate::dm::{Cluster, Dataver, DmError, InvokeContext, ReadContext};
 use crate::error::{Error, ErrorCode};
+use crate::im::ImStatusErrorCode;
 use crate::sc::pase::spake2p::{
     SPAKE2P_ITERATIONS_MAX, SPAKE2P_ITERATIONS_MIN, SPAKE2P_VERIFIER_SALT_ZEROED,
 };
@@ -48,9 +49,9 @@ const PAKE_VERIFIER_LEN: usize = 97;
 /// Stash an `AdministratorCommissioning` cluster-specific status on the
 /// invoke context so the IM layer surfaces it in `StatusIB.clusterStatus`,
 /// then build the matching `Failure(0x01)` error to return from the handler.
-fn cluster_status_err(ctx: &impl InvokeContext, status: StatusCode) -> Error {
+fn cluster_status_err(ctx: &impl InvokeContext, status: StatusCode) -> DmError {
     ctx.cmd().set_cluster_status(NonZeroU8::new(status as u8));
-    Error::new(ErrorCode::Failure)
+    ImStatusErrorCode::Failure.into()
 }
 
 /// Fail with `Busy` while the fail-safe is armed: another commissioner is
@@ -58,7 +59,7 @@ fn cluster_status_err(ctx: &impl InvokeContext, status: StatusCode) -> Error {
 ///
 /// Looks at the expiry time, as an expired fail-safe stays armed until the
 /// next timeout check.
-fn check_failsafe_disarmed(ctx: &impl InvokeContext, state: &MatterState) -> Result<(), Error> {
+fn check_failsafe_disarmed(ctx: &impl InvokeContext, state: &MatterState) -> Result<(), DmError> {
     let armed = state
         .failsafe
         .expires_at()
@@ -122,7 +123,10 @@ impl ClusterHandler for AdminCommHandler<'_> {
         self.dataver.changed();
     }
 
-    fn window_status(&self, ctx: impl ReadContext) -> Result<CommissioningWindowStatusEnum, Error> {
+    fn window_status(
+        &self,
+        ctx: impl ReadContext,
+    ) -> Result<CommissioningWindowStatusEnum, DmError> {
         let notify_mdns = || self.matter.transport().notify_comm_window_changed();
         let notify_change = |_, _| ctx.notify_own_cluster_changed();
 
@@ -143,7 +147,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         })
     }
 
-    fn admin_fabric_index(&self, ctx: impl ReadContext) -> Result<Nullable<u8>, Error> {
+    fn admin_fabric_index(&self, ctx: impl ReadContext) -> Result<Nullable<u8>, DmError> {
         let notify_mdns = || self.matter.transport().notify_comm_window_changed();
         let notify_change = |_, _| ctx.notify_own_cluster_changed();
 
@@ -166,7 +170,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         })
     }
 
-    fn admin_vendor_id(&self, ctx: impl ReadContext) -> Result<Nullable<u16>, Error> {
+    fn admin_vendor_id(&self, ctx: impl ReadContext) -> Result<Nullable<u16>, DmError> {
         let notify_mdns = || self.matter.transport().notify_comm_window_changed();
         let notify_change = |_, _| ctx.notify_own_cluster_changed();
 
@@ -189,7 +193,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: OpenCommissioningWindowRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let notify_mdns = || self.matter.transport().notify_comm_window_changed();
         let notify_change = |_, _| ctx.notify_own_cluster_changed();
 
@@ -207,9 +211,10 @@ impl ClusterHandler for AdminCommHandler<'_> {
         }
 
         let verifier = request.pake_passcode_verifier()?;
-        if verifier.0.len() != PAKE_VERIFIER_LEN {
-            return Err(cluster_status_err(&ctx, StatusCode::PAKEParameterError));
-        }
+        let verifier: &[u8; PAKE_VERIFIER_LEN] = verifier
+            .0
+            .try_into()
+            .map_err(|_| cluster_status_err(&ctx, StatusCode::PAKEParameterError))?;
 
         ctx.transaction_id().with_state(self.matter, |state| {
             check_failsafe_disarmed(&ctx, state)?;
@@ -226,7 +231,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
                 .pase
                 .open_comm_window(
                     mdns_id,
-                    verifier.0.try_into()?,
+                    verifier.into(),
                     salt.0,
                     iterations,
                     request.discriminator()?,
@@ -243,7 +248,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: OpenBasicCommissioningWindowRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let notify_mdns = || self.matter.transport().notify_comm_window_changed();
         let notify_change = |_, _| ctx.notify_own_cluster_changed();
 
@@ -280,7 +285,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
         })
     }
 
-    fn handle_revoke_commissioning(&self, ctx: impl InvokeContext) -> Result<(), Error> {
+    fn handle_revoke_commissioning(&self, ctx: impl InvokeContext) -> Result<(), DmError> {
         let notify_mdns = || self.matter.transport().notify_comm_window_changed();
         let notify_change = |_, _| ctx.notify_own_cluster_changed();
 
@@ -328,7 +333,7 @@ impl ClusterHandler for AdminCommHandler<'_> {
 
             self.matter.transport().notify_session_removed();
 
-            Ok::<_, Error>(expiry)
+            Ok::<_, DmError>(expiry)
         })?;
 
         // Outside `with_state`, since the broadcasts run the handlers inline
@@ -336,42 +341,27 @@ impl ClusterHandler for AdminCommHandler<'_> {
             expiry.notify(&ctx);
         }
 
-        ctx.transaction_id().with_state(self.matter, |state| {
-            state
-                .pase
-                .close_comm_window(notify_mdns, notify_change)
-                // `close_comm_window` reports "there was no window" as
-                // `Ok(false)` rather than an error, because its other callers
-                // legitimately close an already-closed window.
-                .and_then(|was_open| was_open.then_some(()).ok_or(ErrorCode::Invalid.into()))
-                .map_err(|err| map_revoke_err(&ctx, err))
+        let was_open = ctx.transaction_id().with_state(self.matter, |state| {
+            Ok::<_, DmError>(state.pase.close_comm_window(notify_mdns, notify_change)?)
         })?;
 
-        Ok(())
+        if was_open {
+            Ok(())
+        } else {
+            Err(cluster_status_err(&ctx, StatusCode::WindowNotOpen))
+        }
     }
 }
 
 /// Map errors returned by `Pase::open_*_comm_window` to
 /// `AdministratorCommissioning` cluster-specific status codes (Matter Core
 /// spec). `Busy` is the only cluster status the open paths
-/// surface today; other transport-level errors (e.g. invalid timeout) bubble
-/// up unchanged so the IM layer turns them into the generic `InvalidCommand`.
-fn map_open_window_err(ctx: &impl InvokeContext, err: Error) -> Error {
+/// surface today; other errors (e.g. invalid timeout) are answered with the
+/// IM status they stand for.
+fn map_open_window_err(ctx: &impl InvokeContext, err: Error) -> DmError {
     if err.code() == ErrorCode::Busy {
         cluster_status_err(ctx, StatusCode::Busy)
     } else {
-        err
-    }
-}
-
-/// Same idea for `RevokeCommissioning`: per spec, attempting to revoke when
-/// no window is open SHALL return `WindowNotOpen`. `Pase::close_comm_window`
-/// signals that as `Ok(false)`, which the caller lifts to `ErrorCode::Invalid`
-/// so it arrives here alongside the transport-level errors.
-fn map_revoke_err(ctx: &impl InvokeContext, err: Error) -> Error {
-    if matches!(err.code(), ErrorCode::Invalid) {
-        cluster_status_err(ctx, StatusCode::WindowNotOpen)
-    } else {
-        err
+        err.into()
     }
 }

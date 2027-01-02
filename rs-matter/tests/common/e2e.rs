@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -33,7 +33,8 @@ use rs_matter::respond::{ExchangeHandler, Responder};
 use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::transport::network::{
-    Address, NetworkReceive, NetworkSend, NoNetwork, MAX_RX_PACKET_SIZE, MAX_TX_PACKET_SIZE,
+    Address, NetworkError, NetworkReceive, NetworkSend, NoNetwork, MAX_RX_PACKET_SIZE,
+    MAX_TX_PACKET_SIZE,
 };
 use rs_matter::transport::session::{NocCatIds, ReservedSession, SessionMode};
 use rs_matter::transport::MatterBuffers;
@@ -177,6 +178,31 @@ impl<C: Crypto> E2eRunner<C> {
             &self.cat_ids,
             self.peer_addr,
         )
+    }
+
+    /// Replace all sessions of the local and the remote (tested) Matter instances
+    /// with a new one between the two, as if the local node had connected again.
+    ///
+    /// Unlike [`init`](Self::init), this can be called while the runner runs.
+    #[allow(unused)]
+    pub fn reconnect(&self) -> Result<(), Error> {
+        for (matter, local_nodeid, remote_nodeid) in [
+            (&self.matter, Self::REMOTE_PEER_ID, Self::PEER_ID),
+            (&self.matter_client, Self::PEER_ID, Self::REMOTE_PEER_ID),
+        ] {
+            matter.with_state(|state| state.sessions.remove_where(|_| true));
+
+            Self::add_session(
+                matter,
+                &self.crypto,
+                local_nodeid,
+                remote_nodeid,
+                &self.cat_ids,
+                self.peer_addr,
+            )?;
+        }
+
+        Ok(())
     }
 
     /// Get the Matter instance for the local node (the test driver).
@@ -414,6 +440,24 @@ impl<C: Crypto> E2eRunner<C> {
     ) -> Result<(), Error> {
         matter.reset_transport()?;
 
+        Self::add_session(
+            matter,
+            crypto,
+            local_nodeid,
+            remote_nodeid,
+            cat_ids,
+            peer_addr,
+        )
+    }
+
+    fn add_session(
+        matter: &Matter,
+        crypto: impl Crypto,
+        local_nodeid: u64,
+        remote_nodeid: u64,
+        cat_ids: &NocCatIds,
+        peer_addr: Address,
+    ) -> Result<(), Error> {
         let mut session = ReservedSession::reserve_now(matter.transport(), crypto)?;
 
         session.update(
@@ -443,7 +487,7 @@ type NetworkPipe<'a, const N: usize> = Channel<'a, MatterRawMutex, Vec<u8, N>>;
 struct NetworkReceiveImpl<'a, const N: usize>(Receiver<'a, MatterRawMutex, Vec<u8, N>>, Address);
 
 impl<const N: usize> NetworkSend for NetworkSendImpl<'_, N> {
-    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         let mut slot = self.0.send().await;
 
         slot.clear();
@@ -465,7 +509,7 @@ struct LossyNetworkSend<'a, S> {
 }
 
 impl<S: NetworkSend> NetworkSend for LossyNetworkSend<'_, S> {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
         if self.lose.load(Ordering::Relaxed) {
             self.lost.fetch_add(1, Ordering::Relaxed);
 
@@ -477,13 +521,13 @@ impl<S: NetworkSend> NetworkSend for LossyNetworkSend<'_, S> {
 }
 
 impl<const N: usize> NetworkReceive for NetworkReceiveImpl<'_, N> {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         self.0.receive().await;
 
         Ok(())
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         let slot = self.0.receive().await;
 
         let len = slot.len();

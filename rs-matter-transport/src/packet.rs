@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2022-2026 Project CHIP Authors
+ *    Copyright (c) 2022-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -18,7 +18,7 @@
 use core::fmt;
 
 use crate::crypto::{self, Crypto};
-use crate::error::Error;
+use crate::error::PacketError;
 use crate::fmt::Bytes;
 use crate::utils::storage::{ParseBuf, WriteBuf};
 
@@ -54,7 +54,7 @@ impl PacketHdr {
         self.proto = packet.proto.clone();
     }
 
-    pub fn decode_plain_hdr(&mut self, pb: &mut ParseBuf) -> Result<(), Error> {
+    pub fn decode_plain_hdr(&mut self, pb: &mut ParseBuf) -> Result<(), PacketError> {
         self.plain.decode(pb)
     }
 
@@ -64,7 +64,7 @@ impl PacketHdr {
         dec_key: Option<crypto::CanonAeadKeyRef<'_>>,
         peer_nodeid: u64,
         pb: &mut ParseBuf,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PacketError> {
         self.proto
             .decrypt_and_decode(crypto, dec_key, peer_nodeid, &self.plain, pb)
     }
@@ -75,7 +75,7 @@ impl PacketHdr {
         enc_key: Option<crypto::CanonAeadKeyRef<'_>>,
         local_nodeid: u64,
         wb: &mut WriteBuf,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PacketError> {
         // TODO: Get rid of the temporary buffers
 
         let mut tmp_buf = [0_u8; ProtoHdr::MAX_LEN];
@@ -126,7 +126,7 @@ impl defmt::Format for PacketHdr {
 #[cfg_attr(coverage_nightly, coverage(off))]
 mod tests {
     use crate::crypto::{test_only_crypto, CanonAeadKeyRef};
-    use crate::error::ErrorCode;
+    use crate::error::PacketErrorCode;
     use crate::im::PROTO_ID_INTERACTION_MODEL;
 
     use super::*;
@@ -155,7 +155,7 @@ mod tests {
     fn encode_into(
         buf: &mut [u8],
         enc_key: Option<CanonAeadKeyRef<'_>>,
-    ) -> Result<(usize, usize), Error> {
+    ) -> Result<(usize, usize), PacketError> {
         let mut wb = WriteBuf::new_with(buf, PacketHdr::HDR_RESERVE, PacketHdr::HDR_RESERVE);
         wb.append(PAYLOAD)?;
         header().encode(test_only_crypto(), enc_key, NODE_ID, &mut wb)?;
@@ -167,7 +167,7 @@ mod tests {
         bytes: &mut [u8],
         dec_key: Option<CanonAeadKeyRef<'_>>,
         peer_nodeid: u64,
-    ) -> Result<(PacketHdr, (usize, usize)), Error> {
+    ) -> Result<(PacketHdr, (usize, usize)), PacketError> {
         let mut pb = ParseBuf::new(bytes);
         let mut hdr = PacketHdr::new();
         hdr.decode_plain_hdr(&mut pb)?;
@@ -278,7 +278,7 @@ mod tests {
                 .encode(test_only_crypto(), None, NODE_ID, &mut wb)
                 .err())
             .code(),
-            ErrorCode::BufferTooSmall
+            PacketErrorCode::BufferTooSmall
         );
 
         // Room for the proto header only is not enough either.
@@ -289,7 +289,7 @@ mod tests {
                 .encode(test_only_crypto(), None, NODE_ID, &mut wb)
                 .err())
             .code(),
-            ErrorCode::BufferTooSmall
+            PacketErrorCode::BufferTooSmall
         );
     }
 

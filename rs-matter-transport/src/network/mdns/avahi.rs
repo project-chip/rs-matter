@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -31,9 +31,9 @@ use futures_lite::{Stream, StreamExt};
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 use zbus::{Connection, Proxy};
 
-use crate::error::Error;
 use crate::network::mdns::{wait_daemon_restarted, DottedName, MdnsRemoteService};
 use crate::network::MatterLocalService;
+use crate::network::NetworkError;
 use crate::utils::futures::{select, select3, Coalesce, Either, Either3};
 use crate::utils::storage;
 use crate::utils::timers::{Duration, Timer};
@@ -207,7 +207,7 @@ impl AvahiMdns {
     ///
     /// # Arguments
     /// - `matter`: A reference to the Matter instance to get mDNS services from.
-    pub async fn run(&mut self, node: &dyn TransportHost) -> Result<(), Error> {
+    pub async fn run(&mut self, node: &dyn TransportHost) -> Result<(), NetworkError> {
         let connection = self.connection.clone();
 
         let responder = node.transport().mdns_responder();
@@ -223,7 +223,7 @@ impl AvahiMdns {
     }
 
     /// Publish the local Matter services and keep them in sync with the stack.
-    async fn run_respond(&mut self, node: &dyn TransportHost) -> Result<(), Error> {
+    async fn run_respond(&mut self, node: &dyn TransportHost) -> Result<(), NetworkError> {
         let avahi = Server2Proxy::new(&self.connection).await?;
 
         // Follow the daemon before registering anything, so that no restart is missed
@@ -282,7 +282,7 @@ impl AvahiMdns {
         node: &dyn TransportHost,
         responder: &MdnsResponder<'_>,
         connection: &Connection,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         loop {
             let service = responder.wait_resolve_request().await;
 
@@ -387,7 +387,7 @@ impl AvahiMdns {
         node: &dyn TransportHost,
         responder: &MdnsResponder<'_>,
         connection: &Connection,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         loop {
             let query = responder.wait_browse_request().await;
 
@@ -469,7 +469,7 @@ impl AvahiMdns {
         &mut self,
         node: &dyn TransportHost,
         services: &HashSet<MatterLocalService>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         for service in services {
             if !self.services.contains_key(service) {
                 info!("Registering mDNS service: {:?}", service);
@@ -515,7 +515,7 @@ impl AvahiMdns {
         &mut self,
         node: &dyn TransportHost,
         service: &MatterLocalService,
-    ) -> Result<OwnedObjectPath, Error> {
+    ) -> Result<OwnedObjectPath, NetworkError> {
         // Scratch buffer for expanding `MatterLocalService` into a `MdnsLocalService` view —
         // the strings (name, subtypes, TXT values) are formatted into this buffer.
         let mut buf = [0u8; 512];
@@ -596,7 +596,7 @@ impl AvahiMdns {
         Ok(path)
     }
 
-    async fn deregister(&self, path: ObjectPath<'_>) -> Result<(), Error> {
+    async fn deregister(&self, path: ObjectPath<'_>) -> Result<(), NetworkError> {
         let group = EntryGroupProxy::builder(&self.connection)
             .path(path)?
             .build()
@@ -650,7 +650,7 @@ impl ResolvedService {
         connection: &Connection,
         avahi: &Server2Proxy<'_>,
         type_: u16,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         let browser_path = avahi
             .record_browser_prepare(
                 self.interface,

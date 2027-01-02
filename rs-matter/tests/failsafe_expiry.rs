@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -71,7 +71,9 @@ use rs_matter::respond::DefaultResponder;
 use rs_matter::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
 use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::transport::exchange::Exchange;
-use rs_matter::transport::network::{Address, NetworkSend, NoNetwork, SocketAddr, SocketAddrV6};
+use rs_matter::transport::network::{
+    Address, NetworkError, NetworkSend, NoNetwork, SocketAddr, SocketAddrV6,
+};
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::futures::{select, select3, Coalesce, Either};
 use rs_matter::utils::sync::blocking::Mutex;
@@ -162,7 +164,7 @@ struct CountingSend<'a> {
 }
 
 impl NetworkSend for CountingSend<'_> {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
         self.sent.set(self.sent.get() + 1);
 
         let mut socket = self.socket;
@@ -634,18 +636,19 @@ async fn read_onoff_over_pase<C: Crypto>(
 ) -> Result<bool, Error> {
     let exchange = Exchange::initiate_for_session(matter.transport(), crypto, pase_session_id)?;
 
-    exchange.on_off().on_off_read(1).await
+    Ok(exchange.on_off().on_off_read(1).await?)
 }
 
-async fn with_timeout<T, F>(fut: F, secs: u64, what: &str) -> Result<T, Error>
+async fn with_timeout<T, E, F>(fut: F, secs: u64, what: &str) -> Result<T, Error>
 where
-    F: Future<Output = Result<T, Error>>,
+    F: Future<Output = Result<T, E>>,
+    Error: From<E>,
 {
     let mut fut = pin!(fut);
     let mut timeout = pin!(Timer::after(Duration::from_secs(secs)));
 
     match select(&mut fut, &mut timeout).await {
-        Either::First(result) => result,
+        Either::First(result) => Ok(result?),
         Either::Second(_) => panic!("{what} timed out after {secs}s"),
     }
 }

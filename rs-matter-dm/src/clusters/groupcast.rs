@@ -38,14 +38,13 @@ use crate::acl::AccessReq;
 use crate::acl::Accessor;
 use crate::dm::clusters::acl::notify_auxiliary_access_updated;
 use crate::dm::{
-    Access, ArrayAttributeRead, Cluster, Dataver, EndptId, HandlerContext, InvokeContext,
-    LifecycleOp, Metadata, ReadContext,
+    Access, ArrayAttributeRead, Cluster, Dataver, DmError, EndptId, HandlerContext, InvokeContext,
+    LifecycleOp, Metadata, ReadContext, RunError,
 };
-use crate::error::{Error, ErrorCode};
 use crate::fabric::{Fabric, FabricPersist, Fabrics, MulticastAddrPolicy, MAX_GROUPS_PER_FABRIC};
 use crate::group_keys::{GroupEpochKeyEntry, GroupKeySet};
 use crate::groupcast::{TestResult, TestingMode, TestingOperation};
-use crate::im::{FabricIndex, GenericPath};
+use crate::im::{FabricIndex, GenericPath, ImStatusErrorCode};
 use crate::tlv::TLVBuilderParent;
 use crate::utils::futures::select;
 use crate::utils::storage::Vec;
@@ -211,7 +210,7 @@ impl<'a> GroupcastHandler<'a> {
     /// privilege on this cluster. The `Key` field of `JoinGroup` and
     /// `UpdateGroupKey`, and the `UseAuxiliaryACL` field of `JoinGroup`,
     /// require it, while the commands themselves need just `Manage`.
-    fn accessor_is_admin(&self, ctx: &impl InvokeContext) -> Result<bool, Error> {
+    fn accessor_is_admin(&self, ctx: &impl InvokeContext) -> Result<bool, DmError> {
         let accessor = Accessor::for_operation(ctx, self.matter)?;
         let cmd = ctx.cmd();
 
@@ -231,23 +230,17 @@ impl<'a> GroupcastHandler<'a> {
     /// event's `AdminNodeID` field).
     fn peer_node_id(&self, ctx: &impl InvokeContext) -> Option<u64> {
         ctx.transaction_id()
-            .with_state(self.matter, |state| {
-                Ok::<_, Error>(
-                    ctx.transaction_id()
-                        .session(state.sessions)
-                        .get_peer_node_id(),
-                )
-            })
+            .peer_node_id(self.matter)
             .unwrap_or(None)
     }
 
     /// Validate that every endpoint in `endpoints` exists on the node and is
     /// not the root endpoint.
-    fn check_endpoints(ctx: &impl InvokeContext, endpoints: &[EndptId]) -> Result<(), Error> {
+    fn check_endpoints(ctx: &impl InvokeContext, endpoints: &[EndptId]) -> Result<(), DmError> {
         ctx.metadata().access(|node| {
             for endpoint in endpoints {
                 if *endpoint == 0 || node.endpoint(*endpoint).is_none() {
-                    return Err(ErrorCode::EndpointNotFound.into());
+                    return Err(ImStatusErrorCode::UnsupportedEndpoint.into());
                 }
             }
 
@@ -258,14 +251,14 @@ impl<'a> GroupcastHandler<'a> {
     /// Create the Group Key Management key set which `JoinGroup` /
     /// `UpdateGroupKey` auto-create when their `Key` field is provided:
     /// `TrustFirst` policy, `EpochKey0` = the input key, `EpochStartTime0` = 1.
-    fn make_key_set(key_set_id: u16, key: &[u8]) -> Result<GroupKeySet, Error> {
+    fn make_key_set(key_set_id: u16, key: &[u8]) -> Result<GroupKeySet, DmError> {
         let mut key0 = GroupEpochKeyEntry {
             epoch_key: Default::default(),
             epoch_start_time: 1,
         };
         key0.epoch_key
             .try_load_from_slice(key)
-            .map_err(|_| ErrorCode::ConstraintError)?;
+            .map_err(|_| ImStatusErrorCode::ConstraintError)?;
 
         let mut entry = GroupKeySet {
             group_key_set_id: key_set_id,
@@ -287,17 +280,17 @@ impl<'a> GroupcastHandler<'a> {
         group_id: u16,
         key_set_id: u16,
         key: Option<&[u8]>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         if let Some(key) = key {
             if fabric.groups().key_set_get(key_set_id).is_some() {
-                return Err(ErrorCode::AlreadyExists.into());
+                return Err(ImStatusErrorCode::AlreadyExists.into());
             }
 
             fabric
                 .groups_mut()
                 .key_set_add(Self::make_key_set(key_set_id, key)?)?;
         } else if fabric.groups().key_set_get(key_set_id).is_none() {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         }
 
         Ok(fabric
@@ -311,7 +304,7 @@ impl<'a> GroupcastHandler<'a> {
         fabric: &Fabric,
         entry: &crate::fabric::GroupEndpointMapping,
         builder: MembershipStructBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let key_set_id = fabric
             .groups()
             .key_map_get(entry.group_id)
@@ -337,7 +330,7 @@ impl<'a> GroupcastHandler<'a> {
     /// Common tail of the state-mutating commands: persist the fabric
     /// (unless the failsafe is armed for it, in which case the commissioning
     /// completion persists), bump the dataver and notify subscribers.
-    fn changed(&self, ctx: &impl InvokeContext, fab_idx: NonZeroU8) -> Result<(), Error> {
+    fn changed(&self, ctx: &impl InvokeContext, fab_idx: NonZeroU8) -> Result<(), DmError> {
         let mut persist = FabricPersist::new(ctx.kv());
 
         ctx.transaction_id().with_state(self.matter, |state| {
@@ -346,7 +339,7 @@ impl<'a> GroupcastHandler<'a> {
                 persist.store(fabric)?;
             }
 
-            Ok::<_, Error>(())
+            Ok::<_, DmError>(())
         })?;
 
         persist.run()?;
@@ -376,7 +369,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         if matches!(op, LifecycleOp::Startup) {
             // Groupcast synthesizes auxiliary ACL entries, so a node hosting
             // it must advertise the Access Control cluster's `AUXILIARY`
@@ -414,7 +407,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
                      root-endpoint ACL metadata via `acl(aux)` or `CLUSTER_AUX`"
                 );
 
-                return Err(ErrorCode::Invalid.into());
+                return Err(ImStatusErrorCode::Failure.into());
             }
 
             // Per the Matter Core spec, `FabricUnderTest` is zero when the
@@ -425,7 +418,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
         Ok(())
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         // Two duties, both driven by the testing bridge:
         // - turn recorded testing observations into `GroupcastTesting`
         //   events (the observing sites - transport RX, IM invoke - have no
@@ -495,7 +488,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<MembershipStructArrayBuilder<P>, MembershipStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let listener = self.listener();
 
         ctx.transaction_id().with_state(self.matter, |state| {
@@ -517,7 +510,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
                 }
                 ArrayAttributeRead::ReadOne(index, builder) => {
                     let Some((fabric, entry)) = entries.nth(index as usize) else {
-                        return Err(ErrorCode::ConstraintError.into());
+                        return Err(ImStatusErrorCode::ConstraintError.into());
                     };
 
                     Self::build_membership(listener, fabric, entry, builder)
@@ -527,21 +520,21 @@ impl ClusterHandler for GroupcastHandler<'_> {
         })
     }
 
-    fn max_membership_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn max_membership_count(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(MAX_MEMBERSHIP_COUNT)
     }
 
-    fn max_mcast_addr_count(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn max_mcast_addr_count(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(MAX_MCAST_ADDR_COUNT)
     }
 
-    fn used_mcast_addr_count(&self, ctx: impl ReadContext) -> Result<u16, Error> {
+    fn used_mcast_addr_count(&self, ctx: impl ReadContext) -> Result<u16, DmError> {
         ctx.transaction_id().with_state(self.matter, |state| {
             Ok(Self::used_mcast_addrs(state.fabrics))
         })
     }
 
-    fn fabric_under_test(&self, _ctx: impl ReadContext) -> Result<FabricIndex, Error> {
+    fn fabric_under_test(&self, _ctx: impl ReadContext) -> Result<FabricIndex, DmError> {
         Ok(self
             .matter
             .groupcast_testing()
@@ -557,21 +550,21 @@ impl ClusterHandler for GroupcastHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: JoinGroupRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let group_id = request.group_id()?;
         if group_id == 0 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let key_set_id = request.key_set_id()?;
         if key_set_id == 0 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let key = request.key()?;
         if let Some(key) = &key {
             if key.0.len() != 16 {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
         }
 
@@ -579,7 +572,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
         for endpoint in &request.endpoints()? {
             endpoints
                 .push(endpoint?)
-                .map_err(|_| ErrorCode::ConstraintError)?;
+                .map_err(|_| ImStatusErrorCode::ConstraintError)?;
         }
 
         let use_auxiliary_acl = request.use_auxiliary_acl()?;
@@ -589,12 +582,12 @@ impl ClusterHandler for GroupcastHandler<'_> {
         if endpoints.is_empty() {
             // A sender-only join needs the Sender feature
             if !self.sender() {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
         } else {
             // A listener join needs the Listener feature
             if !self.listener() {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
 
             Self::check_endpoints(&ctx, &endpoints)?;
@@ -603,17 +596,17 @@ impl ClusterHandler for GroupcastHandler<'_> {
         // `UseAuxiliaryACL` and `ReplaceEndpoints` are Listener-conformant
         // fields
         if !self.listener() && (use_auxiliary_acl.is_some() || replace_endpoints.is_some()) {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if matches!(mcast_addr_policy, Some(MulticastAddrPolicy::PerGroup)) && !self.per_group() {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // The `Key` and `UseAuxiliaryACL` fields require the `Administer`
         // privilege (the command itself needs just `Manage`)
         if (key.is_some() || use_auxiliary_acl.is_some()) && !self.accessor_is_admin(&ctx)? {
-            return Err(ErrorCode::UnsupportedAccess.into());
+            return Err(ImStatusErrorCode::UnsupportedAccess.into());
         }
 
         let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;
@@ -632,7 +625,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
                 if state.fabrics.fabric(fab_idx)?.groups().group_count() >= MAX_GROUPS_PER_FABRIC
                     || Self::total_group_count(state.fabrics) >= MAX_MEMBERSHIP_COUNT as usize
                 {
-                    return Err(ErrorCode::ResourceExhausted.into());
+                    return Err(ImStatusErrorCode::ResourceExhausted.into());
                 }
             }
 
@@ -658,7 +651,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
             if Self::used_mcast_addrs_with(state.fabrics, fab_idx, group_id, target_policy)
                 > MAX_MCAST_ADDR_COUNT
             {
-                return Err(ErrorCode::ResourceExhausted.into());
+                return Err(ImStatusErrorCode::ResourceExhausted.into());
             }
 
             let fabric = state.fabrics.fabric_mut(fab_idx)?;
@@ -687,7 +680,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
                 }
             }
 
-            Ok::<_, Error>(aux_changed)
+            Ok::<_, DmError>(aux_changed)
         })?;
 
         self.changed(&ctx, fab_idx)?;
@@ -707,7 +700,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
         ctx: impl InvokeContext,
         request: LeaveGroupRequest<'_>,
         response: LeaveGroupResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let group_id = request.group_id()?;
 
         let mut endpoints = None;
@@ -716,7 +709,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
             let mut list = Vec::<EndptId, MAX_CMD_ENDPOINTS>::new();
             for endpoint in &req_endpoints {
                 list.push(endpoint?)
-                    .map_err(|_| ErrorCode::ConstraintError)?;
+                    .map_err(|_| ImStatusErrorCode::ConstraintError)?;
             }
 
             endpoints = Some(list);
@@ -747,7 +740,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
             if group_id == 0 {
                 // Leave all groups of the fabric
                 if fabric.groups().group_count() == 0 {
-                    return Err(ErrorCode::NotFound.into());
+                    return Err(ImStatusErrorCode::NotFound.into());
                 }
 
                 let mut group_ids = Vec::<u16, MAX_GROUPS_PER_FABRIC>::new();
@@ -760,7 +753,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
                 }
             } else {
                 if fabric.groups().get(group_id).is_none() {
-                    return Err(ErrorCode::NotFound.into());
+                    return Err(ImStatusErrorCode::NotFound.into());
                 }
 
                 match &endpoints {
@@ -813,7 +806,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
                 }
             }
 
-            Ok::<_, Error>(aux_changed)
+            Ok::<_, DmError>(aux_changed)
         })?;
 
         self.changed(&ctx, fab_idx)?;
@@ -836,21 +829,21 @@ impl ClusterHandler for GroupcastHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: UpdateGroupKeyRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let group_id = request.group_id()?;
         if group_id == 0 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let key_set_id = request.key_set_id()?;
         if key_set_id == 0 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         let key = request.key()?;
         if let Some(key) = &key {
             if key.0.len() != 16 {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
         }
 
@@ -864,11 +857,11 @@ impl ClusterHandler for GroupcastHandler<'_> {
             let fabric = state.fabrics.fabric_mut(fab_idx)?;
 
             if fabric.groups().get(group_id).is_none() {
-                return Err(ErrorCode::NotFound.into());
+                return Err(ImStatusErrorCode::NotFound.into());
             }
 
             if !key_allowed {
-                return Err(ErrorCode::UnsupportedAccess.into());
+                return Err(ImStatusErrorCode::UnsupportedAccess.into());
             }
 
             Self::bind_key_set(fabric, group_id, key_set_id, key.as_ref().map(|k| k.0))
@@ -881,7 +874,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: ConfigureAuxiliaryACLRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let group_id = request.group_id()?;
         let use_auxiliary_acl = request.use_auxiliary_acl()?;
 
@@ -892,7 +885,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
             let fabric = state.fabrics.fabric_mut(fab_idx)?;
 
             if fabric.groups().get(group_id).is_none() {
-                return Err(ErrorCode::NotFound.into());
+                return Err(ImStatusErrorCode::NotFound.into());
             }
 
             let groups = fabric.groups_mut();
@@ -901,7 +894,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
             // The `AuxiliaryACL` attribute only changes if the group has
             // endpoints to grant access to (a sender-only membership
             // generates no entries)
-            Ok::<_, Error>(
+            Ok::<_, DmError>(
                 changed
                     && !groups
                         .get(group_id)
@@ -925,7 +918,7 @@ impl ClusterHandler for GroupcastHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: GroupcastTestingRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let operation = request.test_operation()?;
 
         let bridge = self.matter.groupcast_testing();
@@ -939,14 +932,14 @@ impl ClusterHandler for GroupcastHandler<'_> {
                     _ => self.sender(),
                 };
                 if !feature_ok {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 }
 
                 // Per the Matter Core spec, `DurationSeconds` is ignored
                 // (and hence not validated) for `DisableTesting`
                 let duration_secs = request.duration_seconds()?.unwrap_or(TESTING_SECS_FALLBACK);
                 if !(TESTING_SECS_MIN..=TESTING_SECS_MAX).contains(&duration_secs) {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 }
 
                 let fab_idx = Accessor::for_operation(&ctx, self.matter)?.fab_idx()?;

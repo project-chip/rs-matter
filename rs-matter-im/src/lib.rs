@@ -41,9 +41,9 @@ use crate::acl::Accessor;
 use crate::crypto::Crypto;
 use crate::dm::AuxAclCheck as _;
 use crate::dm::{
-    AsyncHandler, AttrChangeNotifier, AttrDetails, Attribute, DataModel, DeviceLoad, EventEmitter,
-    EventTLVWrite, HandlerContext, ImStats, LifecycleOp, MatchContextInstance, Metadata,
-    EVENT_DATA_TAG,
+    AsyncHandler, AttrChangeNotifier, AttrDetails, Attribute, DataModel, DeviceLoad, DmError,
+    DmErrorCode, EventEmitter, EventTLVWrite, HandlerContext, ImStats, LifecycleOp,
+    MatchContextInstance, Metadata, EVENT_DATA_TAG,
 };
 use crate::error::{Error, ErrorCode};
 use crate::events::{EventReader, Events, DEFAULT_MAX_EVENTS_BUF_SIZE};
@@ -433,9 +433,12 @@ where
     /// Call when the node is factory-reset, alongside the `Matter`-level
     /// counterpart, [`Matter::factory_reset`].
     pub async fn factory_reset(&self) -> Result<(), Error> {
-        let result = self.state.reset_persist(&self.kv);
+        let reset = self.state.reset_persist(&self.kv);
+        let broadcast = self.broadcast_lifecycle(LifecycleOp::FactoryReset);
 
-        result.and(self.broadcast_lifecycle(LifecycleOp::FactoryReset))
+        reset?;
+
+        Ok(broadcast?)
     }
 
     /// Emit the boot events, once per process lifetime: the
@@ -516,7 +519,7 @@ where
             self.emit_boot_events_once();
 
             let mut timeouts = pin!(self.run_timeout_checks());
-            let mut handler = pin!(self.handler.run(self));
+            let mut handler = pin!(async { Ok(self.handler.run(self).await?) });
             let mut subs = pin!(self.process_subscriptions(self.matter));
 
             select3(&mut timeouts, &mut handler, &mut subs)
@@ -877,7 +880,7 @@ where
                     NonZeroU8::new(sess.get_local_fabric_idx()).ok_or(ErrorCode::Invalid)?;
                 let peer_node_id = sess.get_peer_node_id().ok_or(ErrorCode::Invalid)?;
 
-                Ok((fab_idx, peer_node_id))
+                Ok::<_, Error>((fab_idx, peer_node_id))
             })?;
 
         if !req.keep_subs()? {
@@ -917,7 +920,7 @@ where
             exchange
                 .send_with(|_, wb| {
                     SubscribeResp::write(wb, rctx.subscription().ids().id, max_int_secs)?;
-                    Ok(Some(OpCode::SubscribeResponse.into()))
+                    Ok::<_, Error>(Some(OpCode::SubscribeResponse.into()))
                 })
                 .await?;
 
@@ -982,7 +985,7 @@ where
                     NonZeroU8::new(sess.get_local_fabric_idx()).ok_or(ErrorCode::Invalid)?;
                 let peer_node_id = sess.get_peer_node_id().ok_or(ErrorCode::Invalid)?;
 
-                Ok((fabric_idx, peer_node_id))
+                Ok::<_, Error>((fabric_idx, peer_node_id))
             })?;
 
         loop {
@@ -1749,7 +1752,7 @@ where
 
     // All broadcasts share this copy of the handlers' `lifecycle` code
     #[inline(never)]
-    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), Error> {
+    fn broadcast_lifecycle(&self, op: LifecycleOp) -> Result<(), DmError> {
         self.handler.lifecycle(self, op)
     }
 }
@@ -2176,7 +2179,7 @@ where
                     list_index = Some(new_list_index);
                     attr.list_index = Some(Nullable::some(new_list_index));
                 }
-                Err(err) if err.code() == ErrorCode::NoSpace => {
+                Err(err) if err.code() == DmErrorCode::TlvNoSpace => {
                     debug!("<<< No TX space, chunking >>>");
                     if !self
                         .send(ReportDataChunkState::ChunkingAttributes, false, wb)
@@ -2185,7 +2188,9 @@ where
                         return Ok(false);
                     }
                 }
-                Err(err) if err.code() == ErrorCode::ConstraintError => break, // Got to the end of the array
+                // Got to the end of the array
+                // TODO: Do not take a TLV error for the end
+                Err(err) if ErrorCode::from(err.code()) == ErrorCode::ConstraintError => break,
                 Err(err) => Err(err)?,
             }
         }
@@ -2428,7 +2433,9 @@ where
         self.invoker
             .exchange()
             .send(OpCode::WriteResponse, wb.as_slice())
-            .await
+            .await?;
+
+        Ok(())
     }
 }
 
@@ -2521,7 +2528,7 @@ where
                                 group_id,
                             } = sess.get_session_mode()
                             else {
-                                return Ok(None);
+                                return Ok::<_, DmError>(None);
                             };
 
                             if *fab_idx != mode.fab_idx {

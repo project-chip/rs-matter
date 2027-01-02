@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -36,6 +36,7 @@ use rs_matter_dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter_dm::networks::eth::EthNetwork;
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm_core::persist::MemKvBlobStore;
+use rs_matter_dm_core::DmError;
 use rs_matter_dm_core::{
     Async, AttrChangeNotifier, Cluster, Dataver, EmptyHandler, Endpoint, Node, Privilege,
     ReadContext,
@@ -56,7 +57,7 @@ use rs_matter_stack::net::{NetSocket, NetStack};
 use rs_matter_stack::{MatterStack, Options};
 use rs_matter_tlv::{FromTLV, Nullable};
 use rs_matter_transport::exchange::Exchange;
-use rs_matter_transport::network::{Address, NetworkReceive, NetworkSend, NoNetwork};
+use rs_matter_transport::network::{Address, NetworkError, NetworkReceive, NetworkSend, NoNetwork};
 use rs_matter_transport::session::{NocCatIds, ReservedSession, SessionMode};
 use rs_matter_transport::MatterBuffers;
 use rs_matter_utils::error::Error;
@@ -307,15 +308,15 @@ impl temperature_measurement::ClusterHandler for &Sensor {
         self.dataver.changed();
     }
 
-    fn measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+    fn measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, DmError> {
         Ok(Nullable::some(*self.value.lock().unwrap()))
     }
 
-    fn min_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+    fn min_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn max_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, Error> {
+    fn max_measured_value(&self, _ctx: impl ReadContext) -> Result<Nullable<i16>, DmError> {
         Ok(Nullable::none())
     }
 }
@@ -361,7 +362,7 @@ struct Pipe {
 struct PipeEnd<'a>(&'a Pipe);
 
 impl NetworkSend for PipeEnd<'_> {
-    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         self.0.packets.lock().unwrap().push_back(data.to_vec());
         self.0.sent.notify();
         Ok(())
@@ -369,14 +370,14 @@ impl NetworkSend for PipeEnd<'_> {
 }
 
 impl NetworkReceive for PipeEnd<'_> {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         while self.0.packets.lock().unwrap().is_empty() {
             self.0.sent.wait().await;
         }
         Ok(())
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         self.wait_available().await?;
         let packet = self.0.packets.lock().unwrap().pop_front().unwrap();
         buffer[..packet.len()].copy_from_slice(&packet);
@@ -429,7 +430,7 @@ impl NetSocket for PipeSocket<'_> {
 struct FakeNetif;
 
 impl NetifDiag for FakeNetif {
-    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), Error>) -> Result<(), Error> {
+    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
         f(&NetifInfo {
             name: "fake0",
             operational: true,

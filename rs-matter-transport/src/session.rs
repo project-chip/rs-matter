@@ -24,10 +24,12 @@ use rand_core::Rng;
 
 use crate::crypto::{
     canon, CanonAeadKey, CanonAeadKeyRef, CanonPkcSharedSecret, CanonPkcSharedSecretRef, Crypto,
-    CryptoSensitive, Kdf,
+    CryptoError, CryptoSensitive, Kdf,
 };
 use crate::dm::NodeId;
-use crate::error::{Error, ErrorCode};
+#[cfg(feature = "groups")]
+use crate::error::PacketErrorCode;
+use crate::error::{PacketError, RxError, TransportError, TransportErrorCode};
 use crate::exchange::ExchangeId;
 #[cfg(feature = "groups")]
 use crate::fabric::Fabrics;
@@ -626,7 +628,7 @@ impl Session {
     }
 
     /// How long to wait for the peer's answer on this session before giving up
-    /// with [`ErrorCode::RxTimeout`].
+    /// with [`TransportErrorCode::RxTimeout`].
     ///
     /// Mirrors the CHIP SDK's `Session::ComputeRoundTripTimeout`, which is a sum
     /// of three terms rather than a single scaled backoff step:
@@ -679,18 +681,18 @@ impl Session {
         }
     }
 
-    pub fn upgrade_fabric_idx(&mut self, fabric_idx: NonZeroU8) -> Result<(), Error> {
+    pub fn upgrade_fabric_idx(&mut self, fabric_idx: NonZeroU8) -> Result<(), TransportError> {
         if let SessionMode::Pase { fab_idx } = &mut self.mode {
             if *fab_idx == 0 {
                 *fab_idx = fabric_idx.get();
             } else {
                 // Upgrading a PASE session can happen only once
-                Err(ErrorCode::Invalid)?;
+                Err(TransportErrorCode::InvalidState)?;
             }
         } else {
             // CASE sessions are not upgradeable, as per spec
             // And for plain text sessions - we shoudn't even get here in the first place
-            Err(ErrorCode::Invalid)?;
+            Err(TransportErrorCode::InvalidState)?;
         }
 
         Ok(())
@@ -704,7 +706,7 @@ impl Session {
         &mut self,
         rx_peer: &Address,
         rx_header: &PacketHdr,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, RxError> {
         self.post_recv_undoable(rx_peer, rx_header, &mut None)
     }
 
@@ -718,7 +720,7 @@ impl Session {
         rx_peer: &Address,
         rx_header: &PacketHdr,
         undo: &mut Option<RxCtrState>,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, RxError> {
         *undo = rx_header
             .proto
             .is_reliable()
@@ -728,7 +730,7 @@ impl Session {
             .rx_ctr_state
             .post_recv(rx_header.plain.ctr, self.is_encrypted(), false)
         {
-            Err(ErrorCode::Duplicate)?;
+            return Err(RxError::Duplicate);
         }
 
         // Reply to wherever the peer now sends from (see `is_rx_peer`). Only
@@ -771,7 +773,7 @@ impl Session {
                 // Do not create a new exchange if the peer is not an initiator, or if
                 // the packet is NOT a candidate for a new exchange
                 // (i.e. it is a standalone ACK or a SC status response)
-                Err(ErrorCode::NoExchange)?;
+                return Err(RxError::NoExchange);
             }
 
             if self.is_expired() {
@@ -779,7 +781,7 @@ impl Session {
                 // here keeps a request from running through ACL checks against a
                 // removed fabric; the caller drops it, as it does a message on a
                 // session we don't have.
-                Err(ErrorCode::NoSession)?;
+                return Err(RxError::NoSession);
             }
 
             if let Some(exch_index) =
@@ -792,7 +794,7 @@ impl Session {
 
                 Ok(true)
             } else {
-                Err(ErrorCode::NoSpaceExchanges)?
+                Err(RxError::NoSpaceExchanges)
             }
         }
     }
@@ -861,7 +863,7 @@ impl Session {
         &mut self,
         exch_index: Option<usize>,
         tx_header: &mut PacketHdr,
-    ) -> Result<(Address, bool), Error> {
+    ) -> Result<(Address, bool), TransportError> {
         let (peer, retransmission, numbered) = self.pre_send_queued(exch_index, tx_header)?;
 
         if !numbered {
@@ -908,7 +910,7 @@ impl Session {
         &mut self,
         exch_index: Option<usize>,
         tx_header: &mut PacketHdr,
-    ) -> Result<(Address, bool, bool), Error> {
+    ) -> Result<(Address, bool, bool), TransportError> {
         let ctr = if let Some(exchange_index) = exch_index {
             let exchange = unwrap!(self.exchanges[exchange_index].as_mut());
             exchange
@@ -916,7 +918,11 @@ impl Session {
                 .retrans
                 .as_ref()
                 // A retransmission: the message was numbered when it was first sent
-                .map(|retrans| retrans.get_msg_ctr().ok_or(ErrorCode::InvalidState))
+                .map(|retrans| {
+                    retrans
+                        .get_msg_ctr()
+                        .ok_or(TransportErrorCode::InvalidState)
+                })
                 .transpose()?
         } else {
             None
@@ -957,12 +963,12 @@ impl Session {
             // covering it durable before this send could happen.
             #[cfg(feature = "groups")]
             {
-                Some(group_data_ctr.ok_or(ErrorCode::InvalidState)?)
+                Some(group_data_ctr.ok_or(TransportErrorCode::InvalidState)?)
             }
             // Group sessions are never created without the `groups` feature.
             #[cfg(not(feature = "groups"))]
             {
-                Err(ErrorCode::InvalidState)?
+                Err(TransportErrorCode::InvalidState)?
             }
         } else {
             None
@@ -1025,10 +1031,8 @@ impl Session {
                 retry_interval_ms,
             );
 
-            if matches!(
-                result.as_ref().map_err(Error::code),
-                Err(ErrorCode::TxTimeout)
-            ) && matches!(self.mode, SessionMode::Case { .. })
+            if matches!(&result, Err(e) if e.code() == TransportErrorCode::TxTimeout)
+                && matches!(self.mode, SessionMode::Case { .. })
                 && self.state == SessionState::Active
             {
                 // The peer never acknowledged, which is the strongest evidence we
@@ -1073,7 +1077,7 @@ impl Session {
         crypto: C,
         rx_header: &mut PacketHdr,
         mut pb: ParseBuf,
-    ) -> Result<(usize, usize), Error> {
+    ) -> Result<(usize, usize), PacketError> {
         rx_header.decode_remaining(
             crypto,
             self.get_dec_key(),
@@ -1091,7 +1095,7 @@ impl Session {
         crypto: C,
         tx: &PacketHdr,
         wb: &mut WriteBuf,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PacketError> {
         tx.encode(crypto, self.get_enc_key(), self.local_nodeid, wb)
     }
 
@@ -1212,9 +1216,14 @@ pub struct ReservedSession<'a> {
 }
 
 impl<'a> ReservedSession<'a> {
-    pub fn reserve_now<C: Crypto>(transport: &'a Transport, crypto: C) -> Result<Self, Error> {
+    pub fn reserve_now<C: Crypto>(
+        transport: &'a Transport,
+        crypto: C,
+    ) -> Result<Self, TransportError> {
         transport.with_sessions(|sessions| {
-            let mut rand = crypto.weak_rand()?;
+            let mut rand = crypto
+                .weak_rand()
+                .map_err(|e| e.convert(TransportErrorCode::Crypto))?;
 
             let id = sessions
                 .add(rand.next_u32(), true, Address::new(), None)?
@@ -1231,7 +1240,7 @@ impl<'a> ReservedSession<'a> {
     pub async fn reserve<C: Crypto>(
         transport: &'a Transport,
         crypto: C,
-    ) -> Result<ReservedSession<'a>, Error> {
+    ) -> Result<ReservedSession<'a>, TransportError> {
         let session = Self::reserve_now(transport, &crypto);
 
         if let Ok(session) = session {
@@ -1261,7 +1270,7 @@ impl<'a> ReservedSession<'a> {
         enc_key: Option<CanonAeadKeyRef<'_>>,
         att_challenge: Option<AttChallengeRef<'_>>,
         shared_secret: Option<CanonPkcSharedSecretRef<'_>>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), TransportError> {
         self.transport.with_sessions(|sessions| {
             self.update_with_sessions(
                 sessions,
@@ -1293,8 +1302,8 @@ impl<'a> ReservedSession<'a> {
         enc_key: Option<CanonAeadKeyRef<'_>>,
         att_challenge: Option<AttChallengeRef<'_>>,
         shared_secret: Option<CanonPkcSharedSecretRef<'_>>,
-    ) -> Result<(), Error> {
-        let session = sessions.get(self.id).ok_or(ErrorCode::NoSession)?;
+    ) -> Result<(), TransportError> {
+        let session = sessions.get(self.id).ok_or(TransportErrorCode::NoSession)?;
 
         session.local_nodeid = local_nodeid;
         session.peer_nodeid = Some(peer_nodeid);
@@ -1333,9 +1342,9 @@ impl<'a> ReservedSession<'a> {
     pub(crate) fn set_peer_session_params(
         &mut self,
         params: &SessionParameters,
-    ) -> Result<(), Error> {
+    ) -> Result<(), TransportError> {
         self.transport.with_sessions(|sessions| {
-            let session = sessions.get(self.id).ok_or(ErrorCode::NoSession)?;
+            let session = sessions.get(self.id).ok_or(TransportErrorCode::NoSession)?;
             session.set_peer_session_params(params);
             Ok(())
         })
@@ -1343,7 +1352,7 @@ impl<'a> ReservedSession<'a> {
 
     /// Set the peer's MRP parameters on a session established by other means
     /// than a CASE / PASE handshake, which would otherwise carry them.
-    pub fn set_peer_mrp_params(&mut self, params: &PeerMrpParams) -> Result<(), Error> {
+    pub fn set_peer_mrp_params(&mut self, params: &PeerMrpParams) -> Result<(), TransportError> {
         self.set_peer_session_params(&params.into())
     }
 
@@ -1357,14 +1366,14 @@ impl<'a> ReservedSession<'a> {
         &mut self,
         exchange_id: ExchangeId,
         params: &SessionParameters,
-    ) -> Result<(), Error> {
+    ) -> Result<(), TransportError> {
         self.transport.with_sessions(|sessions| {
             let handshake = sessions
                 .get(exchange_id.session_id())
-                .ok_or(ErrorCode::NoSession)?;
+                .ok_or(TransportErrorCode::NoSession)?;
             handshake.set_peer_session_params(params);
 
-            let session = sessions.get(self.id).ok_or(ErrorCode::NoSession)?;
+            let session = sessions.get(self.id).ok_or(TransportErrorCode::NoSession)?;
             session.set_peer_session_params(params);
 
             Ok(())
@@ -1554,7 +1563,7 @@ impl Sessions {
     /// So does a key that cannot be loaded, at a small risk of repeating a value
     /// the previous run used with the same group keys: the counter wraps within
     /// its whole range, so no value is certain to be past the previous run's.
-    pub fn load_persist<S: KvBlobStoreAccess>(&mut self, kv: S) -> Result<(), Error> {
+    pub fn load_persist<S: KvBlobStoreAccess>(&mut self, kv: S) -> Result<(), PersistError> {
         let boundary = Persist::new(kv).load(GROUP_DATA_COUNTER_KEY, |data| {
             Ok::<_, PersistError>(u32::from_le_bytes(
                 data.try_into()
@@ -1580,7 +1589,7 @@ impl Sessions {
         &mut self,
         mut store: S,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         self.global_group_data_ctr = 0;
         self.group_data_ctr_boundary = 0;
 
@@ -1596,7 +1605,7 @@ impl Sessions {
     pub fn get_or_init_global_group_data_ctr<C: Crypto>(
         &mut self,
         crypto: C,
-    ) -> Result<u32, Error> {
+    ) -> Result<u32, CryptoError> {
         if self.global_group_data_ctr == 0 {
             // Draw once and fall back to 1 in the (astronomically
             // unlikely) all-zero case; peers ignore a `MsgCounterSyncRsp`
@@ -1646,7 +1655,7 @@ impl Sessions {
     pub fn reserve_global_group_data_ctr<C: Crypto>(
         &mut self,
         crypto: C,
-    ) -> Result<(u32, Option<u32>), Error> {
+    ) -> Result<(u32, Option<u32>), CryptoError> {
         // First use: seed the counter at random.
         self.get_or_init_global_group_data_ctr(crypto)?;
 
@@ -1689,11 +1698,13 @@ impl Sessions {
         fabrics: &Fabrics,
         fab_idx: NonZeroU8,
         group_id: u16,
-    ) -> Result<&mut Session, Error> {
+    ) -> Result<&mut Session, TransportError> {
         use crate::fabric::MulticastAddrPolicy;
         use crate::network::{SocketAddr, SocketAddrV6};
 
-        let fabric = fabrics.fabric(fab_idx)?;
+        let fabric = fabrics
+            .fabric(fab_idx)
+            .map_err(|e| e.convert(TransportErrorCode::NotFound))?;
 
         // The group's security material: the first key set mapped to the
         // group, with its active epoch key.
@@ -1701,25 +1712,28 @@ impl Sessions {
             .groups()
             .key_map_iter()
             .find(|entry| entry.group_id == group_id)
-            .ok_or(ErrorCode::NotFound)?;
+            .ok_or(TransportErrorCode::NotFound)?;
         let key_set = fabric
             .groups()
             .key_set_get(map_entry.group_key_set_id)
-            .ok_or(ErrorCode::NotFound)?;
+            .ok_or(TransportErrorCode::NotFound)?;
         let epoch_key_entry = key_set
             .epoch_keys
             .iter()
             .max_by_key(|entry| entry.epoch_start_time)
-            .ok_or(ErrorCode::NotFound)?;
+            .ok_or(TransportErrorCode::NotFound)?;
 
         let mut derived = KeySet::new();
-        derived.update(
-            &crypto,
-            epoch_key_entry.epoch_key.reference(),
-            &fabric.compressed_fabric_id(),
-        )?;
+        derived
+            .update(
+                &crypto,
+                epoch_key_entry.epoch_key.reference(),
+                &fabric.compressed_fabric_id(),
+            )
+            .map_err(|e| e.convert(TransportErrorCode::Crypto))?;
         let op_key = derived.op_key();
-        let session_id = derive_group_session_id(&crypto, op_key)?;
+        let session_id = derive_group_session_id(&crypto, op_key)
+            .map_err(|e| e.convert(TransportErrorCode::Crypto))?;
 
         // Destination: the group's multicast address, per its policy. A
         // group the sender is no member of (a sender-only role) has no
@@ -1744,7 +1758,8 @@ impl Sessions {
         let fabric_node_id = fabric.node_id();
 
         // Seed the global data counter while we hold a crypto instance.
-        self.get_or_init_global_group_data_ctr(&crypto)?;
+        self.get_or_init_global_group_data_ctr(&crypto)
+            .map_err(|e| e.convert(TransportErrorCode::Crypto))?;
 
         // Reuse a previously-created TX session for this group: same mode
         // and the multicast peer address (RX-created group sessions carry
@@ -1768,7 +1783,9 @@ impl Sessions {
             return Ok(session);
         }
 
-        let mut rand = crypto.weak_rand()?;
+        let mut rand = crypto
+            .weak_rand()
+            .map_err(|e| e.convert(TransportErrorCode::Crypto))?;
 
         let session = match self.add(rand.next_u32(), false, peer, None) {
             Ok(session) => session,
@@ -1780,7 +1797,7 @@ impl Sessions {
                     self.remove(lru_id);
                     self.add(rand.next_u32(), false, peer, None)?
                 } else {
-                    return Err(ErrorCode::NoSpaceSessions.into());
+                    return Err(TransportErrorCode::ResourceExhausted.into());
                 }
             }
         };
@@ -1829,19 +1846,19 @@ impl Sessions {
         crypto: C,
         fabrics: &Fabrics,
         packet: &mut Packet<N>,
-    ) -> Result<(&mut Session, (usize, usize)), Error> {
+    ) -> Result<(&mut Session, (usize, usize)), RxError> {
         let src_nodeid = packet
             .header
             .plain
             .get_src_nodeid()
-            .ok_or(ErrorCode::InvalidData)?;
+            .ok_or_else(|| PacketError::new(PacketErrorCode::Invalid))?;
         // Either DSIZ = 2 (groupcast) or DSIZ = 1 (unicast to us, MCSP-style).
         // Anything else is malformed.
         let dst_group_id = packet.header.plain.get_dst_groupcast_nodeid();
         let dst_unicast_nodeid = packet.header.plain.get_dst_unicast_nodeid();
 
         if dst_group_id.is_none() && dst_unicast_nodeid.is_none() {
-            return Err(ErrorCode::InvalidData.into());
+            return Err(PacketError::new(PacketErrorCode::Invalid).into());
         }
 
         let expected_sess_id = packet.header.plain.sess_id;
@@ -1868,7 +1885,7 @@ impl Sessions {
         let mut saved_msg = [0u8; 1280];
 
         if msg_len > saved_msg.len() {
-            return Err(ErrorCode::BufferTooSmall.into());
+            return Err(PacketError::new(PacketErrorCode::BufferTooSmall).into());
         }
 
         saved_msg[..msg_len].copy_from_slice(&packet.buf[packet.payload_start..]);
@@ -2000,7 +2017,7 @@ impl Sessions {
         }
 
         // `NoSession` = no candidate key was available for this message;
-        // `InvalidSignature` = candidate key(s) matched the group session ID
+        // `NotAuthenticated` = candidate key(s) matched the group session ID
         // but none authenticated the message. The distinction feeds the
         // `GroupcastTesting` event's result field (`NoAvailableKey` vs
         // `FailedAuth`).
@@ -2011,9 +2028,9 @@ impl Sessions {
             op_key,
             payload_range,
         } = group_key_found.ok_or(if key_attempted {
-            ErrorCode::InvalidSignature
+            RxError::NotAuthenticated
         } else {
-            ErrorCode::NoSession
+            RxError::NoSession
         })?;
 
         // Read again: decrypting revealed them if they were obfuscated
@@ -2021,7 +2038,7 @@ impl Sessions {
             .header
             .plain
             .get_src_nodeid()
-            .ok_or(ErrorCode::InvalidData)?;
+            .ok_or_else(|| PacketError::new(PacketErrorCode::Invalid))?;
         let msg_ctr = packet.header.plain.ctr;
 
         // Only data messages participate in this dedup: control
@@ -2037,7 +2054,7 @@ impl Sessions {
                 msg_ctr, src_nodeid, fab_idx
             );
 
-            return Err(ErrorCode::Duplicate.into());
+            return Err(RxError::Duplicate);
         }
 
         // Create ephemeral group session
@@ -2052,9 +2069,10 @@ impl Sessions {
                 if let Some(lru_id) = self.get_non_case_session_for_eviction().map(|sess| sess.id) {
                     debug!("Group: Evicting session {} to make room", lru_id);
                     self.remove(lru_id);
-                    self.add(rand.next_u32(), false, peer, Some(src_nodeid))?
+                    self.add(rand.next_u32(), false, peer, Some(src_nodeid))
+                        .map_err(|_| RxError::NoSpaceSessions)?
                 } else {
-                    return Err(ErrorCode::NoSpaceSessions.into());
+                    return Err(RxError::NoSpaceSessions);
                 }
             }
         };
@@ -2161,7 +2179,7 @@ impl Sessions {
         next_sess_id
     }
 
-    pub fn get_next_exch_id<C: Crypto>(&mut self, crypto: C) -> Result<u16, Error> {
+    pub fn get_next_exch_id<C: Crypto>(&mut self, crypto: C) -> Result<u16, TransportError> {
         if self.next_exch_id == 0 {
             // Per the Matter Core spec, the first exchange ID of an initiator
             // node must be a random integer, with all subsequent ones
@@ -2170,7 +2188,10 @@ impl Sessions {
             //
             // `0` is unambiguous as the "not seeded yet" sentinel, because the
             // counter below never assumes that value.
-            let candidate = crypto.rand()?.next_u32() as u16;
+            let mut rand = crypto
+                .rand()
+                .map_err(|e| e.convert(TransportErrorCode::Crypto))?;
+            let candidate = rand.next_u32() as u16;
             self.next_exch_id = if candidate == 0 { 1 } else { candidate };
         }
 
@@ -2290,7 +2311,7 @@ impl Sessions {
         reserved: bool,
         peer_addr: Address,
         peer_nodeid: Option<u64>,
-    ) -> Result<&mut Session, Error> {
+    ) -> Result<&mut Session, TransportError> {
         let session_id = self.next_sess_unique_id;
 
         self.next_sess_unique_id += 1;
@@ -2313,8 +2334,8 @@ impl Sessions {
         );
 
         self.sessions
-            .push_init(session.into_fallible::<Error>(), || {
-                ErrorCode::NoSpaceSessions.into()
+            .push_init(session.into_fallible::<TransportError>(), || {
+                TransportErrorCode::ResourceExhausted.into()
             })?;
 
         Ok(unwrap!(self.sessions.last_mut()))
@@ -2591,15 +2612,14 @@ impl fmt::Display for Sessions {
 pub fn derive_group_session_id<C: Crypto>(
     crypto: C,
     op_key: CanonAeadKeyRef<'_>,
-) -> Result<u16, Error> {
+) -> Result<u16, CryptoError> {
     const GRP_KEY_HASH_INFO: &[u8] = b"GroupKeyHash";
 
     let mut hash = CryptoSensitive::<2>::new();
 
     crypto
         .kdf()?
-        .expand(&[], op_key, GRP_KEY_HASH_INFO, &mut hash)
-        .map_err(|_| ErrorCode::InvalidData)?;
+        .expand(&[], op_key, GRP_KEY_HASH_INFO, &mut hash)?;
 
     let bytes = hash.access();
     Ok(((bytes[0] as u16) << 8) | (bytes[1] as u16))
@@ -3018,7 +3038,7 @@ mod tests {
         }
 
         let err = unwrap!(sm.add(0, false, Address::default(), None).err());
-        assert_eq!(err.code(), ErrorCode::NoSpaceSessions);
+        assert_eq!(err.code(), TransportErrorCode::ResourceExhausted);
         assert_eq!(sm.iter().count(), MAX_SESSIONS);
 
         assert!(sm.remove(u32::MAX).is_none());
@@ -3364,17 +3384,17 @@ mod tests {
         rx.proto.proto_opcode = sc::OpCode::StatusReport as u8;
 
         assert!(!sess.is_peer_active());
-        assert_eq!(
-            unwrap!(sess.post_recv(&Address::default(), &rx).err()).code(),
-            ErrorCode::NoExchange
-        );
+        assert!(matches!(
+            sess.post_recv(&Address::default(), &rx),
+            Err(RxError::NoExchange)
+        ));
         assert!(sess.is_peer_active());
 
         sess.peer_active_until = Instant::MIN;
-        assert_eq!(
-            unwrap!(sess.post_recv(&Address::default(), &rx).err()).code(),
-            ErrorCode::Duplicate
-        );
+        assert!(matches!(
+            sess.post_recv(&Address::default(), &rx),
+            Err(RxError::Duplicate)
+        ));
         assert!(!sess.is_peer_active());
     }
 
@@ -3424,7 +3444,7 @@ mod tests {
         assert_eq!(sess.get_local_fabric_idx(), 3);
         assert_eq!(
             unwrap!(sess.upgrade_fabric_idx(fab(4)).err()).code(),
-            ErrorCode::Invalid
+            TransportErrorCode::InvalidState
         );
         assert_eq!(sess.get_local_fabric_idx(), 3);
 
@@ -3434,14 +3454,14 @@ mod tests {
         };
         assert_eq!(
             unwrap!(sess.upgrade_fabric_idx(fab(2)).err()).code(),
-            ErrorCode::Invalid
+            TransportErrorCode::InvalidState
         );
         assert_eq!(sess.get_local_fabric_idx(), 1);
 
         sess.mode = SessionMode::PlainText;
         assert_eq!(
             unwrap!(sess.upgrade_fabric_idx(fab(2)).err()).code(),
-            ErrorCode::Invalid
+            TransportErrorCode::InvalidState
         );
         assert_eq!(sess.get_local_fabric_idx(), 0);
     }
@@ -3755,10 +3775,10 @@ mod tests {
         assert!(unwrap!(sess.post_recv(&udp(5541), &rx)));
         assert_eq!(sess.get_peer_addr(), udp(5541));
 
-        assert_eq!(
-            unwrap!(sess.post_recv(&udp(5542), &rx).err()).code(),
-            ErrorCode::Duplicate
-        );
+        assert!(matches!(
+            sess.post_recv(&udp(5542), &rx),
+            Err(RxError::Duplicate)
+        ));
         assert_eq!(sess.get_peer_addr(), udp(5541));
     }
 
@@ -3884,10 +3904,10 @@ mod tests {
         assert!(exch.mrp.is_ack_pending());
 
         // The same counter again is a duplicate ...
-        assert_eq!(
-            unwrap!(sess.post_recv(&Address::default(), &rx).err()).code(),
-            ErrorCode::Duplicate
-        );
+        assert!(matches!(
+            sess.post_recv(&Address::default(), &rx),
+            Err(RxError::Duplicate)
+        ));
 
         // ... a new counter on the same exchange joins it.
         rx.plain.ctr = 2;
@@ -3898,28 +3918,28 @@ mod tests {
         rx.plain.ctr = 3;
         rx.proto.exch_id = 8;
         rx.proto.unset_initiator();
-        assert_eq!(
-            unwrap!(sess.post_recv(&Address::default(), &rx).err()).code(),
-            ErrorCode::NoExchange
-        );
+        assert!(matches!(
+            sess.post_recv(&Address::default(), &rx),
+            Err(RxError::NoExchange)
+        ));
 
         // Nor does a standalone ACK, even from an initiator.
         rx.plain.ctr = 4;
         rx.proto.set_initiator();
         rx.proto.proto_opcode = sc::OpCode::MRPStandAloneAck as u8;
-        assert_eq!(
-            unwrap!(sess.post_recv(&Address::default(), &rx).err()).code(),
-            ErrorCode::NoExchange
-        );
+        assert!(matches!(
+            sess.post_recv(&Address::default(), &rx),
+            Err(RxError::NoExchange)
+        ));
 
         // An expired session refuses new exchanges but keeps serving old ones.
         sess.state = SessionState::Expired;
         rx.plain.ctr = 5;
         rx.proto.proto_opcode = sc::OpCode::PBKDFParamRequest as u8;
-        assert_eq!(
-            unwrap!(sess.post_recv(&Address::default(), &rx).err()).code(),
-            ErrorCode::NoSession
-        );
+        assert!(matches!(
+            sess.post_recv(&Address::default(), &rx),
+            Err(RxError::NoSession)
+        ));
         rx.plain.ctr = 6;
         rx.proto.exch_id = 7;
         assert!(!unwrap!(sess.post_recv(&Address::default(), &rx)));
@@ -3948,10 +3968,10 @@ mod tests {
         rx.proto.exch_id = 7;
         rx.proto.proto_id = PROTO_ID_SECURE_CHANNEL;
         rx.proto.proto_opcode = sc::OpCode::StatusReport as u8;
-        assert_eq!(
-            unwrap!(sess.post_recv(&Address::default(), &rx).err()).code(),
-            ErrorCode::NoExchange
-        );
+        assert!(matches!(
+            sess.post_recv(&Address::default(), &rx),
+            Err(RxError::NoExchange)
+        ));
 
         // One of our messages runs out of retransmissions.
         unwrap!(sess.add_exch(2, Role::Initiator(InitiatorState::Owned)));
@@ -3960,7 +3980,7 @@ mod tests {
         tx.proto.set_reliable();
 
         let err = unwrap!((0..10).find_map(|_| sess.pre_send(Some(0), &mut tx).err()));
-        assert_eq!(err.code(), ErrorCode::TxTimeout);
+        assert_eq!(err.code(), TransportErrorCode::TxTimeout);
         assert!(sess.is_defunct());
         assert!(!sess.is_expired());
 
@@ -3969,10 +3989,10 @@ mod tests {
 
         // A duplicate does not show that the peer still has the session...
         let sess = unwrap!(sm.get(id));
-        assert_eq!(
-            unwrap!(sess.post_recv(&Address::default(), &rx).err()).code(),
-            ErrorCode::Duplicate
-        );
+        assert!(matches!(
+            sess.post_recv(&Address::default(), &rx),
+            Err(RxError::Duplicate)
+        ));
         assert!(sess.is_defunct());
 
         // ...a fresh message does: it opens its exchange, and revives the session.

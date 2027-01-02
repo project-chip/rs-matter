@@ -74,11 +74,12 @@ use rs_matter::dm::devices::{DEV_TYPE_CAMERA, DEV_TYPE_POWER_SOURCE, DEV_TYPE_RO
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{
-    ArrayAttributeRead, Async, Cluster, DataModel, Dataver, Endpoint, InvokeContext, Node,
+    ArrayAttributeRead, Async, Cluster, DataModel, Dataver, DmError, Endpoint, InvokeContext, Node,
     ReadContext, WriteContext,
 };
-use rs_matter::error::{Error, ErrorCode};
+use rs_matter::error::Error;
 use rs_matter::im::FabricIndex;
+use rs_matter::im::ImStatusErrorCode;
 use rs_matter::im::InteractionModel;
 use rs_matter::im::InteractionModelState;
 use rs_matter::pairing::qr::QrTextType;
@@ -291,7 +292,7 @@ impl ChimeClusterHandler for ChimeHandler {
             ChimeSoundStructArrayBuilder<P>,
             chime_decl::ChimeSoundStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(b) => {
                 let item_b = b.push()?;
@@ -299,7 +300,7 @@ impl ChimeClusterHandler for ChimeHandler {
             }
             ArrayAttributeRead::ReadOne(idx, b) => {
                 if idx != 0 {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 }
                 Ok(b.chime_id(0)?.name("Default")?.end()?)
             }
@@ -307,20 +308,20 @@ impl ChimeClusterHandler for ChimeHandler {
         }
     }
 
-    fn selected_chime(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn selected_chime(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.selected)
     }
 
-    fn enabled(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    fn enabled(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         Ok(self.enabled)
     }
 
-    fn set_selected_chime(&self, _ctx: impl WriteContext, _value: u8) -> Result<(), Error> {
+    fn set_selected_chime(&self, _ctx: impl WriteContext, _value: u8) -> Result<(), DmError> {
         // Read-only in stub; spec allows writes but we treat as no-op
         Ok(())
     }
 
-    fn set_enabled(&self, _ctx: impl WriteContext, _value: bool) -> Result<(), Error> {
+    fn set_enabled(&self, _ctx: impl WriteContext, _value: bool) -> Result<(), DmError> {
         Ok(())
     }
 
@@ -328,7 +329,7 @@ impl ChimeClusterHandler for ChimeHandler {
         &self,
         _ctx: impl InvokeContext,
         _request: PlayChimeSoundRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         Ok(())
     }
 }
@@ -608,7 +609,7 @@ fn main() -> Result<(), Error> {
     let mut mdns = pin!(mdns::run_mdns(matter, &crypto));
     let mut transport = pin!(rs_matter::utils::futures::select(
         matter.run(&crypto, &mut net_send, &mut net_recv, &mut net_multicast),
-        tcp.run(),
+        async { Ok(tcp.run().await?) },
     )
     .coalesce());
 

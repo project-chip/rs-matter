@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -614,7 +614,7 @@ impl ExchangeHandler for AbortMidStreamHandler {
                     metadata: &[],
                 }
                 .write(wb)?;
-                Ok(Some(bdx::OpCode::ReceiveAccept.into()))
+                Ok::<_, Error>(Some(bdx::OpCode::ReceiveAccept.into()))
             })
             .await?;
 
@@ -626,7 +626,7 @@ impl ExchangeHandler for AbortMidStreamHandler {
                     data: b"abcd",
                 }
                 .write(wb)?;
-                Ok(Some(bdx::OpCode::Block.into()))
+                Ok::<_, Error>(Some(bdx::OpCode::Block.into()))
             })
             .await?;
 

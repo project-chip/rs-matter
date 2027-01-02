@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -79,11 +79,13 @@ use rs_matter::sc::{OpCode as ScOpCode, PROTO_ID_SECURE_CHANNEL};
 use rs_matter::tlv::{FromTLV, TLVElement, TLVTag};
 use rs_matter::transport::exchange::{Exchange, MessageMeta};
 use rs_matter::transport::network::{
-    Address, NetworkReceive, NetworkSend, NoNetwork, MAX_RX_PACKET_SIZE, MAX_TX_PACKET_SIZE,
+    Address, NetworkError, NetworkReceive, NetworkSend, NoNetwork, MAX_RX_PACKET_SIZE,
+    MAX_TX_PACKET_SIZE,
 };
 use rs_matter::transport::packet::PacketHdr;
 use rs_matter::transport::session::{NocCatIds, PeerMrpParams, ReservedSession, SessionMode};
 use rs_matter::transport::MatterBuffers;
+use rs_matter::transport::TransportErrorCode;
 use rs_matter::utils::futures::{join_array, select, select3, Coalesce, Either, Either3};
 use rs_matter::utils::storage::{self, ParseBuf, WriteBuf};
 use rs_matter::utils::sync::blocking::raw::MatterRawMutex;
@@ -277,7 +279,7 @@ impl<const N: usize> LossySend<'_, N> {
 }
 
 impl<const N: usize> NetworkSend for LossySend<'_, N> {
-    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         let standalone_ack = self.stats.record(data);
 
         let mode = self.stats.mode.get();
@@ -308,13 +310,13 @@ impl<const N: usize> NetworkSend for LossySend<'_, N> {
 struct PipeRecv<'a, const N: usize>(Receiver<'a, MatterRawMutex, storage::Vec<u8, N>>);
 
 impl<const N: usize> NetworkReceive for PipeRecv<'_, N> {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         self.0.receive().await;
 
         Ok(())
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         let slot = self.0.receive().await;
 
         let len = slot.len();
@@ -480,7 +482,7 @@ async fn run_im_test<T: E2eTest>(exchange: &mut Exchange<'_>, test: &T) -> Resul
         .send_with(|_, wb| {
             let meta = test.fill_input(wb)?;
 
-            Ok(Some(meta))
+            Ok::<_, Error>(Some(meta))
         })
         .await?;
 
@@ -508,7 +510,8 @@ async fn read_att1(exchange: &mut Exchange<'_>) -> Result<(), Error> {
     let read_expected = [attr_data_path!(ep0_att1, Some(&0x1234u16))];
 
     run_im_test(exchange, &TLVTest::read_attrs(&read_input, &read_expected)).await?;
-    exchange.acknowledge().await
+
+    Ok(exchange.acknowledge().await?)
 }
 
 /// One lossless request/response before the loss policy is switched on.
@@ -731,7 +734,7 @@ struct CountingSend<'a, const N: usize> {
 }
 
 impl<const N: usize> NetworkSend for CountingSend<'_, N> {
-    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         self.count.set(self.count.get() + 1);
 
         let mut slot = self.pipe.send().await;
@@ -1156,7 +1159,9 @@ impl ExchangeHandler for AnsweringHandler {
                 ),
                 &[0x15, 0x18], // An empty TLV structure
             )
-            .await
+            .await?;
+
+        Ok(())
     }
 }
 
@@ -1195,7 +1200,7 @@ fn test_requests_beyond_the_handlers_are_retransmitted() {
             let opcode = exchange.recv().await?.meta().proto_opcode;
             assert_eq!(opcode, OpCode::StatusResponse as u8);
 
-            exchange.acknowledge().await
+            Ok(exchange.acknowledge().await?)
         };
 
         let start = Instant::now();
@@ -1278,13 +1283,13 @@ fn post(inbox: &Inbox, from: Address, data: &[u8]) {
 struct InboxRecv<'a>(&'a Inbox);
 
 impl NetworkReceive for InboxRecv<'_> {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         self.0.ready_to_receive().await;
 
         Ok(())
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         let (from, datagram) = self.0.receive().await;
 
         buffer[..datagram.len()].copy_from_slice(&datagram);
@@ -1297,7 +1302,7 @@ impl NetworkReceive for InboxRecv<'_> {
 struct ToDevices<'a>(&'a [Inbox; DEVICES]);
 
 impl NetworkSend for ToDevices<'_> {
-    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], addr: Address) -> Result<(), NetworkError> {
         let index = (0..DEVICES)
             .find(|&index| device_addr(index) == addr)
             .unwrap();
@@ -1315,7 +1320,7 @@ struct ToController<'a> {
 }
 
 impl NetworkSend for ToController<'_> {
-    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         post(self.inbox, self.from, data);
 
         Ok(())
@@ -1514,7 +1519,9 @@ impl ExchangeHandler for SlowHandler {
                 ),
                 &[0x15, 0x18], // An empty TLV structure
             )
-            .await
+            .await?;
+
+        Ok(())
     }
 }
 
@@ -1622,7 +1629,7 @@ fn test_send_fails_after_max_transmissions() {
                     .await;
 
                 let err = result.expect_err("sending into a black hole should fail");
-                assert_eq!(err.code(), ErrorCode::TxTimeout);
+                assert_eq!(err.code(), TransportErrorCode::TxTimeout);
 
                 Ok(())
             },

@@ -65,9 +65,9 @@ use rs_matter::dm::devices::test::{DAC_PRIVKEY, TEST_DEV_ATT, TEST_DEV_DET};
 use rs_matter::dm::devices::{DEV_TYPE_ELECTRICAL_SENSOR, DEV_TYPE_THERMOSTAT};
 use rs_matter::dm::endpoints;
 use rs_matter::dm::networks::SysNetifs;
-use rs_matter::dm::{Async, Cluster, DataModel, Dataver, Endpoint, Node};
-use rs_matter::error::{Error, ErrorCode};
-use rs_matter::im::{InteractionModel, InteractionModelState};
+use rs_matter::dm::{Async, Cluster, DataModel, Dataver, DmError, Endpoint, Node};
+use rs_matter::error::Error;
+use rs_matter::im::{ImStatusErrorCode, InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
 use rs_matter::pairing::DiscoveryCapabilities;
 use rs_matter::respond::DefaultResponder;
@@ -937,17 +937,17 @@ impl<'a> TestEventTriggers<'a> {
 }
 
 impl GenDiag for TestEventTriggers<'_> {
-    fn test_event_triggers_enabled(&self) -> Result<bool, Error> {
+    fn test_event_triggers_enabled(&self) -> Result<bool, DmError> {
         Ok(true)
     }
 
-    fn test_event_trigger(&self, key: &[u8], trigger: u64) -> Result<(), Error> {
+    fn test_event_trigger(&self, key: &[u8], trigger: u64) -> Result<(), DmError> {
         // Matter Core spec: the command SHALL be rejected with
         // CONSTRAINT_ERROR when the EnableKey does not match the one the
         // device was configured with.
         if key != TEST_EVENT_ENABLE_KEY {
             warn!("TestEventTrigger: wrong EnableKey");
-            Err(ErrorCode::ConstraintError)?;
+            Err(ImStatusErrorCode::ConstraintError)?;
         }
 
         // Split off the endpoint the trigger is aimed at. The meters live on
@@ -957,7 +957,7 @@ impl GenDiag for TestEventTriggers<'_> {
 
         if endpoint != 0 && endpoint != THERMOSTAT_ENDPOINT {
             warn!("TestEventTrigger: no such endpoint: {}", endpoint);
-            Err(ErrorCode::InvalidCommand)?;
+            Err(ImStatusErrorCode::InvalidCommand)?;
         }
 
         match trigger & !TRIGGER_ENDPOINT_MASK {
@@ -973,11 +973,11 @@ impl GenDiag for TestEventTriggers<'_> {
             // exported-energy attribute to put it in.
             TRIGGER_FAKE_GENERATOR_3KW => {
                 warn!("TestEventTrigger: the fake generator needs the EXPE feature");
-                Err(ErrorCode::InvalidCommand)?;
+                Err(ImStatusErrorCode::InvalidCommand)?;
             }
             _ => {
                 warn!("TestEventTrigger: unknown trigger 0x{:016x}", trigger);
-                Err(ErrorCode::InvalidCommand)?;
+                Err(ImStatusErrorCode::InvalidCommand)?;
             }
         }
 

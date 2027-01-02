@@ -87,19 +87,23 @@ A step is one PR made of small commits, each reviewed on its own.
 ### Keeping flash down
 
 Each crate's error converts into the errors of the crates above it. The
-legacy `Error` never converted, so every conversion is new code. Three rules
+legacy `Error` never converted, so every conversion is new code. Four rules
 keep it small:
 
 - **Make conversions free where possible. This comes first.** Give each code
   the value of the code it converts into, as `TlvErrorCode` and
-  `PersistErrorCode` do. Then the conversion compiles to nothing. When several
-  codes convert into one, this is not possible for them; give the others the
-  values anyway.
+  `PersistErrorCode` do. Then the conversion compiles to nothing. This needs
+  codes that map one to one. When several codes convert into one, a comparison
+  stays, and values with gaps can make the code bigger, so measure it (see
+  "Flash" in the step 8c record).
 - **Keep each conversion as one copy.** A function called from generic or
   async code is copied into each caller. Mark a `From` impl, or a function
   that matches on a code, `#[inline(never)]` when this saves flash. Measure
   it. `GenCommHandler::check_armed` saved 300 bytes this way, and
   `networks_failure` in `net_comm.rs` 40.
+- **Avoid a `match` on the values of an enum with gaps**, such as
+  `ImStatusErrorCode`. It compiles to many comparisons, also when a `derive`
+  generates it. A table of pairs is smaller.
 - **Convert once, at the edge.** Where a function raises one error type from
   many `?`, convert at the end, not at each `?`. See "The cost: a wrap at the
   end of many handlers" in the step 7c record.
@@ -158,7 +162,9 @@ A crate with nothing to convert, like `respond`, is not a step.
 The order was planned again after step 7c. The steps after it were renumbered, and
 step 7d was added for the storage of `dm-core`, which `node-core` uses. Step 8b
 was split out of step 8 for the `Networks` trait of `node-core`, which
-`rs-matter-dm` implements.
+`rs-matter-dm` implements. Step 8c was split out of step 13: the cluster
+handlers return `DmError` before `im` acts on it, as the record of step 8c
+explains.
 
 | # | crate / unit | distinct vars | `ErrorCode` mentions | `pub fn` | `pub(crate) fn` | notes |
 |---|---|---|---|---|---|---|
@@ -174,11 +180,12 @@ was split out of step 8 for the `Networks` trait of `node-core`, which
 | 7d | `KvBlobStore` and `Persist` (`dm-core`) | | | | | the storage error; `node-core` and the crates above it use `Persist` |
 | 8 | `node-core` | 21 | 74 | 67 | 0 | three errors, one per module; see the record in Appendix B |
 | 8b | `Networks` (`node-core`) | | | | | the trait and its helpers; implemented in `rs-matter-dm` |
-| 9 | `transport` | 21 | 167 | 116 | 19 | the largest step before `dm` |
+| 8c | the cluster handlers (`codegen` + `rs-matter-dm`) | | | | | the handler and hook traits return `DmError`; mostly mechanical |
+| 9 | `transport` | 21 | 167 | 116 | 19 | four errors: `NetworkError` for the networks and mDNS, which never reaches an exchange, `PacketError` for the message headers, `TransportError` for the exchanges, and `ImClientError` for the IM client; see the record in Appendix B |
 | 10 | **`sc` + `bdx`** | 14 | 70 | 64 | 7 | both depend only on `transport` |
 | 11 | **`node` + `onboard`** | 9 | 25 | 26 | 4 | `onboard` depends on `node` |
 | 12 | `im` | 7 | 23 | 19 | 7 | small in mentions, but the IM starts acting on `DmError` here |
-| 13 | `dm` | 31 | 624 | 58 | 4 | largest single step; only 2 dependents |
+| 13 | `dm` | 31 | 624 | 58 | 4 | what step 8c left: the network controllers and the client code |
 | 14 | `stack` | 1 | 2 | 12 | 0 | **`StackError` is built here** — the collator |
 | — | `respond` | 0 | 0 | 4 | 0 | not a step — no `ErrorCode` usage |
 | — | `rs-matter` | 0 | 0 | 0 | 0 | not a step — re-exports `StackError` |
@@ -228,7 +235,7 @@ step of the crate whose types it emits:
 |---|---|---|
 | Struct builders (`struct_out.rs`) | TLV, and the `ImClient` closures of `im-core` | 7c |
 | `HandlerAdaptor` and the id lookups (`handler.rs`, `cluster.rs`) | `dm-core`'s `Handler` trait and lookups | 7 |
-| Per-cluster handler traits (`handler.rs`) | the cluster handlers in `rs-matter-dm` | 13 (`dm`) |
+| Per-cluster handler traits (`handler.rs`) | the cluster handlers in `rs-matter-dm` | 8c |
 | Event helpers (`event.rs`) | the event emitter of `dm-core`, implemented in `rs-matter-im` | to decide, with `im` (12) |
 
 So `codegen` still emits the legacy `Error` after step 7, in the templates of the
@@ -248,9 +255,11 @@ against 59 mentions and 24 distinct variants. The vocabulary is modest; the
 signature churn is not. It is also the home of `ImStatusCode`, so this is where
 `Status(ImStatusCode)` first becomes available as a payload variant.
 
-**`dm` is the largest single step**: 624 mentions, 31 distinct variants, 62
+**`dm` is the largest crate**: 624 mentions, 31 distinct variants, 62
 signatures — but only 2 dependents (`rs-matter`, `stack`), so it ripples almost
-nowhere. It lands at #13 because it depends on nearly everything.
+nowhere. Most of it is the cluster handlers, which only need `DmError` from
+below, so they moved in step 8c. The rest lands at #13 because it depends on
+nearly everything.
 
 ## Naming and conversion convention
 
@@ -626,8 +635,8 @@ show with `log` too. `Display` leaves them out.
 What the code does at these places now:
 
 - The IM invoker logs a failed path with `debug!`, and with `warn!` only when the
-  status is `FAILURE` or the error is `NoMemory`, i.e. when the node could not
-  answer with a more specific status. Statuses from the path expansion, e.g. an
+  status is `FAILURE`, i.e. when the node could not answer with a more specific
+  status. Statuses from the path expansion, e.g. an
   unsupported attribute, are logged with `debug!`.
 - The IM logs an invalid request, e.g. an invalid read or subscribe request, an
   invalid opcode, or a group message with an opcode that cannot be one, with
@@ -751,7 +760,7 @@ set of clusters.
 This was done in step 7c, after `dm-core`, not as part of it. The builders are
 not part of `dm-core`, and nothing in the `dm-core` step depends on them. Each
 wrap is in its final form whenever it is made: when the handlers in
-`rs-matter-dm` move to `DmError` (step 13), a tail that ends on a builder needs
+`rs-matter-dm` move to `DmError` (step 8c), a tail that ends on a builder needs
 a wrap either way, `TlvError` into `DmError` if the builders have changed, or
 the legacy `Error` into `DmError` if they have not. With the struct builders
 returning `TlvError`, the build closures of `ImClient` return `TlvError` too,
@@ -985,16 +994,15 @@ already carried by `BufferTooSmall` (destination undersized) versus
   `Base38Error` has no bridge — its sole consumer converts at the call site, which
   is already the final shape.
 
-Two things in this crate deliberately still name the legacy `Error`, because
-converting them breaks a dependent that has not had its turn yet:
+Two things in this crate deliberately still named the legacy `Error`, because
+converting them breaks a dependent that had not had its turn yet:
 
 - `WriteBuf::append_with_buf` takes a caller-supplied callback that fills a byte
   slice. That callback can fail for reasons utils knows nothing about, so the right signature is a free generic `E` with no bound, since the method only propagates the callback's error and never produces one of its own. Pinning it to `BufferError`
   would force `sc` and `dm` to funnel foreign errors through a utils variant.
-- The `write_split!` macro raises `BufferErrorCode::BufferTooSmall`, but widens the
-  result to the legacy `Error` via the bridge so that its callers, all in
-  `transport`'s mDNS code, keep compiling. Once `transport` is converted the macro
-  returns `BufferError` and those callers convert it explicitly.
+- Done in step 9: the `write_split!` macro raised `BufferErrorCode::BufferTooSmall`,
+  but widened the result to the legacy `Error`, for its callers in `transport`'s
+  mDNS code. It returns `BufferError`.
 
 ## `rs-matter-tlv` and `rs-matter-macros`
 
@@ -1241,11 +1249,12 @@ longer compiles, as nothing fixes `E`; it returns the TLV call instead.
 `ImClient` is implemented outside of this crate (in `rs-matter-transport`), and
 its implementations fail for reasons `im-core` cannot express: timeouts, a
 session that is gone. So the trait has an associated `type Error: From<ImError>`.
-`transport` sets it to the legacy `Error` for now, and to its own error on its
-step. The chunk traits (`ImReadChunk`, `ImInvokeChunk`, `ImWriteHandle`) have the
-same associated `Error`, which `ImClient` ties to its own. Their `response()`
-returns it too, not `ImError`: the implementations first get the received message
-from the exchange, which can fail for reasons of the exchange.
+`transport` sets it to `ImClientError`, which is either a `TransportError` or an
+`ImError`. The chunk traits (`ImReadChunk`,
+`ImInvokeChunk`, `ImWriteHandle`) have the same associated `Error`, which
+`ImClient` ties to its own. Their `response()` returns it too, not `ImError`: the
+implementations first get the received message from the exchange, which can fail
+for reasons of the exchange.
 
 The helpers `read_attr`, `read_attr_with`, `write_attr`, `invoke_cmd` and
 `complete_invoke`, and the `<Cluster>ClientView` that `codegen` generates, return
@@ -1257,17 +1266,16 @@ such an error on as a `TlvError` by mistake. A TLV error raised while building a
 request is the implementor's to handle, and the implementor knows its own error
 type.
 
-For the `transport` step: `From<ImError> for TransportError` must keep
-`Status(ImStatusCode)`. Generic code only passes the error along, and the
-application, which knows the concrete type, is the one that branches on e.g.
-`UnsupportedAttribute`.
+`From<ImError> for ImClientError` keeps the `Status` of the peer. Generic code
+only passes the error along, and the application, which knows the concrete type,
+is the one that branches on e.g. `UnsupportedAttribute`.
 
 ### The bridge
 
 `src/error.rs` holds everything that names the legacy `Error` or `ErrorCode`:
 `From<ErrorCode> for ImStatusErrorCode` (how `im` and `dm` turn a handler's
-error into a status), `ImStatusCode::to_error_code()`
-(still used by `transport` and `dm`), and `From<ImErrorCode> for ErrorCode`, from
+error into a status), `ImStatusCode::to_error_code()` (used by the bridges of
+`dm-core` and `transport`), and `From<ImErrorCode> for ErrorCode`, from
 which `error_type!` makes `From<ImError> for Error`. They have to live here, as
 `rs-matter-utils` cannot see `ImStatusCode`.
 
@@ -1307,7 +1315,8 @@ pub enum DmErrorCode {
     TlvNoSpace,
     /// A failure to report to the peer as this status. Never `Success`.
     Status(ImStatusCode),
-    // Codes of `DmError`'s own, if it ever needs any, go here
+    /// The session of the transaction no longer exists. Since step 8c.
+    NoTransaction,
 }
 ```
 
@@ -1417,11 +1426,13 @@ not.
 ### Errors of other crates
 
 `DmError` is enough as long as every error of a handler ends as a reply split
-into chunks or a status sent to the peer. That is how the IM treats them: no
-error of a handler ends the interaction or goes anywhere else. The CHIP SDK
+into chunks or a status sent to the peer. That is how the IM treated them in
+this step: no error of a handler ended the interaction or went anywhere else. The CHIP SDK
 works the same way: an attribute or a command handler ends with a status, and
 an error that is not a status becomes `FAILURE`. If a handler ever needs to
 report something else, it becomes a code of `DmError`'s own, after `Status`.
+There is one since step 8c, `NoTransaction`. See "When the session of a request is
+gone".
 
 So the errors that a handler gets from other crates (storage, the fabrics,
 PASE, crypto, cert, the network controller) become a `DmError` with a status,
@@ -1507,8 +1518,8 @@ in `unit_testing.rs` has to give it.
 - The legacy `ErrorCode` starts at `InvalidData = 2`, so that the TLV codes,
   which have the values of their legacy codes, do not take the values of
   `Success` and `Failure` (see "Code values").
-- `From<Error> for DmError`, for the handlers in `rs-matter-dm` until the `dm`
-  step: the legacy `NoSpace` gives `TlvNoSpace`, so that the IM still splits the
+- `From<Error> for DmError`, for the handlers in `rs-matter-dm` until step 8c,
+  and after it for the code that they call: the legacy `NoSpace` gives `TlvNoSpace`, so that the IM still splits the
   reply into chunks, and every other legacy code the status it is reported as
   (`From<ErrorCode> for ImStatusErrorCode`). It uses `Error::convert`, which
   `rs-matter-utils` got for this: like `Error2::convert`, it keeps the legacy
@@ -1528,7 +1539,7 @@ code that the bridges add is small, and goes with them:
 | New code (thumbv7em) | Bytes | Goes in |
 |---|---|---|
 | The IM turns the `DmError` of a handler back into the legacy `Error` | 192 | the `im` step (12) |
-| `From<Error> for DmError` | 24, plus a call in each attribute and command arm of the generated `read`, `write` and `invoke` | the `dm` step (13) |
+| `From<Error> for DmError` | 24, plus a call in each attribute and command arm of the generated `read`, `write` and `invoke` | the calls in step 8c, the impl in the `dm` step (13) |
 
 ### Left for later
 
@@ -1539,7 +1550,7 @@ code that the bridges add is small, and goes with them:
   on `TlvNoSpace`, takes only `Status(ConstraintError)` as the end of a list,
   and picks the status of a TLV error as in "Which status, for the IM". After
   that, run the `TestCluster` YAML tests. The TODO in `invoker.rs` marks the
-  place.
+  place. Partly done in step 8c: see "The status of a handler".
 - `EventEmitter::emit_event` (`handler.rs`) and the generated `emit_for` and
   `emit` (`codegen/src/idl/event.rs`) still return the legacy `Error`. This
   entry first said that their only failures are TLV failures. That is not so:
@@ -1548,11 +1559,9 @@ code that the bridges add is small, and goes with them:
   with the error of the storage when it persists the event number. So their
   error type is decided with the `im` step (12). Done in step 7c: the closures
   they take only write the event, and return `TlvError`.
-- `Handler::run`, `Handler::lifecycle` and `HandlerContext::broadcast_lifecycle`
-  still return the legacy `Error`. Their errors are not answers to a request:
-  the error of `run` stops the stack, and the error of `lifecycle` goes to
-  whoever broadcast the operation. Their type is decided at the `stack` step,
-  where `StackError` is built.
+- Done in step 8c: `Handler::run`, `Handler::lifecycle` and
+  `HandlerContext::broadcast_lifecycle` returned the legacy `Error`. See
+  "`lifecycle` and `run`".
 - `KvBlobStore` and `Persist` (`persist.rs`) still use the legacy `Error`. Their
   errors come from storage, not from a request. `KvBlobStore` is implemented
   outside `dm-core` (in `rs-matter-node`, `rs-matter-im`, `rs-matter-dm` and the
@@ -1563,11 +1572,11 @@ code that the bridges add is small, and goes with them:
   `PersistError`.
 - `GroupMembership::is_member` (`groups.rs`) still returns the legacy `Error`.
   It is implemented by `rs-matter-node`, from its group table: the `node` step.
-- The `ClusterHandler` traits that `codegen` generates for each cluster, and
-  the handlers in `rs-matter-dm` that implement them, move to `DmError` in the
-  `dm` step, and `From<Error> for DmError` goes. Then
-  `handle_test_enums_request` has to return `FAILURE` itself (see "Which
-  status, for the IM"); until then it gets it through the bridge.
+- Done in step 8c: the `ClusterHandler` traits that `codegen` generates for each
+  cluster, and the handlers in `rs-matter-dm` that implement them, return
+  `DmError`, and `handle_test_enums_request` returns `FAILURE` itself (see
+  "Which status, for the IM"). `From<Error> for DmError` stays for the code that
+  the handlers call, until that is converted.
 
 ## A status that is not `Success` (step 7b)
 
@@ -1679,8 +1688,8 @@ removed the consts.
 
 - `IMError` in `node-core/src/failsafe.rs` holds an `ImStatusErrorCode`, but
   nothing in the workspace uses it: the `node-core` step can remove it.
-- `transport/src/proto/im.rs` turns a peer's status into the legacy `Error`
-  with `to_error_code().unwrap_or(..)` in three places: the `transport` step.
+- Done in step 9: `transport/src/proto/im.rs` turned a peer's status into the
+  legacy `Error` with `to_error_code()`. It keeps the status.
 - The `responses` iterators in `im-core` (`attr.rs` and `invoke.rs`) still
   pass `ImError::from` to `map_err` (see "Pass a closure to `map_err`").
 
@@ -1719,8 +1728,8 @@ Now `end` returns a `TlvError`. A `?` converts an error in the middle of a
 function, but the last expression must already have the right type. So these
 handlers now end with `Ok(builder.field(1)?.end()?)`. This step added about
 220 such wraps, nearly all in `rs-matter-dm`. They stay when the handlers move
-to `DmError` in the `dm` step (13), because a `TlvError` still has to be
-converted into a `DmError` there.
+to `DmError` in step 8c, because a `TlvError` still has to be converted into a
+`DmError` there.
 
 A wrap costs a few bytes of flash, as the value is copied from one `Result`
 into another. But the builders no longer convert each of their TLV calls into
@@ -1934,7 +1943,7 @@ pick these status codes by matching on the legacy code:
   `CommissioningComplete`, the right answer is `InvalidAuthentication`.
 
 The bridge gives each of them the legacy code that it matches on, so they keep
-working. In the `dm` step (13) they match on `FailSafeErrorCode` instead.
+working. Since step 8c they match on `FailSafeErrorCode` instead.
 
 Two remaps in `rs-matter-dm` were removed, because `Fabrics` now raises the
 right code itself:
@@ -1977,7 +1986,7 @@ turns it into `FAILURE`.
 
 `From<FabricError> for DmError` and `From<FailSafeError> for DmError` are in
 `node-core` (see "Errors of other crates" in the `dm-core` record). Nothing
-uses them yet. The handlers of `rs-matter-dm` use them from the `dm` step (13).
+uses them yet. The handlers of `rs-matter-dm` use them from step 8c.
 
 Each code becomes `DmErrorCode::Status` with the status of its legacy code. So
 nothing changes for a peer when the handlers move to `DmError`. The codes that the
@@ -2035,7 +2044,7 @@ The largest part is the bridge from `FailSafeError` to the legacy `Error`
 
 One lesson for later steps: a generic function is copied for each type it is
 called with, and the copy includes all the code inlined into it.
-`GenCommHandler::with_armed_failsafe_ex` is generic over the command's
+`GenCommHandler::with_armed_failsafe` is generic over the command's
 closure, so there are 11 copies of it. At first, each copy held the code that
 turns `ArmedForOtherFabric` into `InvalidAuthentication`, and its bridge call.
 That cost 300 bytes. Moving that code into `GenCommHandler::check_armed`,
@@ -2050,7 +2059,7 @@ The `Networks` trait was converted in a step of its own. See "`Networks` (step
 
 - The `im` step (12): `Rtc::set_trusted_time_source` and
   `set_trusted_time_source_persist`, with `EventEmitter::emit_event`.
-- The `dm` step (13): the maps in `noc.rs` and `gen_comm.rs`, and
+- Done in step 8c: the maps in `noc.rs` and `gen_comm.rs`, and
   `GenCommHandler::check_armed`, match on `FailSafeErrorCode`. The handlers
   convert with the `From` impls into `DmError`.
 
@@ -2176,3 +2185,413 @@ code becomes the status of its legacy code: `NOT_FOUND` for
   `FailSafeExpiry` share a new function, `reload`, and the factory reset uses
   another, `remove_all`. Both return `NetworksError`, and so does
   `apply_enabled`.
+
+## The cluster handlers (step 8c)
+
+### Why before `transport` and `im`
+
+The `im` step picks the status of a TLV error by where it happened, and by its
+code (see "Which status, for the IM"). Many request fields are decoded by the
+cluster handlers, and not by the IM. As long as a handler returned the legacy
+`Error`, `From<Error> for DmError` had already turned its TLV errors into a
+status, e.g. a field of the wrong type into `FAILURE`. So the handlers have to
+return `DmError` first.
+
+They can, because what they get their statuses from is converted: TLV, crypto,
+storage, the fabrics, the fail-safe and the networks.
+
+### What changed
+
+| Code | Error |
+|---|---|
+| the per-cluster handler traits and their adaptors (`codegen`), and the handlers in `rs-matter-dm` | `DmError` |
+| the hook traits that a handler calls to answer a request, e.g. `ModeSelectHooks`, `GenDiag`, `WifiDiag`, `ThreadDiag`, `NetifDiag`, `TimeZones`, `DiagLogs` | `DmError` |
+| `Transaction::with_state`, `accessor` and `peer_node_id`, `Accessor::for_operation` (`rs-matter-node`) | `DmError` |
+| the methods of the handlers that only load, store or remove their state | `PersistError` |
+| `Handler::lifecycle` and `HandlerContext::broadcast_lifecycle` (`dm-core`) | `DmError` |
+| `Handler::run` (`dm-core`) | `RunError` |
+
+Every legacy code in this code became the status that it was reported as
+(`From<ErrorCode> for ImStatusErrorCode`). Two new kinds of conversions help:
+
+- `From<ImStatusErrorCode> for DmError`, so that a handler fails with
+  `Err(ImStatusErrorCode::ConstraintError.into())`.
+- `From<CryptoError>` and `From<PersistError>` for `DmError`, in `dm-core`. Each
+  code becomes the status of its legacy code.
+
+`Transaction::with_state` takes a closure with any error type that `DmError`
+converts to. Most closures return `DmError`, but those of the commands below
+return `CmdError`, and two in the IM still return the legacy `Error`. So
+`with_state_ex`, which did the same next to a `with_state` for one error type, is
+gone, and so is `GenCommHandler::with_armed_failsafe_ex`. The price is that the
+compiler cannot always tell the error type: about ten closures end with
+`Ok::<_, DmError>(..)`, as those given to `Matter::with_state` already do.
+
+### `lifecycle` and `run`
+
+These two do not answer a request, so their error types follow from what their
+callers can do with an error.
+
+| `LifecycleOp` | What the caller does with an error |
+|---|---|
+| `Startup`, `FactoryReset` | returns it to the application |
+| `FailSafeCommit` | answers `CommissioningComplete` with it |
+| `FabricRemoval`, `FailSafeExpiry` | logs it |
+
+`FailSafeCommit` needs a status, and the others take any error. So `lifecycle`
+returns `DmError`.
+
+`run` is the background job of a handler. It is not supposed to return: when it
+does, with or without an error, the IM ends, and with it the node. The caller
+cannot do anything different for one failure than for another. So `RunError` has a
+single code, `Failed`. With `alloc` and `backtrace` it keeps the error it was
+converted from as its source, and without them the handler logs what failed before
+it returns. In `rs-matter-dm`, only the connection manager of a wireless network
+(`net_comm.rs`) can fail. A job with nothing left to do awaits
+`core::future::pending()`.
+
+### When the session of a request is gone
+
+A session can go away while a handler awaits something, or between the arrival of
+a request and its handling: another administrator removes the fabric, the
+fail-safe expires and takes the PASE session with it, or the transport closes the
+session. The handler notices when it asks for the state of its transaction, e.g.
+with `Transaction::with_state`.
+
+Before, `with_state` failed with the legacy `NoSession`, and the IM turned that
+into the status `FAILURE`, like any other error of a handler. It put the status
+into the reply, and went on with the other paths of the request. Only sending the
+reply failed. That ended the exchange, and not the IM or the node. But until then
+the node read, wrote or invoked for a peer that was gone.
+
+Now `with_state` fails with `DmErrorCode::NoTransaction`, and the IM ends the
+request at once, without a status and without the other paths. Nothing else ends:
+the responder logs the error and takes the next exchange, and a failed report of a
+subscription is handled as before.
+
+It is a code of its own because the IM acts on it differently. A `Status` is an
+answer for the peer, and here there is no peer to answer. And if it were
+`Status(Failure)`, the IM could not tell it from a failure of the handler, which
+it does have to answer.
+
+Two limits:
+
+- The IM learns it from the handler. A handler that does not need the session, or
+  that ignores the error, runs to its end, and so may the next path.
+- A legacy `NoSession` converts to `Status(Failure)`, and not to `NoTransaction`.
+  It can be about a session with another peer, e.g. one that the handler opened to
+  an OTA provider, and then the peer of the request still waits for its answer.
+
+The responder ends the request with the legacy `NoSession`, until the `im` step.
+The tests are in `rs-matter/tests/im/session_gone.rs`.
+
+### The status of a handler
+
+`HandlerInvoker` (`rs-matter-im`) used to turn the `DmError` of a handler into the
+legacy `Error`, and that into a status. 12 statuses have no legacy code, e.g.
+`TIMEOUT`, and the peer got `FAILURE` for them. Now that the cluster handlers can
+fail with any status, the invoker takes the status from the `DmError`. The test is
+`rs-matter/tests/im/handler_status.rs`.
+
+The status of a TLV error is still that of its legacy code. The `im` step picks it
+as in "Which status, for the IM".
+
+### Commands answered with a status code of their cluster
+
+`ArmFailSafe`, `CommissioningComplete`, `AddNOC`, `UpdateNOC` and
+`UpdateFabricLabel` answer some failures with a status code of their cluster, in
+their response. Before this step, they matched on the legacy code after the
+failure. But a `DmError` no longer says which failure it was. So these commands
+now fail with `CmdError` (`gen_comm.rs`) internally:
+
+```rust
+enum CmdError<S> {
+    Status(S),      // answer with this status code of the cluster
+    Other(DmError), // fail the command
+}
+```
+
+`From<FailSafeError>` picks the variant, once for each of the two clusters.
+`CmdError::status` turns the result into the status code to answer with.
+
+### Statuses that change
+
+| Where | Failure | Status before | Status after |
+|---|---|---|---|
+| `QueryImage` (OTA Provider) | the file designator that the image registry gives does not fit in the image URI | no status | `RESOURCE_EXHAUSTED` |
+| `SignVIDVerificationRequest`, the `Fabrics` attribute | the stored root certificate has no public key | `NOT_FOUND` | `FAILURE` |
+
+The first is a fix: the legacy `NoSpace` made the IM think that the reply was
+full. The second should not happen, as the certificates are checked before they
+are stored.
+
+### Flash
+
+Against `main` (f4824b05), `bloat-check` is 620 bytes bigger on thumbv7em, and
+360 bytes on thumbv6m (`.text`, `.rodata` and `.data` together).
+
+It was 964 and 700 bytes before two changes to `ImStatusErrorCode`, whose values
+have gaps. They save about 800 bytes on riscv32imac:
+
+- The conversions from and to the legacy `ErrorCode` share one table,
+  `LEGACY_CODES`, instead of a `match` each: about 100 bytes less.
+- Its `defmt::Format` is written by hand with `defmt::bitflags!`, where the
+  derived one took 376 bytes to find the name of a status: about 240 bytes less.
+  The logs show the same names. A status takes 16 bytes in the log instead of one.
+
+Giving the codes of `node-core` and `PersistErrorCode` the values of their
+statuses does not help, as most of them become `Failure`. On thumbv7em:
+
+| Codes with the values of their statuses | Change |
+|---|---|
+| `FabricErrorCode` | -40 |
+| `FabricErrorCode` and `FailSafeErrorCode` | -72, and almost nothing together with the two changes above |
+| `PersistErrorCode` and `NetworksErrorCode` | +184: `PersistErrorCode` loses its free conversion into the legacy `ErrorCode` |
+| All four | +148 |
+
+`#[inline(never)]` on their conversions into `DmErrorCode` changes nothing either.
+
+What is left is spread over many functions. Part of it goes with the legacy
+`Error`: the conversions of `DmError` into it, and the second conversion that
+`FailSafeError` and `NetworksError` have for it.
+
+### Left for later
+
+- Done in step 9: what the handlers get from a session or an exchange came
+  through `From<Error> for DmError`. Only `AddNOC` needs it, when it gives the session its
+  fabric, and it maps the `TransportError` to `FAILURE` itself.
+- The `sc` step (10): the same for the commissioning window (`Pase`).
+  `map_open_window_err` in `adm_comm.rs` matches on the legacy `Busy`.
+- The `node` step (11): the same for `Matter` and `GroupMembership::is_member`.
+- The `im` step (12): the responders and `EventEmitter` still return the legacy
+  `Error`. Then the IM also picks the status of a TLV error itself, and returns the
+  error of `transport` for `NoTransaction`.
+- The `dm` step (13): the network controllers (`NetCtl`, `NetCtlStatus`,
+  `NetCtlError` and their drivers), the code that only the handlers' `run` calls,
+  and the client code (`OtaImages`, the OTA requestor, the DCL, NTP and
+  Diagnostic Logs clients, the Check-In sender). `From<Error> for RunError` goes
+  with them.
+
+## `rs-matter-transport` (step 9)
+
+### The errors
+
+The crate has two parts that fail in different ways, and no error passes from one
+to the other:
+
+- **The networks and mDNS** (`src/network`): UDP, TCP, BTP with its BLE backends,
+  and the mDNS responders. They return `NetworkError`.
+- **The exchanges and the sessions**: everything else. They return
+  `TransportError`.
+
+Below the exchanges is the code that encodes and decodes a packet: the headers and
+their encryption. It returns `PacketError`.
+
+The IM client (`src/proto/im.rs`) is on top of the exchanges. Its error,
+`ImClientError`, is a `TransportError` or an `ImError`.
+
+Between the networks and the exchanges is the runner, `TransportRunner`. It moves
+packets between them, and handles the errors of both itself: it logs a packet that
+cannot be sent or decoded, and drops it. An exchange only notices that the peer
+does not answer, as a `TxTimeout` or an `RxTimeout`. So `NetworkError` and
+`TransportError` do not convert into each other, and neither do `PacketError` and
+`TransportError`.
+
+`TransportRunner::run` returns a `NetworkError`, as it ends only when a network
+cannot receive anymore.
+
+### `NetworkError`
+
+| Code | Raised when | Legacy code before |
+|---|---|---|
+| `NoNetworkInterface` | the network does not serve this kind of address, or there is no Bluetooth adapter | `NoNetworkInterface` |
+| `NotFound` | a BLE scan does not find the device, or the device is not a Matter one | `NoNetworkInterface` |
+| `InvalidData` | a BTP or TCP frame, or an mDNS message, cannot be decoded | `InvalidData`, `Invalid`, `MdnsError` |
+| `ResourceExhausted` | no free connection or buffer, or BTP does not take a packet in time | `ResourceExhausted`, `TxTimeout`, `InvalidState` |
+| `BufferTooSmall` | a message does not fit in its buffer, or is too long for the network | `BufferTooSmall`, `NoSpace`, `InvalidArgument` |
+| `Platform` | the operating system or a daemon reports an error: I/O, D-Bus, Bluetooth, mDNS | `StdIoError`, `DBusError`, `BtpError`, `MdnsError` |
+
+Nothing in rs-matter acts on these codes: the runner and the callers of the mDNS
+responders log them. An application can act on two of them when it scans for a
+device over BLE: with `NoNetworkInterface` there is nothing to scan with, and with
+`NotFound` it can try again. The others are for the log, as a microcontroller has
+no source to show what went wrong. All failures of a platform share one code: no
+caller can do anything different for D-Bus than for I/O.
+
+With `backtrace`, which the `os` feature turns on, `Platform` keeps the error it
+was converted from as its source. The D-Bus, Bluetooth and mDNS daemon backends
+all need `os`, so for them it is always there.
+
+An implementation of a network outside of rs-matter raises one of the codes, and
+uses `Platform` for an error of its driver.
+
+### `TransportError`
+
+| Code | Raised when | Legacy code before |
+|---|---|---|
+| `NoSession` | the session is gone, or takes no new exchanges | `NoSession`, `NoExchange` |
+| `TxTimeout` | the peer did not acknowledge a message | `TxTimeout` |
+| `RxTimeout` | the peer did not reply | `RxTimeout` |
+| `NotFound` | mDNS did not find the node; the fabric or the keys of the group do not exist | `NotFound` |
+| `ResourceExhausted` | no room for another session or exchange | `NoSpaceSessions`, `NoSpaceExchanges`, `ResourceExhausted` |
+| `InvalidState` | the call does not fit the state of the exchange or the session | `InvalidState`, `Invalid` |
+| `InvalidMessage` | the message of the peer cannot be decoded, or is not the one expected | `InvalidData`, `Invalid`, `InvalidOpcode`, `TruncatedPacket` |
+| `BufferTooSmall` | a message does not fit in its buffer | `BufferTooSmall`, `NoSpace`, `Invalid` |
+| `Crypto` | a crypto operation failed that the session or the exchange cannot do without | the codes of `CryptoError` |
+| `Persist` | the counter of the group messages could not be stored | the codes of `PersistError` |
+
+What the callers do with them:
+
+- `TxTimeout` and `RxTimeout`: the peer does not answer, so the initiator of a CASE
+  session tries its next address. `TransportError::is_peer_unresponsive` tells.
+- `NotFound` and `NoSession`: the commissioner tries again.
+- `ResourceExhausted`: `initiate_plaintext` evicts a session and tries again.
+
+The other codes are for the log.
+
+`NoSpaceSessions` and `NoSpaceExchanges` are one code now. Both mean that the node
+is busy, and a caller can only wait. `NoExchange` was raised in one place outside
+of the processing of received messages, for an exchange that went away with its
+session.
+
+### No automatic conversions
+
+No other error converts into a `TransportError`: not `TlvError`, `ImError`, `DmError`,
+`BufferError`, `CryptoError` or `PersistError`, and not `PacketError` either. With a conversion, a `?` is enough to end the exchange, and
+that is often wrong. The `InteractionModel` shows it: most of these errors belong in
+its response, as a status, or are to be handled where they happen, e.g. when a
+subscription cannot be stored. Without a conversion such a `?` does not compile, and
+the author has to decide.
+
+Today such a `?` converts into the legacy `Error`: e.g. a request whose
+`TimedRequest` flag cannot be decoded gets no answer, where the CHIP SDK answers
+`INVALID_ACTION`. The `im` step (12) has to pick a status in each of these places.
+
+Within `transport`, some errors do end an exchange, and are converted where they
+happen, with `map_err(|e| e.convert(..))`:
+
+- `Crypto`: a session without random numbers or keys, or a message that cannot be
+  encrypted, cannot go on. Functions that do nothing but crypto return the
+  `CryptoError`, e.g. `derive_group_session_id`.
+- `Persist`: in one place, `Exchange::initiate_group`. The message must not be sent
+  when its counter cannot be stored, as the counter could be used again after a
+  restart.
+- `BufferError`: in four places. `Exchange::send`, `Exchange::recv_into` and
+  `write_packet` copy or write a payload that may not fit, and `StatusReport::read`
+  reads one that may be too short.
+- `PacketError`: in one place, `write_packet`, see "`PacketError`".
+
+`TransportError` does not convert into a `DmError` either, see "For the cluster
+handlers".
+
+### `PacketError`
+
+| Code | Raised when | Legacy code before |
+|---|---|---|
+| `Invalid` | the packet is too short, or its header is not valid | `TruncatedPacket`, `Invalid`, `InvalidData` |
+| `BufferTooSmall` | the packet does not fit in its buffer | `BufferTooSmall`, `NoSpace` |
+| `Crypto` | the packet cannot be encrypted or decrypted | the codes of `CryptoError` |
+
+It is the error of `PacketHdr`, `PlainHdr`, `ProtoHdr` and `privacy::apply`.
+`BufferError` converts into it, as reading and writing these headers is all that the
+code does. `CryptoError` does not. The functions that only write, e.g.
+`PlainHdr::encode` and `sc_write`, return the `BufferError`.
+
+The runner handles it, in both directions: it logs the packet and drops it. The one
+exception is `write_packet`, for a message that the transport sends by itself, e.g.
+`Busy`. Its callers return a `TransportError`, so it maps the three codes.
+
+### `ImClientError`
+
+| Code | Raised when | Legacy code before |
+|---|---|---|
+| `Transport(TransportErrorCode)` | the exchange failed, or the request does not fit in its buffer | the one of the `TransportErrorCode` |
+| `Im(ImErrorCode)` | the peer answered with a status (`Status`), or its response cannot be decoded or is not the one expected (`InvalidResponse`) | the one of the `ImErrorCode` |
+
+It is the error of `ImClient` for `Exchange`, and of `Exchange::group_invoke_with`.
+It lives next to them, in `proto/im/error.rs`. Here a status of the Interaction
+Model is the error of the call: this node asked, and the peer refused. An
+application tells e.g. `UnsupportedAttribute` from `UnsupportedAccess` by it.
+
+`TransportError`, `ImError` and `TlvError` convert into it, as all three end the
+call. It converts into none of them, nor into a `DmError`. So the client code can use
+`?`, and the code that answers requests cannot pick up its errors by mistake.
+
+### Received messages: `RxError`
+
+The runner does tell apart why it does not pass on a received message: it
+acknowledges a duplicate again, answers a request with `Busy` when it has no room
+for a session, closes a session that has no room for an exchange, and reports the
+keys that it tried to the Groupcast test. None of these reach an exchange. So they
+are not codes of `TransportError`, but an enum internal to the crate, `RxError`.
+Its variant `Packet` holds the `PacketError` of a message that cannot be decoded, and
+`Failed` the `TransportError` of one whose processing failed.
+
+It is not an `error_type!`: it is not converted, and it is dropped where it is
+matched on.
+
+### `send_with`
+
+`Exchange::send_with` takes a closure that writes the message. The closure fails
+with an error of its caller: CASE and PASE compute keys in it, and will return the
+error of `rs-matter-sc`. So `send_with` returns any error that `TransportError`
+converts to. The price is the same as with `Transaction::with_state`: when the
+result of `send_with` is used with `?`, the closure has to name its error, e.g.
+`Ok::<_, ImClientError>(..)` in the IM client. A closure that writes TLV cannot use
+`TransportError`, as `TlvError` does not convert into it. Those of PASE use the
+legacy `Error` until the `sc` step (10).
+
+### For the cluster handlers
+
+Neither `TransportError` nor `ImClientError` converts into a `DmError`. A handler
+that talks to another node while it answers a request picks the status for its own
+peer. The status of the other node is rarely the right one: when an OTA provider
+answers `UNSUPPORTED_ACCESS`, it is not the peer of the handler that lacks access.
+It must not be `TlvNoSpace` or `NoTransaction` either. Both are about the request that
+the handler answers, and these errors are about a message to another node.
+
+### What changes at run time
+
+No status that rs-matter's own cluster handlers send to a peer changes. Other
+changes:
+
+- A packet that cannot be encoded is logged and dropped. Before, it ended the
+  transport, and the node with it. It should not happen, as `TxMessage::complete`
+  checks the length.
+- The IM client reports the status of the peer as it is. Before, a status without
+  a legacy code of its own, e.g. `UnsupportedRead`, became `Failure`.
+- `AstroMdns` logs a service that could not be registered.
+
+### Other changes
+
+- `write_split!` (`utils`) returns `BufferError`.
+- The conversion from `bluer::Error` into the legacy `Error` is gone, and with it
+  the `bluer` feature of `rs-matter-utils`.
+- `Matter::mdns_services` takes a closure with any error.
+
+### Flash
+
+Against step 8c (b5be2d11), `bloat-check` is 228 bytes bigger on thumbv7em, and 668
+bytes on riscv32imac (`.text`, `.rodata` and `.data` together).
+
+`From<TransportError> for Error` takes only 16 bytes, as `TransportErrorCode` holds
+no status: the conversion is a small table.
+
+### Left for later
+
+- Errors of a network's receive side still end the transport, as before. Which of
+  them should not is a question of its own, and not part of this work.
+- `case_setup.rs` still uses the legacy `Error`. It shares one CASE handshake
+  between several initiators, and passes on the error of the handshake. Only
+  `rs-matter-sc` uses it: the `sc` step (10) moves it there.
+- `Error::is_peer_unresponsive` stays until `sc` and `onboard` are converted.
+- A status of the peer can come with a status code of the cluster, which `ImError`
+  and `ImClientError` do not hold. The application finds it in the response, with
+  the methods of `ImClient` that return it.
+- `ImClient` keeps the bound `Error: From<ImError>` (see the `im-core` record).
+  Only the helpers that return the status of a single path as an error need it, so
+  it could be a bound of theirs. But then each generated `<Cluster>Client` trait
+  would have to repeat it, and every client needs such a code anyway, as the peer
+  can also answer a whole request with a status.
+- The traits of `rs-matter-stack`, e.g. `NetStack`, `NetTcp` and `Mdns`, still
+  return the legacy `Error`, and convert the `NetworkError`: the `stack` step (14).

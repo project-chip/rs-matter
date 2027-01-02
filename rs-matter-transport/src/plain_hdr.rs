@@ -17,7 +17,8 @@
 
 use core::fmt;
 
-use crate::error::*;
+use crate::error::{PacketError, PacketErrorCode};
+use crate::utils::error::BufferError;
 use crate::utils::storage::{ParseBuf, WriteBuf};
 
 bitflags::bitflags! {
@@ -201,10 +202,10 @@ impl PlainHdr {
     }
 
     // it will have an additional 'message length' field first
-    pub fn decode(&mut self, msg: &mut ParseBuf) -> Result<(), Error> {
-        self.flags = MsgFlags::from_bits(msg.le_u8()?).ok_or(ErrorCode::Invalid)?;
+    pub fn decode(&mut self, msg: &mut ParseBuf) -> Result<(), PacketError> {
+        self.flags = MsgFlags::from_bits(msg.le_u8()?).ok_or(PacketErrorCode::Invalid)?;
         self.sess_id = msg.le_u16()?;
-        self.sec_flags = SecFlags::from_bits(msg.le_u8()?).ok_or(ErrorCode::Invalid)?;
+        self.sec_flags = SecFlags::from_bits(msg.le_u8()?).ok_or(PacketErrorCode::Invalid)?;
         self.ctr = msg.le_u32()?;
 
         if self.flags.contains(MsgFlags::SRC_ADDR_PRESENT) {
@@ -223,7 +224,7 @@ impl PlainHdr {
         Ok(())
     }
 
-    pub fn encode(&self, resp_buf: &mut WriteBuf) -> Result<(), Error> {
+    pub fn encode(&self, resp_buf: &mut WriteBuf) -> Result<(), BufferError> {
         trace!("[encode] {}", self);
         resp_buf.le_u8(self.flags.bits())?;
         resp_buf.le_u16(self.sess_id)?;
@@ -372,7 +373,7 @@ mod tests {
         (buf, len)
     }
 
-    fn decode(bytes: &mut [u8]) -> Result<(PlainHdr, usize), Error> {
+    fn decode(bytes: &mut [u8]) -> Result<(PlainHdr, usize), PacketError> {
         let mut pb = ParseBuf::new(bytes);
         let mut hdr = PlainHdr::new();
         hdr.decode(&mut pb)?;
@@ -518,7 +519,7 @@ mod tests {
             bytes[0] = bit;
             assert_eq!(
                 unwrap!(decode(&mut bytes[..len]).err()).code(),
-                ErrorCode::Invalid,
+                PacketErrorCode::Invalid,
                 "message flag {bit:#x}"
             );
         }
@@ -528,7 +529,7 @@ mod tests {
             bytes[3] = bit;
             assert_eq!(
                 unwrap!(decode(&mut bytes[..len]).err()).code(),
-                ErrorCode::Invalid,
+                PacketErrorCode::Invalid,
                 "security flag {bit:#x}"
             );
         }
@@ -547,7 +548,7 @@ mod tests {
             let mut bytes = buf;
             assert_eq!(
                 unwrap!(decode(&mut bytes[..cut]).err()).code(),
-                ErrorCode::TruncatedPacket,
+                PacketErrorCode::Invalid,
                 "cut at {cut}"
             );
         }

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,8 +26,8 @@ use super::slots::{
     is_encrypted_matter_frame, PeerSlot, PeerState, RxOutcome, SharedState, TxOutcome,
 };
 use super::{TcpConfig, TcpNetworkRead, TcpNetworkSocket, TcpNetworkSockets, TcpNetworkWrite};
-use crate::error::{Error, ErrorCode};
 use crate::network::Address;
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::plain_hdr::PlainHdr;
 use crate::proto_hdr::ProtoHdr;
 use crate::sc::{GeneralCode, OpCode, StatusReport, PROTO_ID_SECURE_CHANNEL};
@@ -145,7 +145,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
         sockets: &L,
         slot_sockets: &[Mutex<Option<L::Socket>>; SLOTS],
         config: &TcpConfig,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         L: TcpNetworkSockets,
     {
@@ -212,7 +212,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
         sockets: &L,
         slot_sockets: &[Mutex<Option<L::Socket>>; SLOTS],
         config: &TcpConfig,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         L: TcpNetworkSockets,
     {
@@ -556,7 +556,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
         }
     }
 
-    pub(super) async fn wait_available(&self) -> Result<(), Error> {
+    pub(super) async fn wait_available(&self) -> Result<(), NetworkError> {
         loop {
             let notif = self.rx_available.wait();
             if self.with_state(|s| s.any_rx_ready()) {
@@ -566,7 +566,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
         }
     }
 
-    pub(super) async fn wait_available_or_closed(&self) -> Result<Option<Address>, Error> {
+    pub(super) async fn wait_available_or_closed(&self) -> Result<Option<Address>, NetworkError> {
         loop {
             let notif = self.rx_available.wait();
             enum ReadyEvent {
@@ -591,7 +591,10 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
         }
     }
 
-    pub(super) async fn recv_from(&self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    pub(super) async fn recv_from(
+        &self,
+        buffer: &mut [u8],
+    ) -> Result<(usize, Address), NetworkError> {
         loop {
             self.wait_available().await?;
 
@@ -619,7 +622,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
                     });
                     self.slots[slot_idx].tx_changed.notify();
                     self.slots[slot_idx].rx_consumed.notify();
-                    Err(Error::new(ErrorCode::BufferTooSmall))
+                    Err(NetworkError::new(NetworkErrorCode::BufferTooSmall))
                 } else {
                     buffer[..len].copy_from_slice(message);
                     rx.reset();
@@ -643,15 +646,15 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
     async fn wait_until_deadline(
         wait: impl Future<Output = ()>,
         deadline: Instant,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         if Instant::now() >= deadline {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(NetworkErrorCode::ResourceExhausted.into());
         }
         if matches!(
             select(pin!(wait), pin!(Timer::at(deadline))).await,
             Either::Second(())
         ) {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(NetworkErrorCode::ResourceExhausted.into());
         }
         Ok(())
     }
@@ -660,7 +663,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
         &self,
         addr: SocketAddr,
         deadline: Instant,
-    ) -> Result<usize, Error> {
+    ) -> Result<usize, NetworkError> {
         loop {
             let freed_wait = self.slot_freed.wait();
 
@@ -712,7 +715,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
         addr: SocketAddr,
         data: &[u8],
         deadline: Instant,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         let authenticated = is_encrypted_matter_frame(data);
         loop {
             let space_wait = self.slots[slot_idx].tx_space_available.wait();
@@ -720,7 +723,7 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
             let enqueued = self.with_state_mut(|s| {
                 let st = &mut s.slots[slot_idx];
                 if st.peer.addr() != Some(addr) || st.close_requested {
-                    return Err(Error::new(ErrorCode::ResourceExhausted));
+                    return Err(NetworkError::new(NetworkErrorCode::ResourceExhausted));
                 }
                 self.slots[slot_idx].with_tx_mut(|tx| {
                     if tx.free() < FRAME_HDR_LEN + data.len() {
@@ -748,12 +751,12 @@ impl<const N: usize, const SLOTS: usize, const TX_BUF: usize> TcpNetworkBuffers<
         data: &[u8],
         address: Address,
         config: &TcpConfig,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         let Address::Tcp(addr) = address else {
-            return Err(ErrorCode::NoNetworkInterface.into());
+            return Err(NetworkErrorCode::NoNetworkInterface.into());
         };
         if data.is_empty() || data.len() > N {
-            return Err(ErrorCode::BufferTooSmall.into());
+            return Err(NetworkErrorCode::BufferTooSmall.into());
         }
 
         let deadline = Instant::now() + config.send_timeout;
@@ -786,23 +789,28 @@ async fn close_socket<S: TcpNetworkSocket>(socket: &mut S, config: &TcpConfig) {
     }
 }
 
-fn encode_message_too_large_frame() -> Result<([u8; 64], usize), Error> {
+fn encode_message_too_large_frame() -> Result<([u8; 64], usize), NetworkError> {
     let mut buf = [0u8; 64];
     let mut wb = WriteBuf::new(&mut buf[FRAME_HDR_LEN..]);
     let plain = PlainHdr::new();
-    plain.encode(&mut wb)?;
+    plain
+        .encode(&mut wb)
+        .map_err(|_| NetworkErrorCode::BufferTooSmall)?;
     let mut proto = ProtoHdr::new();
     proto.set_initiator();
     proto.proto_id = PROTO_ID_SECURE_CHANNEL;
     proto.proto_opcode = OpCode::StatusReport as u8;
-    proto.encode(&mut wb)?;
+    proto
+        .encode(&mut wb)
+        .map_err(|_| NetworkErrorCode::BufferTooSmall)?;
     StatusReport {
         general_code: GeneralCode::MessageTooLarge,
         proto_id: PROTO_ID_SECURE_CHANNEL as u32,
         proto_code: 0,
         proto_data: &[],
     }
-    .write(&mut wb)?;
+    .write(&mut wb)
+    .map_err(|_| NetworkErrorCode::BufferTooSmall)?;
     let payload_len = wb.as_slice().len();
     let hdr = encode_frame_header(payload_len)?;
     buf[..FRAME_HDR_LEN].copy_from_slice(&hdr);

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -32,7 +32,7 @@
 //! of zero is non-conformant - `TC_DeviceConformance` flags it as
 //! "choice conformance .a - 0 selected". The battery-side features
 //! (`BAT` / `RECHG` / `REPLC`) are not implemented; the generated trait
-//! defaults answer `AttributeNotFound` for their attributes.
+//! defaults answer `UNSUPPORTED_ATTRIBUTE` for their attributes.
 //!
 //! That featureless shape is deliberately useful on its own: test harnesses
 //! and ecosystems probe `PowerSource` to decide whether a device is
@@ -55,9 +55,9 @@
 //! let handler = PowerSourceHandler::new(Dataver::new_rand(rand), &POWER);
 //! ```
 
-use crate::dm::{ArrayAttributeRead, Cluster, Dataver, ReadContext};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{ArrayAttributeRead, Cluster, Dataver, DmError, ReadContext};
 use crate::im::EndptId;
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{TLVBuilderParent, ToTLVArrayBuilder, ToTLVBuilder, Utf8StrBuilder};
 use crate::with;
 
@@ -149,11 +149,11 @@ impl ClusterHandler for PowerSourceHandler<'_> {
         self.dataver.changed();
     }
 
-    fn status(&self, _ctx: impl ReadContext) -> Result<PowerSourceStatusEnum, Error> {
+    fn status(&self, _ctx: impl ReadContext) -> Result<PowerSourceStatusEnum, DmError> {
         Ok(self.config.status)
     }
 
-    fn order(&self, _ctx: impl ReadContext) -> Result<u8, Error> {
+    fn order(&self, _ctx: impl ReadContext) -> Result<u8, DmError> {
         Ok(self.config.order)
     }
 
@@ -161,11 +161,11 @@ impl ClusterHandler for PowerSourceHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         out: Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(out.set(self.config.description)?)
     }
 
-    fn wired_current_type(&self, _ctx: impl ReadContext) -> Result<WiredCurrentTypeEnum, Error> {
+    fn wired_current_type(&self, _ctx: impl ReadContext) -> Result<WiredCurrentTypeEnum, DmError> {
         Ok(self.config.wired_current_type)
     }
 
@@ -173,7 +173,7 @@ impl ClusterHandler for PowerSourceHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: ArrayAttributeRead<ToTLVArrayBuilder<P, EndptId>, ToTLVBuilder<P, EndptId>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         match builder {
             ArrayAttributeRead::ReadAll(mut builder) => {
                 for endpoint in self.config.endpoint_list {
@@ -186,7 +186,7 @@ impl ClusterHandler for PowerSourceHandler<'_> {
                 let Some(endpoint) = self.config.endpoint_list.get(index as usize) else {
                     // List-element index out of bounds - IM convention is
                     // `ConstraintError`, as in `FixedLabelHandler`.
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 };
 
                 Ok(builder.set(endpoint)?)

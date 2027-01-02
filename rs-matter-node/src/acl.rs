@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -20,8 +20,7 @@
 
 use core::ops::Deref;
 
-use crate::dm::{AuxAclCheck, EndptId, NodeId, OperationContext};
-use crate::error::Error;
+use crate::dm::{AuxAclCheck, DmError, EndptId, NodeId, OperationContext};
 use crate::transport::session::Session;
 use crate::Matter;
 use crate::Transaction as _;
@@ -42,7 +41,7 @@ impl<'a> Accessor<'a> {
     pub fn for_operation(
         ctx: impl OperationContext,
         matter: &'a Matter<'a>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, DmError> {
         ctx.transaction_id()
             .accessor(matter, ctx.metadata().aux_acl_enabled())
     }

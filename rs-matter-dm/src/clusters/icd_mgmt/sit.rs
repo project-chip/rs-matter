@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -17,8 +17,10 @@
 
 //! The ICD Management cluster of a Short Idle Time (SIT) only device.
 
-use crate::dm::{Cluster, Dataver, HandlerContext, InvokeContext, LifecycleOp, ReadContext};
-use crate::error::{Error, ErrorCode};
+use crate::dm::{
+    Cluster, Dataver, DmError, HandlerContext, InvokeContext, LifecycleOp, ReadContext, RunError,
+};
+use crate::im::ImStatusErrorCode;
 use crate::tlv::TLVBuilderParent;
 use crate::{with, Matter};
 
@@ -79,7 +81,7 @@ impl ClusterHandler for SitIcdMgmtHandler<'_> {
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, _ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, _ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         // Advertise right away, so that the subscriptions resumed after startup
         // are checked against this device's `IdleModeDuration`.
         if matches!(op, LifecycleOp::Startup) {
@@ -89,26 +91,26 @@ impl ClusterHandler for SitIcdMgmtHandler<'_> {
         Ok(())
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         self.icd.run(self.matter, ctx, &()).await
     }
 
-    fn idle_mode_duration(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn idle_mode_duration(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.icd.mode.idle_mode_duration_s)
     }
 
-    fn active_mode_duration(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn active_mode_duration(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.icd.mode.active_mode_duration_ms)
     }
 
-    fn active_mode_threshold(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn active_mode_threshold(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.icd.mode.active_mode_threshold_ms)
     }
 
     fn user_active_mode_trigger_hint(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<UserActiveModeTriggerBitmap, Error> {
+    ) -> Result<UserActiveModeTriggerBitmap, DmError> {
         Ok(UserActiveModeTriggerBitmap::from_bits_truncate(
             self.icd.mode.user_active_mode_trigger_hint,
         ))
@@ -118,7 +120,7 @@ impl ClusterHandler for SitIcdMgmtHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: crate::tlv::Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder.set(self.icd.mode.user_active_mode_trigger_instruction)?)
     }
 
@@ -131,16 +133,16 @@ impl ClusterHandler for SitIcdMgmtHandler<'_> {
         _ctx: impl InvokeContext,
         _request: RegisterClientRequest<'_>,
         _response: RegisterClientResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     fn handle_unregister_client(
         &self,
         _ctx: impl InvokeContext,
         _request: UnregisterClientRequest<'_>,
-    ) -> Result<(), Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<(), DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 
     fn handle_stay_active_request<P: TLVBuilderParent>(
@@ -148,7 +150,7 @@ impl ClusterHandler for SitIcdMgmtHandler<'_> {
         _ctx: impl InvokeContext,
         _request: StayActiveRequestRequest<'_>,
         _response: StayActiveResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 }

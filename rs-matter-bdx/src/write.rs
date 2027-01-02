@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -126,7 +126,9 @@ impl<'a, 'b> BdxWriter<'a, 'b> {
     pub async fn finish(mut self) -> Result<(), Error> {
         self.send_block(true).await?;
 
-        self.exchange.acknowledge().await
+        self.exchange.acknowledge().await?;
+
+        Ok(())
     }
 
     /// Send the staged bytes as one block, driving/awaiting acknowledgement per
@@ -154,7 +156,7 @@ impl<'a, 'b> BdxWriter<'a, 'b> {
                         data,
                     }
                     .write(wb)?;
-                    Ok(Some(opcode.into()))
+                    Ok::<_, Error>(Some(opcode.into()))
                 })
                 .await?;
         }

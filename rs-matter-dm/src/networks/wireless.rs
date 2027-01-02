@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,6 +26,7 @@ use crate::dm::clusters::net_comm::{
     WirelessCreds,
 };
 use crate::dm::clusters::{thread_diag, wifi_diag};
+use crate::dm::DmError;
 use crate::error::{Error, ErrorCode};
 use crate::fmt::Bytes;
 use crate::persist::{load_logged, KvBlobStore};
@@ -1042,7 +1043,7 @@ impl<T> wifi_diag::WirelessDiag for NetCtlWithStatusImpl<'_, T>
 where
     T: wifi_diag::WirelessDiag,
 {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         self.net_ctl.connected()
     }
 }
@@ -1051,59 +1052,62 @@ impl<T> wifi_diag::WifiDiag for NetCtlWithStatusImpl<'_, T>
 where
     T: wifi_diag::WifiDiag,
 {
-    fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
+    fn bssid(
+        &self,
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.net_ctl.bssid(f)
     }
 
-    fn security_type(&self) -> Result<crate::tlv::Nullable<wifi_diag::SecurityTypeEnum>, Error> {
+    fn security_type(&self) -> Result<crate::tlv::Nullable<wifi_diag::SecurityTypeEnum>, DmError> {
         self.net_ctl.security_type()
     }
 
-    fn wi_fi_version(&self) -> Result<crate::tlv::Nullable<wifi_diag::WiFiVersionEnum>, Error> {
+    fn wi_fi_version(&self) -> Result<crate::tlv::Nullable<wifi_diag::WiFiVersionEnum>, DmError> {
         self.net_ctl.wi_fi_version()
     }
 
-    fn channel_number(&self) -> Result<crate::tlv::Nullable<u16>, Error> {
+    fn channel_number(&self) -> Result<crate::tlv::Nullable<u16>, DmError> {
         self.net_ctl.channel_number()
     }
 
-    fn rssi(&self) -> Result<crate::tlv::Nullable<i8>, Error> {
+    fn rssi(&self) -> Result<crate::tlv::Nullable<i8>, DmError> {
         self.net_ctl.rssi()
     }
 
-    fn beacon_lost_count(&self) -> Result<crate::tlv::Nullable<u32>, Error> {
+    fn beacon_lost_count(&self) -> Result<crate::tlv::Nullable<u32>, DmError> {
         self.net_ctl.beacon_lost_count()
     }
 
-    fn beacon_rx_count(&self) -> Result<crate::tlv::Nullable<u32>, Error> {
+    fn beacon_rx_count(&self) -> Result<crate::tlv::Nullable<u32>, DmError> {
         self.net_ctl.beacon_rx_count()
     }
 
-    fn packet_multicast_rx_count(&self) -> Result<crate::tlv::Nullable<u32>, Error> {
+    fn packet_multicast_rx_count(&self) -> Result<crate::tlv::Nullable<u32>, DmError> {
         self.net_ctl.packet_multicast_rx_count()
     }
 
-    fn packet_multicast_tx_count(&self) -> Result<crate::tlv::Nullable<u32>, Error> {
+    fn packet_multicast_tx_count(&self) -> Result<crate::tlv::Nullable<u32>, DmError> {
         self.net_ctl.packet_multicast_tx_count()
     }
 
-    fn packet_unicast_rx_count(&self) -> Result<crate::tlv::Nullable<u32>, Error> {
+    fn packet_unicast_rx_count(&self) -> Result<crate::tlv::Nullable<u32>, DmError> {
         self.net_ctl.packet_unicast_rx_count()
     }
 
-    fn packet_unicast_tx_count(&self) -> Result<crate::tlv::Nullable<u32>, Error> {
+    fn packet_unicast_tx_count(&self) -> Result<crate::tlv::Nullable<u32>, DmError> {
         self.net_ctl.packet_unicast_tx_count()
     }
 
-    fn current_max_rate(&self) -> Result<crate::tlv::Nullable<u64>, Error> {
+    fn current_max_rate(&self) -> Result<crate::tlv::Nullable<u64>, DmError> {
         self.net_ctl.current_max_rate()
     }
 
-    fn overrun_count(&self) -> Result<crate::tlv::Nullable<u64>, Error> {
+    fn overrun_count(&self) -> Result<crate::tlv::Nullable<u64>, DmError> {
         self.net_ctl.overrun_count()
     }
 
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         self.net_ctl.reset_counts()
     }
 }
@@ -1112,134 +1116,136 @@ impl<T> thread_diag::ThreadDiag for NetCtlWithStatusImpl<'_, T>
 where
     T: thread_diag::ThreadDiag,
 {
-    fn channel(&self) -> Result<Option<u16>, Error> {
+    fn channel(&self) -> Result<Option<u16>, DmError> {
         self.net_ctl.channel()
     }
 
-    fn routing_role(&self) -> Result<Option<thread_diag::RoutingRoleEnum>, Error> {
+    fn routing_role(&self) -> Result<Option<thread_diag::RoutingRoleEnum>, DmError> {
         self.net_ctl.routing_role()
     }
 
     fn network_name(
         &self,
-        f: &mut dyn FnMut(Option<&str>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&str>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.net_ctl.network_name(f)
     }
 
-    fn pan_id(&self) -> Result<Option<u16>, Error> {
+    fn pan_id(&self) -> Result<Option<u16>, DmError> {
         self.net_ctl.pan_id()
     }
 
-    fn extended_pan_id(&self) -> Result<Option<u64>, Error> {
+    fn extended_pan_id(&self) -> Result<Option<u64>, DmError> {
         self.net_ctl.extended_pan_id()
     }
 
     fn mesh_local_prefix(
         &self,
-        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.net_ctl.mesh_local_prefix(f)
     }
 
     fn neighbor_table(
         &self,
-        f: &mut dyn FnMut(&thread_diag::NeighborTable) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(&thread_diag::NeighborTable) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.net_ctl.neighbor_table(f)
     }
 
     fn route_table(
         &self,
-        f: &mut dyn FnMut(&thread_diag::RouteTable) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(&thread_diag::RouteTable) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.net_ctl.route_table(f)
     }
 
-    fn partition_id(&self) -> Result<Option<u32>, Error> {
+    fn partition_id(&self) -> Result<Option<u32>, DmError> {
         self.net_ctl.partition_id()
     }
 
-    fn weighting(&self) -> Result<Option<u16>, Error> {
+    fn weighting(&self) -> Result<Option<u16>, DmError> {
         self.net_ctl.weighting()
     }
 
-    fn data_version(&self) -> Result<Option<u16>, Error> {
+    fn data_version(&self) -> Result<Option<u16>, DmError> {
         self.net_ctl.data_version()
     }
 
-    fn stable_data_version(&self) -> Result<Option<u16>, Error> {
+    fn stable_data_version(&self) -> Result<Option<u16>, DmError> {
         self.net_ctl.stable_data_version()
     }
 
-    fn leader_router_id(&self) -> Result<Option<u8>, Error> {
+    fn leader_router_id(&self) -> Result<Option<u8>, DmError> {
         self.net_ctl.leader_router_id()
     }
 
-    fn ext_address(&self) -> Result<Option<u64>, Error> {
+    fn ext_address(&self) -> Result<Option<u64>, DmError> {
         self.net_ctl.ext_address()
     }
 
-    fn rloc_16(&self) -> Result<Option<u16>, Error> {
+    fn rloc_16(&self) -> Result<Option<u16>, DmError> {
         self.net_ctl.rloc_16()
     }
 
-    fn security_policy(&self) -> Result<Option<thread_diag::SecurityPolicy>, Error> {
+    fn security_policy(&self) -> Result<Option<thread_diag::SecurityPolicy>, DmError> {
         self.net_ctl.security_policy()
     }
 
     fn channel_page0_mask(
         &self,
-        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.net_ctl.channel_page0_mask(f)
     }
 
     fn operational_dataset_components(
         &self,
-        f: &mut dyn FnMut(Option<&thread_diag::OperationalDatasetComponents>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(
+            Option<&thread_diag::OperationalDatasetComponents>,
+        ) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.net_ctl.operational_dataset_components(f)
     }
 
     fn active_network_faults_list(
         &self,
-        f: &mut dyn FnMut(thread_diag::NetworkFaultEnum) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(thread_diag::NetworkFaultEnum) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.net_ctl.active_network_faults_list(f)
     }
 
     fn mac_counters(
         &self,
-        f: &mut dyn FnMut(Option<&thread_diag::MacCounters>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&thread_diag::MacCounters>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.net_ctl.mac_counters(f)
     }
 
     fn mle_counters(
         &self,
-        f: &mut dyn FnMut(Option<&thread_diag::MleCounters>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&thread_diag::MleCounters>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         self.net_ctl.mle_counters(f)
     }
 
-    fn overrun_count(&self) -> Result<u64, Error> {
+    fn overrun_count(&self) -> Result<u64, DmError> {
         self.net_ctl.overrun_count()
     }
 
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         self.net_ctl.reset_counts()
     }
 
-    fn active_timestamp(&self) -> Result<Option<u64>, Error> {
+    fn active_timestamp(&self) -> Result<Option<u64>, DmError> {
         self.net_ctl.active_timestamp()
     }
 
-    fn pending_timestamp(&self) -> Result<Option<u64>, Error> {
+    fn pending_timestamp(&self) -> Result<Option<u64>, DmError> {
         self.net_ctl.pending_timestamp()
     }
 
-    fn delay(&self) -> Result<Option<u32>, Error> {
+    fn delay(&self) -> Result<Option<u32>, DmError> {
         self.net_ctl.delay()
     }
 }

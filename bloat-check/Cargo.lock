@@ -3514,7 +3514,6 @@ dependencies = [
  "async-channel",
  "bitflags 2.13.2",
  "defmt 1.1.1",
- "either",
  "heapless 0.9.3",
  "log",
  "nix 0.31.3",

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -22,16 +22,17 @@ use core::num::NonZeroU8;
 use core::pin::pin;
 
 use crate::acl::{AccessReq, Accessor};
-use crate::crypto::{CanonAeadKey, Crypto, Rng};
+use crate::crypto::{CanonAeadKey, Crypto, CryptoError, Rng};
 use crate::dm::endpoints::ROOT_ENDPOINT_ID;
 use crate::dm::ImStats;
 use crate::dm::{
-    Access, ArrayAttributeRead, Cluster, Dataver, HandlerContext, InvokeContext, LifecycleOp,
-    ReadContext,
+    Access, ArrayAttributeRead, Cluster, Dataver, DmError, HandlerContext, InvokeContext,
+    LifecycleOp, ReadContext, RunError,
 };
 use crate::error::{Error, ErrorCode};
 use crate::fabric::MAX_FABRICS;
 use crate::im::encoding::GenericPath;
+use crate::im::ImStatusErrorCode;
 use crate::persist::{
     load_logged, KvBlobStore, KvBlobStoreAccess, Persist, PersistError, PersistErrorCode,
     ICD_CHECK_IN_COUNTER_KEY, ICD_REGISTERED_CLIENTS_KEY,
@@ -265,7 +266,7 @@ impl LitIcd {
     }
 
     /// Draw a fresh random Check-In counter start.
-    fn random_counter_start<C: Crypto>(crypto: C) -> Result<u32, Error> {
+    fn random_counter_start<C: Crypto>(crypto: C) -> Result<u32, CryptoError> {
         let mut bytes = [0; 4];
         crypto.rand()?.fill_bytes(&mut bytes);
 
@@ -292,7 +293,7 @@ impl LitIcd {
     ///
     /// Returns `Err(ResourceExhausted)` if a *new* entry would exceed the
     /// per-fabric limit ([`CLIENTS_PER_FABRIC`]).
-    fn register(&self, registration: MonitoringRegistration) -> Result<(), Error> {
+    fn register(&self, registration: MonitoringRegistration) -> Result<(), DmError> {
         self.update(|s| {
             let clients = &mut s.clients;
 
@@ -308,12 +309,12 @@ impl LitIcd {
                     .count()
                     >= CLIENTS_PER_FABRIC
                 {
-                    Err(ErrorCode::ResourceExhausted)?;
+                    Err(ImStatusErrorCode::ResourceExhausted)?;
                 }
 
                 clients
                     .push(registration)
-                    .map_err(|_| ErrorCode::ResourceExhausted)?;
+                    .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
             }
 
             Ok(())
@@ -323,7 +324,7 @@ impl LitIcd {
     /// Remove the registration for `(fab_idx, check_in_node_id)`.
     ///
     /// Returns `Err(NotFound)` if there is no such registration.
-    fn unregister(&self, fab_idx: NonZeroU8, check_in_node_id: u64) -> Result<(), Error> {
+    fn unregister(&self, fab_idx: NonZeroU8, check_in_node_id: u64) -> Result<(), DmError> {
         let removed = self.update(|s| {
             let before = s.clients.len();
             s.clients
@@ -333,7 +334,7 @@ impl LitIcd {
         });
 
         if !removed {
-            Err(ErrorCode::NotFound)?;
+            Err(ImStatusErrorCode::NotFound)?;
         }
 
         Ok(())
@@ -391,7 +392,7 @@ impl LitIcd {
     /// Persist the current registrations to `ctx.kv()`.
     ///
     /// Strict, as the stale registrations they replace must not outlive them.
-    fn store_registrations<C: HandlerContext>(&self, ctx: &C) -> Result<(), Error> {
+    fn store_registrations<C: HandlerContext>(&self, ctx: &C) -> Result<(), PersistError> {
         let mut persist = Persist::strict(ctx.kv());
 
         self.state.lock(|s| {
@@ -400,10 +401,10 @@ impl LitIcd {
             // The current registrations replaced the stale ones
             s.stale_registrations = false;
 
-            Ok::<_, Error>(())
+            Ok::<_, PersistError>(())
         })?;
 
-        Ok(persist.run()?)
+        persist.run()
     }
 
     // --- Check-In counter ---
@@ -423,7 +424,7 @@ impl LitIcd {
     ///
     /// Call once per Check-In *batch* (all messages in the batch used the same
     /// [`next_counter`](Self::next_counter) value).
-    fn advance_counter<S: KvBlobStore>(&self, kv: S, buf: &mut [u8]) -> Result<(), Error> {
+    fn advance_counter<S: KvBlobStore>(&self, kv: S, buf: &mut [u8]) -> Result<(), PersistError> {
         let crossed = self.state.lock(|s| {
             let crossed = s.counter.advance().is_some();
             s.counter_persisted &= !crossed;
@@ -459,7 +460,11 @@ impl LitIcd {
     }
 
     /// Persist the current Check-In counter boundary to `kv`.
-    pub fn persist_counter<S: KvBlobStore>(&self, mut kv: S, buf: &mut [u8]) -> Result<(), Error> {
+    pub fn persist_counter<S: KvBlobStore>(
+        &self,
+        mut kv: S,
+        buf: &mut [u8],
+    ) -> Result<(), PersistError> {
         if self.state.lock(|s| s.stale_registrations) {
             kv.remove(ICD_REGISTERED_CLIENTS_KEY, buf)?;
             self.state.lock(|s| s.stale_registrations = false);
@@ -489,7 +494,11 @@ impl LitIcd {
     ///
     /// Registrations that cannot be loaded are dropped, and so are all of them
     /// if the counter cannot be.
-    fn load_persist<K: KvBlobStoreAccess, C: Crypto>(&self, crypto: C, kv: K) -> Result<(), Error> {
+    fn load_persist<K: KvBlobStoreAccess, C: Crypto>(
+        &self,
+        crypto: C,
+        kv: K,
+    ) -> Result<(), DmError> {
         let clients = Persist::new(&kv)
             .load_tlv(ICD_REGISTERED_CLIENTS_KEY)?
             .unwrap_or_else(Vec::new);
@@ -547,7 +556,7 @@ impl LitIcd {
         crypto: C,
         mut kv: S,
         buf: &mut [u8],
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.update(|s| s.clients.clear());
 
         let result = kv
@@ -613,7 +622,7 @@ impl CheckIns for LitIcd {
         &self,
         matter: &Matter<'_>,
         ctx: impl HandlerContext,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PersistError> {
         let stats = ctx.im_stats();
 
         let mut targets: Vec<(NonZeroU8, u64), MAX_REGISTERED_CLIENTS> = Vec::new();
@@ -747,15 +756,15 @@ impl<'a> LitIcdMgmtHandler<'a> {
     }
 
     /// The accessing fabric of the current command.
-    fn cmd_fabric(ctx: &impl InvokeContext) -> Result<NonZeroU8, Error> {
-        NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ErrorCode::UnsupportedAccess.into())
+    fn cmd_fabric(ctx: &impl InvokeContext) -> Result<NonZeroU8, DmError> {
+        NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess.into())
     }
 
     /// Whether the caller holds Administer privilege on this command's path.
     ///
     /// Administrators may register/unregister any client; everyone else must
     /// prove ownership of an existing entry with its verification key.
-    fn caller_is_admin(&self, ctx: &impl InvokeContext) -> Result<bool, Error> {
+    fn caller_is_admin(&self, ctx: &impl InvokeContext) -> Result<bool, DmError> {
         let accessor = Accessor::for_operation(ctx, self.matter)?;
         let cmd = ctx.cmd();
         let path = GenericPath::new(
@@ -782,7 +791,7 @@ impl<'a> LitIcdMgmtHandler<'a> {
         ctx: &impl InvokeContext,
         request: RegisterClientRequest<'_>,
         response: RegisterClientResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Self::cmd_fabric(ctx)?;
         let node_id = request.check_in_node_id()?;
 
@@ -800,7 +809,7 @@ impl<'a> LitIcdMgmtHandler<'a> {
                     "ICD: fabric {} check-in node {:#x}: verification key mismatch",
                     fab_idx, node_id
                 );
-                Err(ErrorCode::Failure)?;
+                Err(ImStatusErrorCode::Failure)?;
             }
         }
 
@@ -814,8 +823,11 @@ impl<'a> LitIcdMgmtHandler<'a> {
             // violation, not a generic failure.
             client_type: request
                 .client_type()
-                .map_err(|_| ErrorCode::ConstraintError)?,
-            key: key.0.try_into().map_err(|_| ErrorCode::ConstraintError)?,
+                .map_err(|_| ImStatusErrorCode::ConstraintError)?,
+            key: key
+                .0
+                .try_into()
+                .map_err(|_| ImStatusErrorCode::ConstraintError)?,
         })?;
 
         self.lit.store_registrations(ctx)?;
@@ -836,7 +848,7 @@ impl<'a> LitIcdMgmtHandler<'a> {
         &self,
         ctx: &impl InvokeContext,
         request: UnregisterClientRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let fab_idx = Self::cmd_fabric(ctx)?;
         let node_id = request.check_in_node_id()?;
 
@@ -850,13 +862,13 @@ impl<'a> LitIcdMgmtHandler<'a> {
         if !self.caller_is_admin(ctx)? {
             let presented = request.verification_key()?.map(|k| k.0);
             match self.lit.verify_key(fab_idx, node_id, presented) {
-                KeyVerdict::NotFound => Err(ErrorCode::NotFound)?,
+                KeyVerdict::NotFound => Err(ImStatusErrorCode::NotFound)?,
                 KeyVerdict::Mismatch => {
                     warn!(
                         "ICD: fabric {} check-in node {:#x}: verification key mismatch",
                         fab_idx, node_id
                     );
-                    Err(ErrorCode::Failure)?
+                    Err(ImStatusErrorCode::Failure)?
                 }
                 KeyVerdict::Match => {}
             }
@@ -893,7 +905,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
             LifecycleOp::Startup => {
                 self.lit.load_persist(ctx.crypto(), ctx.kv())?;
@@ -927,7 +939,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
         }
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         let mut power_mode = pin!(self.lit.icd.run(self.matter, &ctx, self.lit));
 
         // Every operating mode change - a registration, the last one gone, the
@@ -953,36 +965,36 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
         }
     }
 
-    fn idle_mode_duration(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn idle_mode_duration(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.lit.icd.mode.idle_mode_duration_s)
     }
 
-    fn active_mode_duration(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn active_mode_duration(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.lit.icd.mode.active_mode_duration_ms)
     }
 
-    fn active_mode_threshold(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn active_mode_threshold(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.lit.icd.mode.active_mode_threshold_ms)
     }
 
-    fn clients_supported_per_fabric(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn clients_supported_per_fabric(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(CLIENTS_PER_FABRIC as u16)
     }
 
     // The lower bound of the allowed range: this device does not back its
     // Check-Ins off, so its maximum equals its idle-mode duration.
-    fn maximum_check_in_back_off(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn maximum_check_in_back_off(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.lit.icd.mode.idle_mode_duration_s)
     }
 
-    fn operating_mode(&self, _ctx: impl ReadContext) -> Result<OperatingModeEnum, Error> {
+    fn operating_mode(&self, _ctx: impl ReadContext) -> Result<OperatingModeEnum, DmError> {
         Ok(self.lit.icd.operating_mode())
     }
 
     fn user_active_mode_trigger_hint(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<UserActiveModeTriggerBitmap, Error> {
+    ) -> Result<UserActiveModeTriggerBitmap, DmError> {
         Ok(UserActiveModeTriggerBitmap::from_bits_truncate(
             self.lit.icd.mode.user_active_mode_trigger_hint,
         ))
@@ -992,11 +1004,11 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: crate::tlv::Utf8StrBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder.set(self.lit.icd.mode.user_active_mode_trigger_instruction)?)
     }
 
-    fn icd_counter(&self, _ctx: impl ReadContext) -> Result<u32, Error> {
+    fn icd_counter(&self, _ctx: impl ReadContext) -> Result<u32, DmError> {
         Ok(self.lit.counter())
     }
 
@@ -1007,11 +1019,11 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
             MonitoringRegistrationStructArrayBuilder<P>,
             MonitoringRegistrationStructBuilder<P>,
         >,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let attr = ctx.attr();
         let fab_filter = attr
             .fab_filter
-            .then(|| NonZeroU8::new(attr.fab_idx).ok_or(ErrorCode::UnsupportedAccess))
+            .then(|| NonZeroU8::new(attr.fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess))
             .transpose()?;
 
         self.lit.with_registrations(|clients| {
@@ -1034,7 +1046,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
                 }
                 ArrayAttributeRead::ReadOne(index, item) => {
                     let Some(c) = iter.nth(index as usize) else {
-                        return Err(ErrorCode::ConstraintError.into());
+                        return Err(ImStatusErrorCode::ConstraintError.into());
                     };
                     item.check_in_node_id(Some(c.check_in_node_id))?
                         .monitored_subject(Some(c.monitored_subject))?
@@ -1052,7 +1064,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
         ctx: impl InvokeContext,
         request: RegisterClientRequest<'_>,
         response: RegisterClientResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Logged before anything can fail, so that a request which arrived
         // and failed is never mistaken for one that never arrived.
         info!("ICD: RegisterClient received");
@@ -1065,7 +1077,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: UnregisterClientRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         info!("ICD: UnregisterClient received");
 
         self.unregister_client(&ctx, request)
@@ -1077,7 +1089,7 @@ impl ClusterHandler for LitIcdMgmtHandler<'_> {
         _ctx: impl InvokeContext,
         request: StayActiveRequestRequest<'_>,
         response: StayActiveResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // Honor at most the maximum guaranteed stay-active duration, then extend
         // the deadline and report the actual resulting remaining time (which may
         // be longer if a prior request already extended further).
@@ -1374,7 +1386,7 @@ mod tests {
     }
 
     /// Re-hydrate `lit` from `kv`, the way `LifecycleOp::Startup` does.
-    fn load(lit: &LitIcd, kv: &mut MemKv) -> Result<(), Error> {
+    fn load(lit: &LitIcd, kv: &mut MemKv) -> Result<(), DmError> {
         let buf = Mutex::new([0u8; 256]);
 
         lit.load_persist(test_only_crypto(), SharedKvBlobStore::new(kv, &buf))

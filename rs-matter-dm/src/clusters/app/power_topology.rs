@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -34,7 +34,7 @@
 //!
 //! The IDL also carries an `ELECTRICAL_CIRCUIT` feature and an
 //! `ElectricalCircuitNodes` attribute, neither of which the data model
-//! defines, so their accessors stay at the `AttributeNotFound` default.
+//! defines, so their accessors stay at the `UNSUPPORTED_ATTRIBUTE` default.
 
 use crate::dm::{Cluster, Dataver};
 use crate::with;

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -28,9 +28,9 @@ use domain::base::Name;
 use zbus::zvariant::{ObjectPath, OwnedObjectPath};
 use zbus::Connection;
 
-use crate::error::Error;
 use crate::network::mdns::{wait_daemon_restarted, DottedName, MdnsRemoteService};
 use crate::network::MatterLocalService;
+use crate::network::NetworkError;
 use crate::utils::futures::{select, select3, Coalesce, Either};
 use crate::utils::storage;
 use crate::utils::timers::{Duration, Timer};
@@ -67,7 +67,7 @@ const DNS_TYPE_PTR: u16 = 12;
 ///   for more details
 ///
 /// NOTE: If you are greeted with an
-/// "Error: Error::DBusError: org.freedesktop.DBus.Error.InteractiveAuthorizationRequired: Interactive authentication required."
+/// "Error: Error::Platform: org.freedesktop.DBus.Error.InteractiveAuthorizationRequired: Interactive authentication required."
 /// message, this is an indication that the Linux user on behalf of which you are running the app does not have the elevated privileges
 /// required by the systemd-resolved daemon so as to register mDNS services.
 ///
@@ -90,7 +90,7 @@ impl ResolveMdns {
     ///
     /// # Arguments
     /// - `matter`: A reference to the Matter instance to get mDNS services from.
-    pub async fn run(&mut self, node: &dyn TransportHost) -> Result<(), Error> {
+    pub async fn run(&mut self, node: &dyn TransportHost) -> Result<(), NetworkError> {
         let connection = self.connection.clone();
 
         let responder = node.transport().mdns_responder();
@@ -104,7 +104,7 @@ impl ResolveMdns {
     }
 
     /// Publish the local Matter services and keep them in sync with the stack.
-    async fn run_respond(&mut self, node: &dyn TransportHost) -> Result<(), Error> {
+    async fn run_respond(&mut self, node: &dyn TransportHost) -> Result<(), NetworkError> {
         let resolve = ManagerProxy::new(&self.connection).await?;
 
         // Follow the daemon before registering anything, so that no restart is missed
@@ -147,7 +147,7 @@ impl ResolveMdns {
         node: &dyn TransportHost,
         responder: &MdnsResponder<'_>,
         connection: &Connection,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         loop {
             let query = responder.wait_browse_request().await;
             let ptr_name = format!("{}.local", query.base_service_type());
@@ -203,7 +203,7 @@ impl ResolveMdns {
         node: &dyn TransportHost,
         responder: &MdnsResponder<'_>,
         connection: &Connection,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         loop {
             let service = responder.wait_resolve_request().await;
 
@@ -293,7 +293,7 @@ impl ResolveMdns {
         &mut self,
         node: &dyn TransportHost,
         services: &HashSet<MatterLocalService>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         for service in services {
             if !self.services.contains_key(service) {
                 info!("Registering mDNS service: {:?}", service);
@@ -336,7 +336,7 @@ impl ResolveMdns {
         &mut self,
         node: &dyn TransportHost,
         service: &MatterLocalService,
-    ) -> Result<OwnedObjectPath, Error> {
+    ) -> Result<OwnedObjectPath, NetworkError> {
         // Scratch buffer for expanding `MatterLocalService` into a `MdnsLocalService` view —
         // the strings (name, subtypes, TXT values) are formatted into this buffer.
         let mut buf = [0u8; 512];
@@ -374,7 +374,7 @@ impl ResolveMdns {
         Ok(path)
     }
 
-    async fn deregister(&self, path: ObjectPath<'_>) -> Result<(), Error> {
+    async fn deregister(&self, path: ObjectPath<'_>) -> Result<(), NetworkError> {
         let resolve = ManagerProxy::new(&self.connection).await?;
 
         resolve.unregister_service(&path).await?;

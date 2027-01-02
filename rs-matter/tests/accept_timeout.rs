@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -111,7 +111,7 @@ fn test_unaccepted_exchange_dropped_for_a_retransmission() {
 
                     wb.end_container()?;
 
-                    Ok(Some(MessageMeta::new(
+                    Ok::<_, Error>(Some(MessageMeta::new(
                         PROTO_ID_SECURE_CHANNEL,
                         OpCode::PBKDFParamRequest as u8,
                         true,

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -36,8 +36,8 @@ use rs_matter::dm::devices::{DEV_TYPE_ROOT_NODE, DEV_TYPE_SECONDARY_NETWORK_INTE
 use rs_matter::dm::networks::wireless::{NoopWirelessNetCtl, ThreadNetworks, WifiNetworks};
 use rs_matter::dm::networks::NetChangeNotif;
 use rs_matter::dm::{
-    AsyncHandler, ChainedHandler, DataModel, Dataver, EmptyHandler, Endpoint, HandlerContext,
-    LifecycleOp, Node,
+    AsyncHandler, ChainedHandler, DataModel, Dataver, DmError, EmptyHandler, Endpoint,
+    HandlerContext, LifecycleOp, Node,
 };
 use rs_matter::error::Error;
 use rs_matter::im::InteractionModel;
@@ -310,7 +310,7 @@ fn lifecycle(
     wifi_ctl: &EnabledRecorder,
     thread: &mut ThreadNetworks<2>,
     op: LifecycleOp,
-) -> Result<(), Error> {
+) -> Result<(), DmError> {
     let dm = data_model(matter, rand, wifi, wifi_ctl, thread);
     let im = InteractionModel::new(matter, crypto, buffers, &dm, kv, state);
 

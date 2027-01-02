@@ -162,6 +162,7 @@ jobs:
             chip2-${{ runner.os }}-
 
       - name: Setup Chip environment
+        id: chip-setup
         run: |
           if [ -n "${{ inputs.chip_ref }}" ]; then
             cargo xtask itest-setup --gitref "${{ inputs.chip_ref }}"
@@ -279,11 +280,13 @@ jobs:
 
       # The designated cache saver: `system-python` is the leg whose lazy
       # builds make the cached tree complete (it builds
-      # `chip-all-clusters-app` during its test run). `always()` so a test
-      # failure doesn't discard a perfectly good chip build; if the exact key
-      # already exists, the save skips gracefully.
+      # `chip-all-clusters-app` during its test run). It also saves after a test
+      # failure, so as not to discard a perfectly good chip build, but not when
+      # the setup failed or the run was cancelled: the key is immutable, so every
+      # later run would restore the half-done checkout. If the exact key already
+      # exists, the save skips gracefully.
       - name: Save Chip build cache
-        if: always() && matrix.suite == 'system-python'
+        if: ${{ !cancelled() && matrix.suite == 'system-python' && steps.chip-setup.outcome == 'success' }}
         uses: actions/cache/save@v4
         with:
           path: .build/itest/connectedhomeip

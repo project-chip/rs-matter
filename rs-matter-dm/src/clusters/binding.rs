@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -60,11 +60,11 @@
 use core::num::NonZeroU8;
 
 use crate::dm::{
-    ArrayAttributeRead, ArrayAttributeWrite, Cluster, ClusterId, Dataver, EndptId, HandlerContext,
-    LifecycleOp, ReadContext, WriteContext,
+    ArrayAttributeRead, ArrayAttributeWrite, Cluster, ClusterId, Dataver, DmError, EndptId,
+    HandlerContext, LifecycleOp, ReadContext, WriteContext,
 };
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist};
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist, PersistError};
 use crate::tlv::{FromTLV, TLVArray, TLVBuilderParent, ToTLV};
 use crate::utils::init::{init, Init};
 use crate::utils::storage::Vec;
@@ -149,7 +149,7 @@ impl<const N: usize> Bindings<N> {
     ///
     /// Called on startup via the [`LifecycleOp::Startup`] lifecycle operation
     /// delivered to the [`BindingHandler`] instance(s) borrowing this registry.
-    fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), Error> {
+    fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), PersistError> {
         let Some(loaded) = Persist::new(kv).load_tlv::<Vec<Binding, N>>(BINDINGS_KEY)? else {
             self.state.lock(|state| state.clear());
             return Ok(());
@@ -167,10 +167,14 @@ impl<const N: usize> Bindings<N> {
     /// Called on factory reset via the [`LifecycleOp::FactoryReset`] lifecycle
     /// operation delivered to the [`BindingHandler`] instance(s) borrowing this
     /// registry.
-    fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
+    fn reset_persist<S: KvBlobStore>(
+        &self,
+        mut store: S,
+        buf: &mut [u8],
+    ) -> Result<(), PersistError> {
         self.state.lock(|state| state.clear());
 
-        Ok(store.remove(BINDINGS_KEY, buf)?)
+        store.remove(BINDINGS_KEY, buf)
     }
 
     /// Drop every binding belonging to `fab_idx`, returning whether anything
@@ -189,13 +193,13 @@ impl<const N: usize> Bindings<N> {
     }
 
     /// Serialise the registry to `ctx.kv()` under [`BINDINGS_KEY`].
-    fn store_persist<C: HandlerContext>(&self, ctx: &C) -> Result<(), Error> {
+    fn store_persist<C: HandlerContext>(&self, ctx: &C) -> Result<(), PersistError> {
         let mut persist = Persist::new(ctx.kv());
 
         self.state
             .lock(|state| persist.store_tlv(BINDINGS_KEY, &*state))?;
 
-        Ok(persist.run()?)
+        persist.run()
     }
 
     /// Validate a `TargetStruct` against spec and return a fully-built
@@ -206,7 +210,7 @@ impl<const N: usize> Bindings<N> {
         local_endpoint: EndptId,
         fab_idx: NonZeroU8,
         t: &TargetStruct<'_>,
-    ) -> Result<Binding, Error> {
+    ) -> Result<Binding, DmError> {
         let node = t.node()?;
         let group = t.group()?;
         let endpoint = t.endpoint()?;
@@ -218,15 +222,15 @@ impl<const N: usize> Bindings<N> {
         // `Endpoint`, i.e. Node is mandatory whenever Endpoint is
         // present (it names the remote node for the unicast target).
         if group.is_some() && endpoint.is_some() {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         if group.is_none() && endpoint.is_none() {
             // Rejects both "all fields missing" and "only Node
             // present" (no destination at all).
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
         if endpoint.is_some() && node.is_none() {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         Ok(Binding {
@@ -247,7 +251,7 @@ impl<const N: usize> Bindings<N> {
         endpoint_id: EndptId,
         fab_idx: NonZeroU8,
         list: &TLVArray<'a, TargetStruct<'a>>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Two-pass validation: parse every supplied target *before*
         // mutating state so a malformed input never partially clears
         // the existing entries on this fabric.
@@ -255,7 +259,9 @@ impl<const N: usize> Bindings<N> {
         for t in list {
             let t = t?;
             let sb = Self::parse_target(endpoint_id, fab_idx, &t)?;
-            parsed.push(sb).map_err(|_| ErrorCode::ResourceExhausted)?;
+            parsed
+                .push(sb)
+                .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
         }
 
         let count = parsed.len();
@@ -267,9 +273,11 @@ impl<const N: usize> Bindings<N> {
             // Now bulk-insert the validated list. Capacity-exhausted
             // here means the *combined* fabric counts exceeded `N`.
             for sb in parsed {
-                state.push(sb).map_err(|_| ErrorCode::ResourceExhausted)?;
+                state
+                    .push(sb)
+                    .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
             }
-            Ok::<_, Error>(())
+            Ok::<_, DmError>(())
         })?;
 
         if count == 0 {
@@ -284,7 +292,7 @@ impl<const N: usize> Bindings<N> {
             );
         }
 
-        self.store_persist(ctx)
+        Ok(self.store_persist(ctx)?)
     }
 
     /// Append one entry for `(endpoint_id, fab_idx)`.
@@ -294,7 +302,7 @@ impl<const N: usize> Bindings<N> {
         endpoint_id: EndptId,
         fab_idx: NonZeroU8,
         entry: &TargetStruct<'a>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let sb = Self::parse_target(endpoint_id, fab_idx, entry)?;
 
         info!(
@@ -305,11 +313,11 @@ impl<const N: usize> Bindings<N> {
         self.state.lock(|state| {
             state
                 .push(sb)
-                .map_err(|_| -> Error { ErrorCode::ResourceExhausted.into() })?;
-            Ok::<_, Error>(())
+                .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
+            Ok::<_, DmError>(())
         })?;
 
-        self.store_persist(ctx)
+        Ok(self.store_persist(ctx)?)
     }
 
     /// The total number of [`Binding`] entries in the registry, across **all**
@@ -357,7 +365,7 @@ impl<const N: usize> Bindings<N> {
         endpoint_id: EndptId,
         fab_filter: Option<NonZeroU8>,
         builder: ArrayAttributeRead<TargetStructArrayBuilder<P>, TargetStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         self.state.lock(|state| {
             let mut iter = state
                 .iter()
@@ -378,7 +386,7 @@ impl<const N: usize> Bindings<N> {
                 }
                 ArrayAttributeRead::ReadOne(index, item) => {
                     let Some(e) = iter.nth(index as usize) else {
-                        return Err(ErrorCode::ConstraintError.into());
+                        return Err(ImStatusErrorCode::ConstraintError.into());
                     };
                     let item = item.node(e.node)?;
                     let item = item.group(e.group)?;
@@ -435,12 +443,12 @@ impl<const N: usize> ClusterHandler for BindingHandler<'_, N> {
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
-            LifecycleOp::Startup => self.bindings.load_persist(ctx.kv()),
-            LifecycleOp::FactoryReset => ctx
+            LifecycleOp::Startup => Ok(self.bindings.load_persist(ctx.kv())?),
+            LifecycleOp::FactoryReset => Ok(ctx
                 .kv()
-                .access(|store, buf| self.bindings.reset_persist(store, buf)),
+                .access(|store, buf| self.bindings.reset_persist(store, buf))?),
             LifecycleOp::FailSafeCommit | LifecycleOp::FailSafeExpiry => Ok(()),
             LifecycleOp::FabricRemoval { fab_idx } => {
                 if self.bindings.remove_for_fabric(fab_idx) {
@@ -456,7 +464,7 @@ impl<const N: usize> ClusterHandler for BindingHandler<'_, N> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<TargetStructArrayBuilder<P>, TargetStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let attr = ctx.attr();
         // Translate the framework's `(fab_filter: bool, fab_idx: u8)` pair
         // into `Option<NonZeroU8>`. A reader that opted into fabric
@@ -464,7 +472,7 @@ impl<const N: usize> ClusterHandler for BindingHandler<'_, N> {
         // empty list — that's how the spec describes the "no accessing
         // fabric" state for fabric-scoped attrs.
         let fab_filter = if attr.fab_filter {
-            Some(NonZeroU8::new(attr.fab_idx).ok_or(ErrorCode::UnsupportedAccess)?)
+            Some(NonZeroU8::new(attr.fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess)?)
         } else {
             None
         };
@@ -475,11 +483,12 @@ impl<const N: usize> ClusterHandler for BindingHandler<'_, N> {
         &self,
         ctx: impl WriteContext,
         value: ArrayAttributeWrite<TLVArray<'_, TargetStruct<'_>>, TargetStruct<'_>>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Fabric-scoped writes require a valid accessor fabric — the
         // `NonZeroU8::new` conversion is the type-system encoding of
         // that requirement.
-        let fab_idx = NonZeroU8::new(ctx.attr().fab_idx).ok_or(ErrorCode::UnsupportedAccess)?;
+        let fab_idx =
+            NonZeroU8::new(ctx.attr().fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess)?;
 
         match value {
             ArrayAttributeWrite::Replace(list) => {
@@ -494,7 +503,7 @@ impl<const N: usize> ClusterHandler for BindingHandler<'_, N> {
             // the framework converts these to InvalidAction before
             // reaching us, but match exhaustively to be safe.
             ArrayAttributeWrite::Update(_, _) | ArrayAttributeWrite::Remove(_) => {
-                Err(ErrorCode::InvalidAction.into())
+                Err(ImStatusErrorCode::InvalidAction.into())
             }
         }
     }

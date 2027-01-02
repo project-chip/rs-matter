@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -20,8 +20,8 @@
 use core::future::{pending, Future};
 use core::net::SocketAddr;
 
-use crate::error::{Error, ErrorCode};
 use crate::network::{Address, NetworkReceive, NetworkSend};
+use crate::network::{NetworkError, NetworkErrorCode};
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
 use crate::utils::timers::Duration;
@@ -77,18 +77,19 @@ pub trait TcpNetworkSockets: MaybeSendSync {
     type Socket: TcpNetworkSocket;
 
     /// Accept at most one incoming peer.
-    fn accept(&self)
-        -> impl Future<Output = Result<(SocketAddr, Self::Socket), Error>> + MaybeSend;
+    fn accept(
+        &self,
+    ) -> impl Future<Output = Result<(SocketAddr, Self::Socket), NetworkError>> + MaybeSend;
 
     /// Establish an outbound TCP connection to `addr`.
     ///
     /// Server-only listeners that do not support outbound connections may keep
-    /// the default implementation, which returns [`ErrorCode::NoNetworkInterface`].
+    /// the default implementation, which returns [`NetworkErrorCode::NoNetworkInterface`].
     fn connect(
         &self,
         _addr: SocketAddr,
-    ) -> impl Future<Output = Result<Self::Socket, Error>> + MaybeSend {
-        core::future::ready(Err(ErrorCode::NoNetworkInterface.into()))
+    ) -> impl Future<Output = Result<Self::Socket, NetworkError>> + MaybeSend {
+        core::future::ready(Err(NetworkErrorCode::NoNetworkInterface.into()))
     }
 }
 
@@ -97,14 +98,14 @@ impl<T: TcpNetworkSockets> TcpNetworkSockets for &T {
 
     fn accept(
         &self,
-    ) -> impl Future<Output = Result<(SocketAddr, Self::Socket), Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<(SocketAddr, Self::Socket), NetworkError>> + MaybeSend {
         (*self).accept()
     }
 
     fn connect(
         &self,
         addr: SocketAddr,
-    ) -> impl Future<Output = Result<Self::Socket, Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<Self::Socket, NetworkError>> + MaybeSend {
         (*self).connect(addr)
     }
 }
@@ -114,11 +115,17 @@ pub trait TcpNetworkRead: MaybeSend {
     /// Read stream bytes; zero indicates EOF.
     ///
     /// Must be cancel-safe: dropping a pending future must not consume input bytes.
-    fn read(&mut self, buf: &mut [u8]) -> impl Future<Output = Result<usize, Error>> + MaybeSend;
+    fn read(
+        &mut self,
+        buf: &mut [u8],
+    ) -> impl Future<Output = Result<usize, NetworkError>> + MaybeSend;
 }
 
 impl<T: TcpNetworkRead> TcpNetworkRead for &mut T {
-    fn read(&mut self, buf: &mut [u8]) -> impl Future<Output = Result<usize, Error>> + MaybeSend {
+    fn read(
+        &mut self,
+        buf: &mut [u8],
+    ) -> impl Future<Output = Result<usize, NetworkError>> + MaybeSend {
         (*self).read(buf)
     }
 }
@@ -128,11 +135,17 @@ pub trait TcpNetworkWrite: MaybeSend {
     /// Write stream bytes; zero indicates a closed stream.
     ///
     /// Must be cancel-safe: dropping a pending future must not report bytes as written.
-    fn write(&mut self, buf: &[u8]) -> impl Future<Output = Result<usize, Error>> + MaybeSend;
+    fn write(
+        &mut self,
+        buf: &[u8],
+    ) -> impl Future<Output = Result<usize, NetworkError>> + MaybeSend;
 }
 
 impl<T: TcpNetworkWrite> TcpNetworkWrite for &mut T {
-    fn write(&mut self, buf: &[u8]) -> impl Future<Output = Result<usize, Error>> + MaybeSend {
+    fn write(
+        &mut self,
+        buf: &[u8],
+    ) -> impl Future<Output = Result<usize, NetworkError>> + MaybeSend {
         (*self).write(buf)
     }
 }
@@ -159,13 +172,13 @@ pub trait TcpNetworkSocket: MaybeSend {
     ///
     /// This may wait for as long as the peer does not acknowledge. [`TcpNetwork`] waits
     /// at most [`TcpConfig::close_timeout`], and then calls [`Self::abort`].
-    fn close(&mut self) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    fn close(&mut self) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend;
 
     /// Reset the stream (for example, send TCP RST), and wait until the reset is sent.
     ///
     /// Implementations that send the reset without waiting, or whose [`Self::close`]
     /// does not wait for the peer, may keep the default no-op implementation.
-    fn abort(&mut self) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    fn abort(&mut self) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend {
         core::future::ready(Ok(()))
     }
 
@@ -173,7 +186,7 @@ pub trait TcpNetworkSocket: MaybeSend {
     ///
     /// Implementations that do not support keep-alive configuration may keep
     /// the default no-op implementation.
-    fn set_keep_alive(&mut self, _keep_alive: Option<TcpKeepAlive>) -> Result<(), Error> {
+    fn set_keep_alive(&mut self, _keep_alive: Option<TcpKeepAlive>) -> Result<(), NetworkError> {
         Ok(())
     }
 }
@@ -193,15 +206,15 @@ impl<T: TcpNetworkSocket> TcpNetworkSocket for &mut T {
         (*self).split()
     }
 
-    fn close(&mut self) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    fn close(&mut self) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend {
         (*self).close()
     }
 
-    fn abort(&mut self) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    fn abort(&mut self) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend {
         (*self).abort()
     }
 
-    fn set_keep_alive(&mut self, keep_alive: Option<TcpKeepAlive>) -> Result<(), Error> {
+    fn set_keep_alive(&mut self, keep_alive: Option<TcpKeepAlive>) -> Result<(), NetworkError> {
         (*self).set_keep_alive(keep_alive)
     }
 }
@@ -214,20 +227,26 @@ impl TcpNetworkSockets for NoTcp {
 
     fn accept(
         &self,
-    ) -> impl Future<Output = Result<(SocketAddr, Self::Socket), Error>> + MaybeSend {
+    ) -> impl Future<Output = Result<(SocketAddr, Self::Socket), NetworkError>> + MaybeSend {
         pending()
     }
 }
 
 impl TcpNetworkRead for NoTcp {
-    fn read(&mut self, _buf: &mut [u8]) -> impl Future<Output = Result<usize, Error>> + MaybeSend {
-        core::future::ready(Err(ErrorCode::NoNetworkInterface.into()))
+    fn read(
+        &mut self,
+        _buf: &mut [u8],
+    ) -> impl Future<Output = Result<usize, NetworkError>> + MaybeSend {
+        core::future::ready(Err(NetworkErrorCode::NoNetworkInterface.into()))
     }
 }
 
 impl TcpNetworkWrite for NoTcp {
-    fn write(&mut self, _buf: &[u8]) -> impl Future<Output = Result<usize, Error>> + MaybeSend {
-        core::future::ready(Err(ErrorCode::NoNetworkInterface.into()))
+    fn write(
+        &mut self,
+        _buf: &[u8],
+    ) -> impl Future<Output = Result<usize, NetworkError>> + MaybeSend {
+        core::future::ready(Err(NetworkErrorCode::NoNetworkInterface.into()))
     }
 }
 
@@ -239,7 +258,7 @@ impl TcpNetworkSocket for NoTcp {
         (NoTcp, NoTcp)
     }
 
-    fn close(&mut self) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    fn close(&mut self) -> impl Future<Output = Result<(), NetworkError>> + MaybeSend {
         core::future::ready(Ok(()))
     }
 }
@@ -350,15 +369,15 @@ impl<'a, L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF:
 {
     /// Bind `sockets` to caller-owned `buffers` with `config`.
     ///
-    /// Returns [`ErrorCode::ResourceExhausted`] if `buffers` is already bound
+    /// Returns [`NetworkErrorCode::ResourceExhausted`] if `buffers` is already bound
     /// to another active [`TcpNetwork`] instance.
     pub fn new(
         sockets: L,
         buffers: &'a TcpNetworkBuffers<N, SLOTS, TX_BUF>,
         config: &TcpConfig,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, NetworkError> {
         if !buffers.acquire() {
-            return Err(ErrorCode::ResourceExhausted.into());
+            return Err(NetworkErrorCode::ResourceExhausted.into());
         }
         buffers.reset_all();
         Ok(Self {
@@ -372,7 +391,7 @@ impl<'a, L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF:
     /// Drive TCP accept/connect and all `SLOTS` concurrent peer I/O loops.
     ///
     /// Run concurrently with the Matter transport. No blocking mutex is held across `.await`.
-    pub async fn run(&self) -> Result<(), Error> {
+    pub async fn run(&self) -> Result<(), NetworkError> {
         self.buffers
             .run_with_listener(&self.sockets, &self.slot_sockets, &self.config)
             .await
@@ -390,7 +409,7 @@ impl<L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF: usi
 impl<L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF: usize> NetworkSend
     for TcpNetwork<'_, L, N, SLOTS, TX_BUF>
 {
-    async fn send_to(&mut self, data: &[u8], address: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], address: Address) -> Result<(), NetworkError> {
         self.buffers.send_to(data, address, &self.config).await
     }
 }
@@ -398,7 +417,7 @@ impl<L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF: usi
 impl<L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF: usize> NetworkSend
     for &TcpNetwork<'_, L, N, SLOTS, TX_BUF>
 {
-    async fn send_to(&mut self, data: &[u8], address: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, data: &[u8], address: Address) -> Result<(), NetworkError> {
         self.buffers.send_to(data, address, &self.config).await
     }
 }
@@ -406,15 +425,15 @@ impl<L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF: usi
 impl<L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF: usize> NetworkReceive
     for TcpNetwork<'_, L, N, SLOTS, TX_BUF>
 {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         self.buffers.wait_available().await
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         self.buffers.recv_from(buffer).await
     }
 
-    async fn wait_available_or_closed(&mut self) -> Result<Option<Address>, Error> {
+    async fn wait_available_or_closed(&mut self) -> Result<Option<Address>, NetworkError> {
         self.buffers.wait_available_or_closed().await
     }
 }
@@ -422,15 +441,15 @@ impl<L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF: usi
 impl<L: TcpNetworkSockets, const N: usize, const SLOTS: usize, const TX_BUF: usize> NetworkReceive
     for &TcpNetwork<'_, L, N, SLOTS, TX_BUF>
 {
-    async fn wait_available(&mut self) -> Result<(), Error> {
+    async fn wait_available(&mut self) -> Result<(), NetworkError> {
         self.buffers.wait_available().await
     }
 
-    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+    async fn recv_from(&mut self, buffer: &mut [u8]) -> Result<(usize, Address), NetworkError> {
         self.buffers.recv_from(buffer).await
     }
 
-    async fn wait_available_or_closed(&mut self) -> Result<Option<Address>, Error> {
+    async fn wait_available_or_closed(&mut self) -> Result<Option<Address>, NetworkError> {
         self.buffers.wait_available_or_closed().await
     }
 }
@@ -481,7 +500,7 @@ mod tests {
     struct MockWrite<'a>(&'a MockStream);
 
     impl TcpNetworkRead for MockRead<'_> {
-        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, NetworkError> {
             loop {
                 let notif = {
                     let mut state = self.0 .0.lock().unwrap();
@@ -503,7 +522,7 @@ mod tests {
     }
 
     impl TcpNetworkWrite for MockWrite<'_> {
-        async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+        async fn write(&mut self, buf: &[u8]) -> Result<usize, NetworkError> {
             loop {
                 let notif = {
                     let mut state = self.0 .0.lock().unwrap();
@@ -533,7 +552,7 @@ mod tests {
             (MockRead(self), MockWrite(self))
         }
 
-        async fn close(&mut self) -> Result<(), Error> {
+        async fn close(&mut self) -> Result<(), NetworkError> {
             let hangs = {
                 let mut state = self.0.lock().unwrap();
                 state.closed = true;
@@ -549,12 +568,12 @@ mod tests {
             Ok(())
         }
 
-        async fn abort(&mut self) -> Result<(), Error> {
+        async fn abort(&mut self) -> Result<(), NetworkError> {
             self.0.lock().unwrap().aborted = true;
             Ok(())
         }
 
-        fn set_keep_alive(&mut self, keep_alive: Option<TcpKeepAlive>) -> Result<(), Error> {
+        fn set_keep_alive(&mut self, keep_alive: Option<TcpKeepAlive>) -> Result<(), NetworkError> {
             self.0.lock().unwrap().keep_alive = keep_alive;
             Ok(())
         }
@@ -593,7 +612,7 @@ mod tests {
         // TODO MSRV update (1.95): use `try_update` and drop `#[allow(deprecated)]`.
         // `fetch_update` is deprecated in favour of `try_update`, which needs Rust 1.95.
         #[allow(deprecated)]
-        async fn accept(&self) -> Result<(SocketAddr, Self::Socket), Error> {
+        async fn accept(&self) -> Result<(SocketAddr, Self::Socket), NetworkError> {
             self.accept_calls.fetch_add(1, Ordering::SeqCst);
             loop {
                 if self
@@ -601,7 +620,7 @@ mod tests {
                     .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1))
                     .is_ok()
                 {
-                    return Err(ErrorCode::ResourceExhausted.into());
+                    return Err(NetworkErrorCode::ResourceExhausted.into());
                 }
                 let wait = {
                     let mut peers = self.peers.lock().unwrap();
@@ -616,14 +635,14 @@ mod tests {
 
         // TODO MSRV update (1.95): use `try_update` and drop `#[allow(deprecated)]`.
         #[allow(deprecated)]
-        async fn connect(&self, _addr: SocketAddr) -> Result<Self::Socket, Error> {
+        async fn connect(&self, _addr: SocketAddr) -> Result<Self::Socket, NetworkError> {
             self.connect_calls.fetch_add(1, Ordering::SeqCst);
             if self
                 .connect_errors_remaining
                 .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| v.checked_sub(1))
                 .is_ok()
             {
-                return Err(ErrorCode::ResourceExhausted.into());
+                return Err(NetworkErrorCode::ResourceExhausted.into());
             }
             let gate = self.connect_gate.lock().unwrap().clone();
             if let Some(gate) = gate {
@@ -655,7 +674,7 @@ mod tests {
         let second = TcpNetwork::new(MockListener::default(), &buffers, &config);
         assert!(matches!(
             second,
-            Err(e) if e.code() == ErrorCode::ResourceExhausted
+            Err(e) if e.code() == NetworkErrorCode::ResourceExhausted
         ));
 
         drop(first);
@@ -1115,7 +1134,7 @@ mod tests {
                 let err = NetworkSend::send_to(&mut &net, b"bad", addr2)
                     .await
                     .unwrap_err();
-                assert_eq!(err.code(), ErrorCode::ResourceExhausted);
+                assert_eq!(err.code(), NetworkErrorCode::ResourceExhausted);
 
                 // Release connect() and verify both queued frames are written over a single connection
                 gate.notify();
@@ -1343,7 +1362,7 @@ mod tests {
                 let err = NetworkSend::send_to(&mut &net, b"four", addr)
                     .await
                     .unwrap_err();
-                assert_eq!(err.code(), ErrorCode::ResourceExhausted);
+                assert_eq!(err.code(), NetworkErrorCode::ResourceExhausted);
             });
 
             match select(runner, test).await {
@@ -1649,7 +1668,7 @@ mod tests {
     fn blanket_impls_forward_socket_and_listener_calls() {
         async fn accept_via_ref<L: TcpNetworkSockets>(
             sockets: L,
-        ) -> Result<(SocketAddr, L::Socket), Error> {
+        ) -> Result<(SocketAddr, L::Socket), NetworkError> {
             sockets.accept().await
         }
 
@@ -1844,7 +1863,7 @@ mod tests {
                 let err = NetworkSend::send_to(&mut &net, b"full", addr)
                     .await
                     .unwrap_err();
-                assert_eq!(err.code(), ErrorCode::ResourceExhausted);
+                assert_eq!(err.code(), NetworkErrorCode::ResourceExhausted);
             });
 
             match select(runner, test).await {
@@ -1872,7 +1891,7 @@ mod tests {
                 .await
                 .unwrap()
                 .unwrap_err();
-                assert_eq!(err.code(), ErrorCode::BufferTooSmall);
+                assert_eq!(err.code(), NetworkErrorCode::BufferTooSmall);
 
                 with_timeout(Duration::from_secs(2), async {
                     while !peer.lock().unwrap().closed {

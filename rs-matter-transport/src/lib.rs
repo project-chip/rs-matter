@@ -45,7 +45,6 @@ use domain::base::name::ToLabelIter;
 use rand_core::Rng;
 
 use crate::crypto::Crypto;
-use crate::error::{Error, ErrorCode};
 use crate::fabric::MAX_FABRICS;
 #[cfg(feature = "groups")]
 use crate::fabric::MAX_GROUPS_PER_FABRIC;
@@ -56,9 +55,10 @@ use crate::network::mdns::{
     MdnsBrowseQuery, MdnsBrowseState, MdnsRemoteService, MdnsResolveState, ResolvedAddr,
     ResolvedNode, MAX_BROWSE_IDS, MAX_RESOLVE_CANDIDATES,
 };
-use crate::network::{MatterRemoteService, NetworkMulticast};
+use crate::network::{MatterRemoteService, NetworkError, NetworkMulticast};
 use crate::sc::{sc_write, OpCode, SCStatusCodes, StatusReport, PROTO_ID_SECURE_CHANNEL};
 use crate::tlv::TLVElement;
+use crate::utils::error::BufferError;
 #[cfg(feature = "groups")]
 use crate::utils::futures::select4;
 use crate::utils::futures::{select, select3, Coalesce, Either};
@@ -75,6 +75,7 @@ use crate::utils::sync::{
 use rs_matter_node_core::MATTER_PORT;
 
 use dedup::RxCtrState;
+use error::RxError;
 use exchange::{Exchange, ExchangeId, ExchangeState, MessageMeta, ResponderState, Role};
 use network::{Address, IpAddr, Ipv6Addr, NetworkReceive, NetworkSend, SocketAddr, SocketAddrV6};
 use packet::PacketHdr;
@@ -98,11 +99,13 @@ use rs_matter_node_core::{basic_info, fabric, icd};
 use rs_matter_pairing as pairing;
 use rs_matter_tlv as tlv;
 use rs_matter_utils as utils;
-use rs_matter_utils::error;
+
+pub use error::{PacketError, PacketErrorCode, TransportError, TransportErrorCode};
 
 mod buffers;
 mod case_setup;
 pub mod dedup;
+mod error;
 
 pub mod exchange;
 #[cfg(feature = "groups")]
@@ -337,15 +340,15 @@ impl Transport {
 
     /// Reset the transport state by clearing the RX buffer and the TX buffer
     /// NOTE: User should be careful _not_ to call this method while the transport layer and/or the built-in mDNS is running.
-    pub fn reset(&self) -> Result<(), Error> {
+    pub fn reset(&self) -> Result<(), TransportError> {
         self.rx
             .try_lock()
-            .map_err(|_| ErrorCode::InvalidState)?
+            .map_err(|_| TransportErrorCode::InvalidState)?
             .buf
             .clear();
         self.tx
             .try_lock()
-            .map_err(|_| ErrorCode::InvalidState)?
+            .map_err(|_| TransportErrorCode::InvalidState)?
             .buf
             .clear();
 
@@ -493,7 +496,7 @@ impl Transport {
     /// deposit a service answer. Multiple concurrent callers serialize: each waits for
     /// any in-flight resolve to finish before placing its own.
     ///
-    /// Returns [`ErrorCode::NotFound`] if no service answer arrives within the timeout.
+    /// Returns [`TransportErrorCode::NotFound`] if no service answer arrives within the timeout.
     /// If this future is dropped before completing, the rendezvous is reset so
     /// other callers can proceed.
     ///
@@ -505,9 +508,9 @@ impl Transport {
         &self,
         service: MatterRemoteService,
         timeout_ms: u32,
-    ) -> Result<ResolvedNode, Error> {
+    ) -> Result<ResolvedNode, TransportError> {
         if !self.wait_mdns_ready().await {
-            return Err(ErrorCode::NotFound.into());
+            return Err(TransportErrorCode::NotFound.into());
         }
 
         // 1. Serialize with other resolvers and place the request.
@@ -569,7 +572,7 @@ impl Transport {
 
         match select(&mut wait, &mut timer).await {
             Either::First(node) => Ok(node),
-            Either::Second(_) => Err(ErrorCode::NotFound.into()),
+            Either::Second(_) => Err(TransportErrorCode::NotFound.into()),
         }
     }
 
@@ -759,7 +762,7 @@ impl Transport {
         query: &MdnsBrowseQuery,
         window_ms: u32,
         mut f: F,
-    ) -> Result<(), Error>
+    ) -> Result<(), TransportError>
     where
         F: FnMut(MdnsBrowseMatch),
     {
@@ -804,7 +807,7 @@ impl Transport {
     pub async fn resolve_commissionable_addrs(
         &self,
         id: u64,
-    ) -> Result<Vec<Address, MAX_RESOLVE_CANDIDATES>, Error> {
+    ) -> Result<Vec<Address, MAX_RESOLVE_CANDIDATES>, TransportError> {
         self.resolve_addrs(MatterRemoteService::Commissionable { id })
             .await
     }
@@ -816,7 +819,7 @@ impl Transport {
         &self,
         compressed_fabric_id: u64,
         node_id: u64,
-    ) -> Result<Vec<Address, MAX_RESOLVE_CANDIDATES>, Error> {
+    ) -> Result<Vec<Address, MAX_RESOLVE_CANDIDATES>, TransportError> {
         self.resolve_addrs(MatterRemoteService::Operational {
             compressed_fabric_id,
             node_id,
@@ -828,7 +831,7 @@ impl Transport {
     async fn resolve_addrs(
         &self,
         service: MatterRemoteService,
-    ) -> Result<Vec<Address, MAX_RESOLVE_CANDIDATES>, Error> {
+    ) -> Result<Vec<Address, MAX_RESOLVE_CANDIDATES>, TransportError> {
         let resolved = self.resolve(service, Self::RESOLVE_TIMEOUT_MS).await?;
 
         let mut addrs = Vec::new();
@@ -919,7 +922,7 @@ impl Transport {
         });
     }
 
-    pub(crate) async fn accept_if<'a, F>(&'a self, mut f: F) -> Result<Exchange<'a>, Error>
+    pub(crate) async fn accept_if<'a, F>(&'a self, mut f: F) -> Result<Exchange<'a>, TransportError>
     where
         F: FnMut(&Session, &ExchangeState, &Packet<MAX_RX_BUF_SIZE>) -> bool,
     {
@@ -987,7 +990,7 @@ impl Transport {
         &'a self,
         crypto: C,
         session_id: u32,
-    ) -> Result<Exchange<'a>, Error> {
+    ) -> Result<Exchange<'a>, TransportError> {
         self.with_sessions(|sessions| self.add_initiator_exchange(sessions, crypto, session_id))
     }
 
@@ -996,12 +999,12 @@ impl Transport {
         sessions: &mut Sessions,
         crypto: C,
         session_id: u32,
-    ) -> Result<Exchange<'a>, Error> {
+    ) -> Result<Exchange<'a>, TransportError> {
         sessions
             .get(session_id)
             // Only active sessions initiate new exchanges
             .filter(|sess| sess.state() == SessionState::Active)
-            .ok_or(ErrorCode::NoSession)?;
+            .ok_or(TransportErrorCode::NoSession)?;
 
         let exch_id = sessions.get_next_exch_id(crypto)?;
 
@@ -1012,7 +1015,7 @@ impl Transport {
 
         let exch_index = session
             .add_exch(exch_id, Role::Initiator(Default::default()))
-            .ok_or(ErrorCode::NoSpaceExchanges)?;
+            .ok_or(TransportErrorCode::ResourceExhausted)?;
 
         let id = ExchangeId::new(session.id, exch_index);
 
@@ -1031,10 +1034,10 @@ impl Transport {
         &'a self,
         crypto: &C,
         peer_addr: Address,
-    ) -> Result<Exchange<'a>, Error> {
+    ) -> Result<Exchange<'a>, TransportError> {
         match self.try_initiate_plaintext(crypto, peer_addr) {
             Ok(exchange) => Ok(exchange),
-            Err(e) if e.code() == ErrorCode::NoSpaceSessions => {
+            Err(e) if e.code() == TransportErrorCode::ResourceExhausted => {
                 self.evict_some_session(crypto).await?;
                 self.try_initiate_plaintext(crypto, peer_addr)
             }
@@ -1049,7 +1052,7 @@ impl Transport {
         &'a self,
         crypto: C,
         peer_addr: Address,
-    ) -> Result<Exchange<'a>, Error> {
+    ) -> Result<Exchange<'a>, TransportError> {
         // Both under one lock, as the transport removes a plaintext session
         // without exchanges as soon as it sees one
         self.with_sessions(|sessions| {
@@ -1070,8 +1073,10 @@ impl Transport {
         sessions: &mut Sessions,
         crypto: C,
         peer_addr: Address,
-    ) -> Result<u32, Error> {
-        let mut rand = crypto.rand()?;
+    ) -> Result<u32, TransportError> {
+        let mut rand = crypto
+            .rand()
+            .map_err(|e| e.convert(TransportErrorCode::Crypto))?;
 
         let session = sessions.add(rand.next_u32(), false, peer_addr, None)?;
 
@@ -1149,7 +1154,7 @@ pub enum TransportPreference {
     ///
     /// Requires the peer to have advertised TCP server support
     /// ([`ResolvedNode::tcp_capable`]). If it has not, establishment fails with
-    /// [`ErrorCode::NoNetworkInterface`] rather than quietly falling back to UDP -
+    /// `NoNetworkInterface` rather than quietly falling back to UDP -
     /// a silent downgrade would hand the caller a session that cannot carry what
     /// it asked to send.
     LargePayload,
@@ -1304,7 +1309,10 @@ impl Drop for MdnsBrowseGuard<'_> {
 }
 
 impl Transport {
-    pub(crate) async fn evict_some_session<C: Crypto>(&self, crypto: &C) -> Result<(), Error> {
+    pub(crate) async fn evict_some_session<C: Crypto>(
+        &self,
+        crypto: &C,
+    ) -> Result<(), TransportError> {
         let mut tx = self.get_if_tx(|packet| packet.buf.is_empty()).await;
         tx.clear_on_drop(true); // By default, if an error occurs
 
@@ -1316,7 +1324,7 @@ impl Transport {
 
             Ok(())
         } else {
-            Err(ErrorCode::NoSpaceSessions.into())
+            Err(TransportErrorCode::ResourceExhausted.into())
         }
     }
 
@@ -1325,7 +1333,7 @@ impl Transport {
         crypto: &C,
         packet: &mut Packet<N>,
         session: Option<&mut Session>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), PacketError> {
         assert!(matches!(
             packet.tx_info.payload_state,
             TxPayloadState::NotEncoded { .. }
@@ -1392,9 +1400,9 @@ impl Transport {
         exchange_index: Option<usize>,
         encode: bool,
         payload_writer: F,
-    ) -> Result<(), Error>
+    ) -> Result<(), TransportError>
     where
-        F: FnOnce(&mut WriteBuf) -> Result<Option<MessageMeta>, Error>,
+        F: FnOnce(&mut WriteBuf) -> Result<Option<MessageMeta>, BufferError>,
     {
         // TODO: Resizing might be a bit expensive with large buffers
         // Resizing to `N` is always safe because it is a responsibility of the caller to ensure that N is <= `MAX_RX_BUF_SIZE`,
@@ -1407,7 +1415,9 @@ impl Transport {
             PacketHdr::HDR_RESERVE,
         );
 
-        let Some(meta) = payload_writer(&mut wb)? else {
+        let meta =
+            payload_writer(&mut wb).map_err(|e| e.convert(TransportErrorCode::BufferTooSmall))?;
+        let Some(meta) = meta else {
             packet.buf.clear();
             return Ok(());
         };
@@ -1446,7 +1456,7 @@ impl Transport {
                 || packet.header.proto.is_reliable()
             {
                 // We can encode packets without a session only when they are unencrypted and do not need a retransmission
-                Err(ErrorCode::NoSession)?;
+                Err(TransportErrorCode::NoSession)?;
             }
 
             let src_nodeid = packet.header.plain.get_src_nodeid();
@@ -1470,7 +1480,16 @@ impl Transport {
         }
 
         if encode {
-            self.encode_packet(crypto, packet, session)?;
+            // The caller sends this packet itself, so it has to know that there is none
+            self.encode_packet(crypto, packet, session).map_err(|e| {
+                let code = match e.code() {
+                    PacketErrorCode::Invalid => TransportErrorCode::InvalidMessage,
+                    PacketErrorCode::BufferTooSmall => TransportErrorCode::BufferTooSmall,
+                    PacketErrorCode::Crypto => TransportErrorCode::Crypto,
+                };
+
+                e.convert(code)
+            })?;
         }
 
         Ok(())
@@ -1481,7 +1500,7 @@ impl Transport {
         crypto: &C,
         packet: &mut Packet<N>,
         encode: bool,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, TransportError> {
         self.with_sessions(|sessions| {
             let id = sessions.get_session_for_eviction().map(|sess| sess.id);
             if let Some(id) = id {
@@ -1503,7 +1522,7 @@ impl Transport {
         sessions: &mut Sessions,
         id: u32,
         encode: bool,
-    ) -> Result<(), Error> {
+    ) -> Result<(), TransportError> {
         packet.header.proto.exch_id = sessions.get_next_exch_id(crypto)?;
         packet.header.proto.set_initiator();
 
@@ -1561,12 +1580,15 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
     ///
     /// The `multicast` implementation is only used to manage group (multicast)
     /// membership, so without the `groups` feature it is accepted but never used.
+    ///
+    /// Only returns when `recv` fails. A packet that cannot be sent, or a received one
+    /// that cannot be processed, is logged and dropped.
     pub async fn run<S, R, M>(
         &mut self,
         send: S,
         recv: R,
         #[cfg_attr(not(feature = "groups"), allow(unused_variables))] multicast: M,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         S: NetworkSend,
         R: NetworkReceive,
@@ -1628,7 +1650,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         &self,
         packet: &Packet<N>,
         fabrics: &crate::fabric::Fabrics,
-        e: &Error,
+        e: &RxError,
     ) {
         use crate::groupcast;
 
@@ -1646,13 +1668,13 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
             return;
         };
 
-        let (result, authenticated) = match e.code() {
+        let (result, authenticated) = match e {
             // No candidate key was available to even attempt decryption
-            ErrorCode::NoSession => (groupcast::TestResult::NoAvailableKey, false),
+            RxError::NoSession => (groupcast::TestResult::NoAvailableKey, false),
             // Candidate key(s) were tried, none authenticated the message
-            ErrorCode::InvalidSignature => (groupcast::TestResult::FailedAuth, false),
+            RxError::NotAuthenticated => (groupcast::TestResult::FailedAuth, false),
             // Authenticated, but a duplicate of an already-received message
-            ErrorCode::Duplicate => (groupcast::TestResult::MessageReplay, true),
+            RxError::Duplicate => (groupcast::TestResult::MessageReplay, true),
             _ => (groupcast::TestResult::GeneralError, false),
         };
 
@@ -1682,7 +1704,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         &self,
         mut multicast: M,
         joined: &mut Vec<Ipv6Addr, MAX_GROUP_ADDRS>,
-    ) -> Result<(), Error>
+    ) -> Result<(), NetworkError>
     where
         M: NetworkMulticast,
     {
@@ -1763,7 +1785,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         }
     }
 
-    async fn process_tx<S>(&self, send: &IfMutex<S>) -> Result<(), Error>
+    async fn process_tx<S>(&self, send: &IfMutex<S>) -> Result<(), NetworkError>
     where
         S: NetworkSend,
     {
@@ -1787,31 +1809,43 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
             } = tx.tx_info.payload_state
             {
                 let encoded = self.transport.with_sessions(|sessions| {
-                    if let Some(session) = sessions.get_for_tx(session_id) {
-                        if !numbered {
-                            session.assign_msg_ctr(exchange_index, &mut tx.header);
-                        }
-
-                        self.transport
-                            .encode_packet(&self.crypto, &mut tx, Some(session))?;
-
-                        Ok::<_, Error>(true)
-                    } else {
+                    let Some(session) = sessions.get_for_tx(session_id) else {
                         error!(
                             "TX packet has session ID {}, but no such session exists, dropping",
                             session_id
                         );
 
-                        Ok(false)
+                        return false;
+                    };
+
+                    if !numbered {
+                        session.assign_msg_ctr(exchange_index, &mut tx.header);
                     }
-                })?;
+
+                    match self
+                        .transport
+                        .encode_packet(&self.crypto, &mut tx, Some(session))
+                    {
+                        Ok(()) => true,
+                        Err(e) => {
+                            // Only this packet is lost: its exchange sends it again, or
+                            // gives up on it
+                            error!(
+                                "TX packet for session ID {} cannot be encoded, dropping: {:?}",
+                                session_id, e
+                            );
+
+                            false
+                        }
+                    }
+                });
 
                 if !encoded {
                     continue;
                 }
             }
 
-            Self::netw_send(&mut *send, tx.peer, &tx.buf[tx.payload_start..], false).await?;
+            Self::netw_send(&mut *send, tx.peer, &tx.buf[tx.payload_start..], false).await;
 
             drop(send);
 
@@ -1823,7 +1857,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         }
     }
 
-    async fn process_rx<R, S>(&self, mut recv: R, send: &IfMutex<S>) -> Result<(), Error>
+    async fn process_rx<R, S>(&self, mut recv: R, send: &IfMutex<S>) -> Result<(), NetworkError>
     where
         R: NetworkReceive,
         S: NetworkSend,
@@ -1870,7 +1904,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         }
     }
 
-    async fn process_orphaned(&self) -> Result<(), Error> {
+    async fn process_orphaned(&self) -> Result<(), NetworkError> {
         let mut rx_accept_timeout = pin!(self.process_accept_timeout_rx());
         let mut rx_orphaned = pin!(self.process_orphaned_rx());
         let mut exch_dropped = pin!(self.process_dropped_exchanges());
@@ -1880,7 +1914,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
             .await
     }
 
-    async fn process_accept_timeout_rx(&self) -> Result<(), Error> {
+    async fn process_accept_timeout_rx(&self) -> Result<(), NetworkError> {
         loop {
             // Only a received packet can time out waiting to be accepted, so there is
             // nothing to poll for while the RX buffer is empty
@@ -1905,7 +1939,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         }
     }
 
-    async fn process_orphaned_rx(&self) -> Result<(), Error> {
+    async fn process_orphaned_rx(&self) -> Result<(), NetworkError> {
         loop {
             trace!("Waiting for orphaned RX packets");
 
@@ -1916,7 +1950,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         }
     }
 
-    async fn process_dropped_exchanges(&self) -> Result<(), Error> {
+    async fn process_dropped_exchanges(&self) -> Result<(), NetworkError> {
         loop {
             trace!("Waiting for dropped exchanges");
 
@@ -1950,7 +1984,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         &self,
         packet: &mut Packet<N>,
         send: &IfMutex<S>,
-    ) -> Result<bool, Error>
+    ) -> Result<bool, TransportError>
     where
         S: NetworkSend,
     {
@@ -1964,7 +1998,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
             }
 
             match result {
-                Err(e) if matches!(e.code(), ErrorCode::Duplicate) => {
+                Err(RxError::Duplicate) => {
                     if packet.header.plain.is_group_session() {
                         // Group messages are multicast and don't use MRP; silently discard duplicates
                         mrp_log!(
@@ -2012,7 +2046,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                                 |_| Ok(Some(OpCode::MRPStandAloneAck.into())),
                             )?;
 
-                            Ok::<_, Error>(true)
+                            Ok::<_, TransportError>(true)
                         })?;
 
                         if written {
@@ -2022,13 +2056,13 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                                 &packet.buf[packet.payload_start..],
                                 true,
                             )
-                            .await?;
+                            .await;
                         }
                     } else {
                         mrp_log!("\n>>RCV {}\n      => Duplicate, discarding", packet);
                     }
                 }
-                Err(e) if matches!(e.code(), ErrorCode::NoSpaceSessions) => {
+                Err(RxError::NoSpaceSessions) => {
                     let meta = MessageMeta::from(&packet.header.proto);
 
                     if !packet.header.plain.is_encrypted() && meta.opens_unsecured_session() {
@@ -2071,7 +2105,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                                 &packet.buf[packet.payload_start..],
                                 true,
                             )
-                            .await?;
+                            .await;
                         } else {
                             // A Check-In: no answer, `Busy` or other
                             warn!(
@@ -2086,7 +2120,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                         );
                     }
                 }
-                Err(e) if matches!(e.code(), ErrorCode::NoSpaceExchanges) => {
+                Err(RxError::NoSpaceExchanges) => {
                     // TODO: Before closing the session, try to take other measures:
                     // - For CASESigma1 & PBKDFParamRequest - send Busy instead
                     // - For Interaction Model interactions that do need an ACK - send IM Busy,
@@ -2130,21 +2164,21 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                         &packet.buf[packet.payload_start..],
                         true,
                     )
-                    .await?;
+                    .await;
                 }
-                Err(e) if matches!(e.code(), ErrorCode::NoExchange) => {
+                Err(RxError::NoExchange) => {
                     mrp_log!(
                         "\n>>RCV {}\n      => No valid exchange found, dropping",
                         packet
                     );
                 }
-                Err(e) if matches!(e.code(), ErrorCode::InvalidProto) => {
+                Err(RxError::NotEncrypted) => {
                     warn!(
                         "\n>>RCV {}\n      => Not allowed unencrypted, dropping",
                         packet
                     );
                 }
-                Err(e) if matches!(e.code(), ErrorCode::NoSession) => {
+                Err(RxError::NoSession) => {
                     // A message on a session we don't have (e.g. one we lost to a
                     // reboot) is dropped without an answer: nothing about it can be
                     // authenticated, and the protocol defines no reply. The peer
@@ -2154,7 +2188,20 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                         packet
                     );
                 }
-                Err(e) => {
+                #[cfg(feature = "groups")]
+                Err(RxError::NotAuthenticated) => {
+                    debug!(
+                        "\n>>RCV {}\n      => No group key can decrypt it, dropping",
+                        packet
+                    );
+                }
+                Err(RxError::Packet(e)) => {
+                    debug!(
+                        "\n>>RCV {}\n      => Cannot be decoded ({:?}), dropping",
+                        packet, e
+                    );
+                }
+                Err(RxError::Failed(e)) => {
                     debug!("\n>>RCV {}\n      => Error ({:?}), dropping", packet, e);
                 }
                 Ok(new_exchange) => {
@@ -2374,7 +2421,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
     fn handle_dropped_exchange<const N: usize>(
         &self,
         packet: &mut Packet<N>,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, TransportError> {
         self.transport.with_sessions(|sessions| {
             let exch = sessions
                 .get_exch(|_, exch| exch.role.is_dropped_state() && exch.mrp.is_retrans_pending())
@@ -2436,7 +2483,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         })
     }
 
-    fn decode_packet<const N: usize>(&self, packet: &mut Packet<N>) -> Result<bool, Error> {
+    fn decode_packet<const N: usize>(&self, packet: &mut Packet<N>) -> Result<bool, RxError> {
         #[cfg(feature = "groups")]
         let mut group = false;
 
@@ -2473,7 +2520,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                 if !packet.header.plain.is_encrypted()
                     && packet.header.proto.proto_id != PROTO_ID_SECURE_CHANNEL
                 {
-                    Err(ErrorCode::InvalidProto)?;
+                    return Err(RxError::NotEncrypted);
                 }
 
                 return session.post_recv_undoable(
@@ -2503,12 +2550,14 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
 
                     let mut rand = self.crypto.rand()?;
 
-                    let session = sessions.add(
-                        rand.next_u32(),
-                        false,
-                        packet.peer,
-                        packet.header.plain.get_src_nodeid(),
-                    )?;
+                    let session = sessions
+                        .add(
+                            rand.next_u32(),
+                            false,
+                            packet.peer,
+                            packet.header.plain.get_src_nodeid(),
+                        )
+                        .map_err(|_| RxError::NoSpaceSessions)?;
 
                     // Session created successfully: decode, indicate packet payload slice and process further
                     return session.post_recv_undoable(
@@ -2530,7 +2579,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                 set_payload(packet, (0, 0));
             }
 
-            Err(ErrorCode::NoSession.into())
+            Err(RxError::NoSession)
         });
 
         #[cfg(feature = "groups")]
@@ -2543,7 +2592,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
 
     /// Derive the keys of a group message on-the-fly and decrypt it.
     #[cfg(feature = "groups")]
-    fn decode_group_packet<const N: usize>(&self, packet: &mut Packet<N>) -> Result<bool, Error> {
+    fn decode_group_packet<const N: usize>(&self, packet: &mut Packet<N>) -> Result<bool, RxError> {
         let mut result = None;
 
         self.node.with_fabrics(&mut |sessions, fabrics| {
@@ -2580,7 +2629,7 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
         })
     }
 
-    async fn netw_recv<R>(mut recv: R, buf: &mut [u8]) -> Result<(usize, Address), Error>
+    async fn netw_recv<R>(mut recv: R, buf: &mut [u8]) -> Result<(usize, Address), NetworkError>
     where
         R: NetworkReceive,
     {
@@ -2599,12 +2648,12 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
     }
 
     /// Send a packet with the locked `send`.
-    async fn netw_send<S>(
-        send: &mut S,
-        peer: Address,
-        data: &[u8],
-        system: bool,
-    ) -> Result<(), Error>
+    ///
+    /// A failure is only logged. It is normal, e.g. when the peer's network is not
+    /// reachable, and must not end the transport. The sender notices it by the
+    /// missing acknowledgement.
+    // TODO: Provide the error as a feedback to the packet creator instead, in the mutex data
+    async fn netw_send<S>(send: &mut S, peer: Address, data: &[u8], system: bool)
     where
         S: NetworkSend,
     {
@@ -2617,8 +2666,6 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                     if system { " (system)" } else { "" },
                     Bytes(data)
                 );
-
-                Ok(())
             }
             Err(e) => {
                 error!(
@@ -2628,11 +2675,6 @@ impl<'a, C: Crypto> TransportRunner<'a, C> {
                     if system { " (system)" } else { "" },
                     e
                 );
-
-                // Do not return an error as that would unroll the main `rs-matter` loop
-                // and sending errors are normal and can happen for various reasons
-                // TODO: Provide the error as a feedback to the packet creator instead, in the mutex data
-                Ok(())
             }
         }
     }
@@ -3241,10 +3283,10 @@ mod tests {
         assert!(runner.decode_packet(&mut packet).is_ok());
 
         let mut packet = plain_rx_packet(SRC, 2, PROTO_ID_INTERACTION_MODEL, 2);
-        assert_eq!(
-            runner.decode_packet(&mut packet).unwrap_err().code(),
-            ErrorCode::InvalidProto
-        );
+        assert!(matches!(
+            runner.decode_packet(&mut packet),
+            Err(RxError::NotEncrypted)
+        ));
 
         // Secure Channel messages on the same session are still accepted
         let mut packet = plain_rx_packet(SRC, 3, PROTO_ID_SECURE_CHANNEL, OpCode::PASEPake1 as u8);
@@ -3406,8 +3448,8 @@ mod tests {
 
         fn mdns_services(
             &self,
-            _f: &mut dyn FnMut(network::MatterLocalService) -> Result<(), Error>,
-        ) -> Result<(), Error> {
+            _f: &mut dyn FnMut(network::MatterLocalService) -> Result<(), NetworkError>,
+        ) -> Result<(), NetworkError> {
             unimplemented!()
         }
 
@@ -3460,8 +3502,8 @@ mod tests {
 
             fn mdns_services(
                 &self,
-                _f: &mut dyn FnMut(MatterLocalService) -> Result<(), Error>,
-            ) -> Result<(), Error> {
+                _f: &mut dyn FnMut(MatterLocalService) -> Result<(), NetworkError>,
+            ) -> Result<(), NetworkError> {
                 Ok(())
             }
 
@@ -3490,15 +3532,18 @@ mod tests {
         }
 
         impl NetworkReceive for ClosingRecv<'_> {
-            async fn wait_available(&mut self) -> Result<(), Error> {
+            async fn wait_available(&mut self) -> Result<(), NetworkError> {
                 core::future::pending().await
             }
 
-            async fn recv_from(&mut self, _buffer: &mut [u8]) -> Result<(usize, Address), Error> {
+            async fn recv_from(
+                &mut self,
+                _buffer: &mut [u8],
+            ) -> Result<(usize, Address), NetworkError> {
                 core::future::pending().await
             }
 
-            async fn wait_available_or_closed(&mut self) -> Result<Option<Address>, Error> {
+            async fn wait_available_or_closed(&mut self) -> Result<Option<Address>, NetworkError> {
                 if self.emitted {
                     core::future::pending().await
                 } else {
@@ -3549,7 +3594,7 @@ mod tests {
                 let Err(err) = res.expect("exchange must close immediately, not wait 30s") else {
                     panic!("expected exchange recv to fail with NoSession");
                 };
-                assert_eq!(err.code(), ErrorCode::NoSession);
+                assert_eq!(err.code(), TransportErrorCode::NoSession);
                 assert!(host.transport.with_sessions(|s| s.get(sess_id).is_none()));
             });
 
@@ -3569,7 +3614,7 @@ mod resolve_tests {
 
     use futures_lite::future::{block_on, yield_now, zip};
 
-    use crate::error::ErrorCode;
+    use crate::error::TransportErrorCode;
     use crate::network::mdns::{DottedName, MdnsRemoteService, MAX_RESOLVE_CANDIDATES};
     use crate::network::MatterRemoteService;
     use crate::utils::storage::String;
@@ -3770,10 +3815,10 @@ mod resolve_tests {
         let _responder = transport.mdns_responder();
 
         let err = block_on(transport.resolve(op_service(), 50)).unwrap_err();
-        assert!(matches!(err.code(), ErrorCode::NotFound));
+        assert!(matches!(err.code(), TransportErrorCode::NotFound));
 
         let err = block_on(transport.resolve(op_service(), 50)).unwrap_err();
-        assert!(matches!(err.code(), ErrorCode::NotFound));
+        assert!(matches!(err.code(), TransportErrorCode::NotFound));
     }
 
     /// Depositing an answer with no in-flight request is a no-op (does not strand
@@ -3795,7 +3840,7 @@ mod resolve_tests {
         transport.try_deposit_mdns_resolve(&answer, &[]);
 
         let err = block_on(transport.resolve(op_service(), 50)).unwrap_err();
-        assert!(matches!(err.code(), ErrorCode::NotFound));
+        assert!(matches!(err.code(), TransportErrorCode::NotFound));
     }
     /// Answer the request `responder` takes for `service`.
     async fn answer(

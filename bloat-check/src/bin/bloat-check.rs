@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -76,7 +76,7 @@ use rs_matter::dm::networks::wireless::{
     NetCtlState, NetCtlStateMutex, NetCtlWithStatusImpl, WifiNetworks,
 };
 use rs_matter::dm::networks::NetChangeNotif;
-use rs_matter::dm::{Async, Dataver, Endpoint, FnMatcher, Node};
+use rs_matter::dm::{Async, Dataver, DmError, Endpoint, FnMatcher, Node};
 use rs_matter::error::Error;
 use rs_matter::im::{InteractionModel, InteractionModelState};
 use rs_matter::pairing::qr::QrTextType;
@@ -88,7 +88,8 @@ use rs_matter::tlv::Nullable;
 use rs_matter::transport::network::btp::Btp;
 use rs_matter::transport::network::mdns::builtin::{BuiltinMdns, Host};
 use rs_matter::transport::network::{
-    Address, ChainedNetwork, Ipv4Addr, Ipv6Addr, NetworkReceive, NetworkSend, NoNetwork,
+    Address, ChainedNetwork, Ipv4Addr, Ipv6Addr, NetworkError, NetworkReceive, NetworkSend,
+    NoNetwork,
 };
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::init::{init, Init, InitMaybeUninit};
@@ -519,7 +520,7 @@ fn mdns_task_fut<'a, C: Crypto + 'a>(
     mdns: &'a mut BuiltinMdns,
     matter: &'a Matter<'a>,
     crypto: C,
-) -> impl Future<Output = Result<(), Error>> + 'a {
+) -> impl Future<Output = Result<(), NetworkError>> + 'a {
     mdns.run(
         FakeUdp,
         FakeUdp,
@@ -644,14 +645,14 @@ fn data_model<'a>(
 struct FakeUdp;
 
 impl NetworkReceive for FakeUdp {
-    fn wait_available(&mut self) -> impl Future<Output = Result<(), Error>> {
+    fn wait_available(&mut self) -> impl Future<Output = Result<(), NetworkError>> {
         core::future::pending()
     }
 
     fn recv_from(
         &mut self,
         _buffer: &mut [u8],
-    ) -> impl Future<Output = Result<(usize, Address), Error>> {
+    ) -> impl Future<Output = Result<(usize, Address), NetworkError>> {
         core::future::pending()
     }
 }
@@ -661,7 +662,7 @@ impl NetworkSend for FakeUdp {
         &mut self,
         _buffer: &[u8],
         _addr: Address,
-    ) -> impl Future<Output = Result<(), Error>> {
+    ) -> impl Future<Output = Result<(), NetworkError>> {
         core::future::ready(Ok(()))
     }
 }
@@ -699,23 +700,26 @@ impl NetChangeNotif for FakeWifi {
 impl WirelessDiag for FakeWifi {}
 
 impl WifiDiag for FakeWifi {
-    fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
+    fn bssid(
+        &self,
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         f(None)
     }
 
-    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, Error> {
+    fn security_type(&self) -> Result<Nullable<SecurityTypeEnum>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, Error> {
+    fn wi_fi_version(&self) -> Result<Nullable<WiFiVersionEnum>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn channel_number(&self) -> Result<Nullable<u16>, Error> {
+    fn channel_number(&self) -> Result<Nullable<u16>, DmError> {
         Ok(Nullable::none())
     }
 
-    fn rssi(&self) -> Result<Nullable<i8>, Error> {
+    fn rssi(&self) -> Result<Nullable<i8>, DmError> {
         Ok(Nullable::none())
     }
 }

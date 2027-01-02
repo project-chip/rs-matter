@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -24,7 +24,7 @@ use either::Either as EitherIo;
 use crate::bdx::{self, PROTO_ID_BDX};
 use crate::crypto::Crypto;
 use crate::dm::{NodeId, TransactionId};
-use crate::error::{Error, ErrorCode};
+use crate::error::{RxError, TransportError, TransportErrorCode};
 use crate::im::{self, PROTO_ID_INTERACTION_MODEL};
 use crate::sc::{self, PROTO_ID_SECURE_CHANNEL};
 use crate::session::Sessions;
@@ -108,37 +108,47 @@ impl ExchangeId {
         unwrap!(sessions.get(self.session_id()))
     }
 
-    /// Run `f` with the sessions of `transport`, or fail with [`ErrorCode::NoSession`]
+    /// Run `f` with the sessions of `transport`, or fail with [`TransportErrorCode::NoSession`]
     /// if the session of the exchange no longer exists.
-    pub(crate) fn with_sessions<F, T>(&self, transport: &Transport, f: F) -> Result<T, Error>
+    pub(crate) fn with_sessions<F, T>(
+        &self,
+        transport: &Transport,
+        f: F,
+    ) -> Result<T, TransportError>
     where
-        F: FnOnce(&mut Sessions) -> Result<T, Error>,
+        F: FnOnce(&mut Sessions) -> Result<T, TransportError>,
     {
         transport.with_sessions(|sessions| {
             if sessions.get(self.session_id()).is_some() {
                 f(sessions)
             } else {
                 warn!("Exchange {}: No session", self);
-                Err(Error::from(ErrorCode::NoSession))
+                Err(TransportError::from(TransportErrorCode::NoSession))
             }
         })
     }
 
-    /// Fail with [`ErrorCode::NoSession`] if the session of the exchange no longer exists.
+    /// Fail with [`TransportErrorCode::NoSession`] if the session of the exchange no longer exists.
     #[inline(never)]
-    pub(crate) fn check_session(&self, transport: &Transport) -> Result<(), Error> {
+    pub(crate) fn check_session(&self, transport: &Transport) -> Result<(), TransportError> {
         self.with_sessions(transport, |_| Ok(()))
     }
 
     /// Whether this exchange runs over a transport that carries large messages, i.e. TCP.
-    pub(crate) fn supports_large_payload(&self, transport: &Transport) -> Result<bool, Error> {
+    pub(crate) fn supports_large_payload(
+        &self,
+        transport: &Transport,
+    ) -> Result<bool, TransportError> {
         self.with_sessions(transport, |sessions| {
             Ok(self.session(sessions).supports_large_payload())
         })
     }
 
     /// The largest application payload of one message on this exchange.
-    pub(crate) fn max_tx_payload_size(&self, transport: &Transport) -> Result<usize, Error> {
+    pub(crate) fn max_tx_payload_size(
+        &self,
+        transport: &Transport,
+    ) -> Result<usize, TransportError> {
         self.with_sessions(transport, |sessions| {
             Ok(self.session(sessions).max_tx_payload_size())
         })
@@ -153,7 +163,10 @@ impl ExchangeId {
         ExchangeIdDisplay { id: self, session }
     }
 
-    pub(crate) async fn recv<'a>(&self, transport: &'a Transport) -> Result<RxMessage<'a>, Error> {
+    pub(crate) async fn recv<'a>(
+        &self,
+        transport: &'a Transport,
+    ) -> Result<RxMessage<'a>, TransportError> {
         self.check_no_pending_retrans(transport)?;
 
         // The loop below is re-entered whenever any session for this node is removed.
@@ -210,7 +223,7 @@ impl ExchangeId {
                 }
                 Either3::Third(_) => {
                     // Timeout waiting for an answer from the other peer
-                    Err(ErrorCode::RxTimeout)?;
+                    Err(TransportErrorCode::RxTimeout)?;
                 }
             };
         }
@@ -228,7 +241,7 @@ impl ExchangeId {
     pub(crate) async fn init_send<'a>(
         &self,
         transport: &'a Transport,
-    ) -> Result<TxMessage<'a>, Error> {
+    ) -> Result<TxMessage<'a>, TransportError> {
         self.check_session(transport)?;
 
         let mut packet = transport
@@ -263,7 +276,7 @@ impl ExchangeId {
     ///
     /// Note also that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
-    pub(crate) async fn wait_tx(&self, transport: &Transport) -> Result<TxOutcome, Error> {
+    pub(crate) async fn wait_tx(&self, transport: &Transport) -> Result<TxOutcome, TransportError> {
         if let Some(expired) = self.retrans_at(transport)? {
             loop {
                 let mut notification = pin!(self.internal_wait_ack(transport));
@@ -291,7 +304,10 @@ impl ExchangeId {
         }
     }
 
-    pub(crate) async fn internal_wait_ack(&self, transport: &Transport) -> Result<(), Error> {
+    pub(crate) async fn internal_wait_ack(
+        &self,
+        transport: &Transport,
+    ) -> Result<(), TransportError> {
         transport
             .get_if_rx(|_| !self.pending_retrans(transport).unwrap_or(false))
             .await;
@@ -301,7 +317,10 @@ impl ExchangeId {
 
     /// When the last message sent on this exchange is to be retransmitted, if a
     /// retransmission is pending.
-    pub(crate) fn retrans_at(&self, transport: &Transport) -> Result<Option<Instant>, Error> {
+    pub(crate) fn retrans_at(
+        &self,
+        transport: &Transport,
+    ) -> Result<Option<Instant>, TransportError> {
         let now = Instant::now();
 
         self.with_sessions(transport, |sessions| {
@@ -317,21 +336,24 @@ impl ExchangeId {
         })
     }
 
-    pub(crate) fn check_no_pending_retrans(&self, transport: &Transport) -> Result<(), Error> {
+    pub(crate) fn check_no_pending_retrans(
+        &self,
+        transport: &Transport,
+    ) -> Result<(), TransportError> {
         self.with_sessions(transport, |sessions| {
             let sess = self.session(sessions);
             let exch = self.exch(sess);
 
             if exch.mrp.is_retrans_pending() {
                 error!("Exchange {}: Retransmission pending", self.display(sess));
-                Err(ErrorCode::InvalidState)?;
+                Err(TransportErrorCode::InvalidState)?;
             }
 
             Ok(())
         })
     }
 
-    pub(crate) fn pending_retrans(&self, transport: &Transport) -> Result<bool, Error> {
+    pub(crate) fn pending_retrans(&self, transport: &Transport) -> Result<bool, TransportError> {
         self.with_sessions(transport, |sessions| {
             let sess = self.session(sessions);
 
@@ -339,7 +361,7 @@ impl ExchangeId {
         })
     }
 
-    pub(crate) fn pending_ack(&self, transport: &Transport) -> Result<bool, Error> {
+    pub(crate) fn pending_ack(&self, transport: &Transport) -> Result<bool, TransportError> {
         self.with_sessions(transport, |sessions| {
             let sess = self.session(sessions);
             let exch = self.exch(sess);
@@ -481,10 +503,12 @@ impl ExchangeState {
             && rx_proto.is_initiator() == matches!(self.role, Role::Responder(_))
     }
 
-    pub fn post_recv(&mut self, rx_plain: &PlainHdr, rx_proto: &ProtoHdr) -> Result<(), Error> {
-        self.mrp.post_recv(rx_plain, rx_proto)?;
-
-        Ok(())
+    pub(crate) fn post_recv(
+        &mut self,
+        rx_plain: &PlainHdr,
+        rx_proto: &ProtoHdr,
+    ) -> Result<(), RxError> {
+        self.mrp.post_recv(rx_plain, rx_proto)
     }
 
     /// Prepare the (re)transmission of a message on this exchange; `msg_ctr` is as with
@@ -495,7 +519,7 @@ impl ExchangeState {
         tx_proto: &mut ProtoHdr,
         msg_ctr: Option<u32>,
         retry_interval_ms: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), TransportError> {
         if matches!(self.role, Role::Initiator(_)) {
             tx_proto.set_initiator();
         } else {
@@ -536,16 +560,20 @@ impl MessageMeta {
     }
 
     /// Try to cast the protocol opcode to a specific type
-    pub fn opcode<T: num::FromPrimitive>(&self) -> Result<T, Error> {
-        num::FromPrimitive::from_u8(self.proto_opcode).ok_or(ErrorCode::InvalidOpcode.into())
+    pub fn opcode<T: num::FromPrimitive>(&self) -> Result<T, TransportError> {
+        num::FromPrimitive::from_u8(self.proto_opcode)
+            .ok_or(TransportErrorCode::InvalidMessage.into())
     }
 
     /// Check if the protocol opcode is equal to a specific value
-    pub fn check_opcode<T: num::FromPrimitive + PartialEq>(&self, opcode: T) -> Result<(), Error> {
+    pub fn check_opcode<T: num::FromPrimitive + PartialEq>(
+        &self,
+        opcode: T,
+    ) -> Result<(), TransportError> {
         if self.opcode::<T>()? == opcode {
             Ok(())
         } else {
-            Err(ErrorCode::Invalid.into())
+            Err(TransportErrorCode::InvalidMessage.into())
         }
     }
 
@@ -747,12 +775,12 @@ impl TxMessage<'_> {
         payload_start: usize,
         payload_end: usize,
         meta: M,
-    ) -> Result<(), Error>
+    ) -> Result<(), TransportError>
     where
         M: Into<MessageMeta>,
     {
         if payload_start > payload_end || payload_end > self.max_payload_len {
-            Err(ErrorCode::Invalid)?;
+            Err(TransportErrorCode::BufferTooSmall)?;
         }
 
         let meta: MessageMeta = meta.into();
@@ -764,7 +792,7 @@ impl TxMessage<'_> {
         self.transport.with_sessions(|sessions| {
             let session = sessions
                 .get(self.exchange_id.session_id())
-                .ok_or(ErrorCode::NoSession)?;
+                .ok_or(TransportErrorCode::NoSession)?;
 
             let exchange_index = self.exchange_id.exchange_index();
 
@@ -827,7 +855,7 @@ impl SenderTx<'_, '_> {
         payload_start: usize,
         payload_end: usize,
         meta: MessageMeta,
-    ) -> Result<(), Error> {
+    ) -> Result<(), TransportError> {
         self.message.complete(payload_start, payload_end, meta)?;
 
         self.sender.initial = false;
@@ -844,7 +872,7 @@ pub struct Sender<'a> {
 }
 
 impl<'a> Sender<'a> {
-    fn new(exchange: &'a Exchange<'a>) -> Result<Self, Error> {
+    fn new(exchange: &'a Exchange<'a>) -> Result<Self, TransportError> {
         exchange.id.check_no_pending_retrans(exchange.transport)?;
 
         Ok(Self {
@@ -885,7 +913,7 @@ impl<'a> Sender<'a> {
     ///     tx.complete(payload_start, payload_end, meta)?;
     /// }
     /// ```
-    pub async fn tx(&mut self) -> Result<Option<SenderTx<'a, '_>>, Error> {
+    pub async fn tx(&mut self) -> Result<Option<SenderTx<'a, '_>>, TransportError> {
         trace!(
             "Sender::tx called, initial={}, complete={}",
             self.initial,
@@ -965,7 +993,7 @@ impl<'a> OwnedSenderTx<'a> {
         payload_start: usize,
         payload_end: usize,
         meta: MessageMeta,
-    ) -> Result<OwnedSender<'a>, Error> {
+    ) -> Result<OwnedSender<'a>, TransportError> {
         self.message.complete(payload_start, payload_end, meta)?;
 
         Ok(OwnedSender {
@@ -1017,7 +1045,7 @@ pub struct OwnedSender<'a> {
 }
 
 impl<'a> OwnedSender<'a> {
-    fn new(exchange: Exchange<'a>) -> Result<Self, Error> {
+    fn new(exchange: Exchange<'a>) -> Result<Self, TransportError> {
         exchange.id.check_no_pending_retrans(exchange.transport)?;
 
         Ok(Self {
@@ -1035,7 +1063,7 @@ impl<'a> OwnedSender<'a> {
     /// - `Either::Right(exchange)` — the message has been ACK-ed (or
     ///   did not need an ACK); the loop is done and the exchange is
     ///   returned to the caller.
-    pub async fn tx(mut self) -> Result<EitherIo<OwnedSenderTx<'a>, Exchange<'a>>, Error> {
+    pub async fn tx(mut self) -> Result<EitherIo<OwnedSenderTx<'a>, Exchange<'a>>, TransportError> {
         trace!(
             "OwnedSender::tx called, initial={}, complete={}",
             self.initial,
@@ -1119,7 +1147,7 @@ impl<'a> Exchange<'a> {
         transport: &'a Transport,
         crypto: C,
         session_id: u32,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, TransportError> {
         transport.initiate_for_session(crypto, session_id)
     }
 
@@ -1132,7 +1160,7 @@ impl<'a> Exchange<'a> {
     /// Interaction Model invoke with `SuppressResponse`); do not wait for
     /// replies on it. The group's security material (a `GroupKeyMap` entry
     /// plus its key set) must be provisioned on the fabric, else this fails
-    /// with [`ErrorCode::NotFound`].
+    /// with [`TransportErrorCode::NotFound`].
     #[cfg(feature = "groups")]
     pub fn initiate_group<C: Crypto, K: crate::persist::KvBlobStoreAccess>(
         node: &'a dyn TransportHost,
@@ -1140,7 +1168,7 @@ impl<'a> Exchange<'a> {
         kv: K,
         fab_idx: NonZeroU8,
         group_id: u16,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, TransportError> {
         let transport = node.transport();
 
         let mut reserved = None;
@@ -1153,9 +1181,11 @@ impl<'a> Exchange<'a> {
 
                 // One group data message per exchange, so exactly one counter
                 // value is reserved here.
-                let (ctr, boundary) = sessions.reserve_global_group_data_ctr(&crypto)?;
+                let (ctr, boundary) = sessions
+                    .reserve_global_group_data_ctr(&crypto)
+                    .map_err(|e| e.convert(TransportErrorCode::Crypto))?;
 
-                Ok::<_, Error>((session_id, ctr, boundary))
+                Ok::<_, TransportError>((session_id, ctr, boundary))
             })());
         });
 
@@ -1165,6 +1195,8 @@ impl<'a> Exchange<'a> {
         // wire: a restart then resumes past it, so receivers never see a
         // counter value replayed. Writes happen once per
         // `GROUP_DATA_CTR_EPOCH` messages, not per message.
+        //
+        // So nothing is sent if the boundary cannot be stored.
         if let Some(boundary) = boundary {
             kv.access(|store, buf| {
                 store.store(
@@ -1172,7 +1204,8 @@ impl<'a> Exchange<'a> {
                     &boundary.to_le_bytes(),
                     buf,
                 )
-            })?;
+            })
+            .map_err(|e| e.convert(TransportErrorCode::Persist))?;
 
             debug!(
                 "Group data message counter boundary persisted: {}",
@@ -1187,15 +1220,15 @@ impl<'a> Exchange<'a> {
         transport.with_sessions(|sessions| {
             let session = sessions
                 .get(exchange.id().session_id())
-                .ok_or(ErrorCode::NoSession)?;
+                .ok_or(TransportErrorCode::NoSession)?;
 
             let exch = session.exchanges[exchange.id().exchange_index()]
                 .as_mut()
-                .ok_or(ErrorCode::NoExchange)?;
+                .ok_or(TransportErrorCode::NoSession)?;
 
             exch.group_data_ctr = Some(group_data_ctr);
 
-            Ok::<_, Error>(())
+            Ok::<_, TransportError>(())
         })?;
 
         Ok(exchange)
@@ -1217,7 +1250,7 @@ impl<'a> Exchange<'a> {
         transport: &'a Transport,
         crypto: C,
         peer_addr: network::Address,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, TransportError> {
         transport.initiate_plaintext(&crypto, peer_addr).await
     }
 
@@ -1227,14 +1260,15 @@ impl<'a> Exchange<'a> {
         node: &'a dyn TransportHost,
         fabric_idx: NonZeroU8,
         peer_node_id: NodeId,
-    ) -> Result<Vec<network::Address, MAX_RESOLVE_CANDIDATES>, Error> {
+    ) -> Result<Vec<network::Address, MAX_RESOLVE_CANDIDATES>, TransportError> {
         let mut compressed_fabric_id = None;
 
         node.with_fabrics(&mut |_, fabrics| {
             compressed_fabric_id = Some(
                 fabrics
                     .fabric(fabric_idx)
-                    .map(|fabric| fabric.compressed_fabric_id()),
+                    .map(|fabric| fabric.compressed_fabric_id())
+                    .map_err(|e| e.convert(TransportErrorCode::NotFound)),
             );
         });
 
@@ -1247,7 +1281,7 @@ impl<'a> Exchange<'a> {
     ///
     /// If there is no new pending responder exchange, the method will wait indefinitely until one appears.
     #[inline(always)]
-    pub async fn accept(transport: &'a Transport) -> Result<Self, Error> {
+    pub async fn accept(transport: &'a Transport) -> Result<Self, TransportError> {
         Self::accept_after(transport, 0).await
     }
 
@@ -1258,7 +1292,7 @@ impl<'a> Exchange<'a> {
     pub async fn accept_after(
         transport: &'a Transport,
         received_timeout_ms: u32,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, TransportError> {
         if received_timeout_ms > 0 {
             loop {
                 // The timer below only matters for a packet that is already waiting to be
@@ -1297,10 +1331,12 @@ impl<'a> Exchange<'a> {
     /// Note that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
     #[inline(always)]
-    pub async fn recv(&mut self) -> Result<RxMessage<'_>, Error> {
+    pub async fn recv(&mut self) -> Result<RxMessage<'_>, TransportError> {
         self.recv_fetch().await?;
 
-        self.rx.take().ok_or(ErrorCode::InvalidState.into())
+        self.rx
+            .take()
+            .ok_or(TransportErrorCode::InvalidState.into())
     }
 
     /// Get access to the pending RX message on this exchange, and consume it
@@ -1319,11 +1355,15 @@ impl<'a> Exchange<'a> {
     /// Note that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
     #[inline(always)]
-    pub async fn recv_into(&mut self, wb: &mut WriteBuf<'_>) -> Result<MessageMeta, Error> {
+    pub async fn recv_into(
+        &mut self,
+        wb: &mut WriteBuf<'_>,
+    ) -> Result<MessageMeta, TransportError> {
         let rx = self.recv().await?;
 
         wb.reset();
-        wb.append(rx.payload())?;
+        wb.append(rx.payload())
+            .map_err(|e| e.convert(TransportErrorCode::BufferTooSmall))?;
 
         Ok(rx.meta())
     }
@@ -1345,7 +1385,7 @@ impl<'a> Exchange<'a> {
     /// Note that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
     #[inline(always)]
-    pub async fn recv_fetch(&mut self) -> Result<&RxMessage<'a>, Error> {
+    pub async fn recv_fetch(&mut self) -> Result<&RxMessage<'a>, TransportError> {
         if self.rx.is_none() {
             let rx = self.id.recv(self.transport).await?;
 
@@ -1356,7 +1396,7 @@ impl<'a> Exchange<'a> {
     }
 
     /// Returns the RX message which was already fetched using a previous call to `recv_fetch`.
-    /// If there is no fetched RX message, the method will fail with `ErrorCode::InvalidState`.
+    /// If there is no fetched RX message, the method will fail with `TransportErrorCode::InvalidState`.
     ///
     /// This method only exists as a slight optimization for the cases where the user is sure, that there is
     /// an RX message already fetched with `recv_fetch`, as - unlike `recv_fetch` - this method does not `await` and hence
@@ -1364,14 +1404,16 @@ impl<'a> Exchange<'a> {
     ///
     /// But in general and putting optimizations aside, it is always safe to replace calls to `rx` with calls to `recv_fetch`.
     #[inline(always)]
-    pub fn rx(&self) -> Result<&RxMessage<'a>, Error> {
-        self.rx.as_ref().ok_or(ErrorCode::InvalidState.into())
+    pub fn rx(&self) -> Result<&RxMessage<'a>, TransportError> {
+        self.rx
+            .as_ref()
+            .ok_or(TransportErrorCode::InvalidState.into())
     }
 
     /// Clears the RX message which was already fetched using a previous call to `recv_fetch`.
     /// If there is no fetched RX message, the method will do nothing.
     #[inline(always)]
-    pub fn rx_done(&mut self) -> Result<(), Error> {
+    pub fn rx_done(&mut self) -> Result<(), TransportError> {
         self.rx = None;
 
         Ok(())
@@ -1387,7 +1429,7 @@ impl<'a> Exchange<'a> {
     /// Note also that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
     #[inline(always)]
-    pub async fn init_send(&mut self) -> Result<TxMessage<'_>, Error> {
+    pub async fn init_send(&mut self) -> Result<TxMessage<'_>, TransportError> {
         self.rx = None;
 
         self.id.init_send(self.transport).await
@@ -1405,7 +1447,7 @@ impl<'a> Exchange<'a> {
     /// Note also that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
     #[inline(always)]
-    pub async fn wait_tx(&mut self) -> Result<TxOutcome, Error> {
+    pub async fn wait_tx(&mut self) -> Result<TxOutcome, TransportError> {
         self.rx = None;
 
         self.id.wait_tx(self.transport).await
@@ -1421,7 +1463,7 @@ impl<'a> Exchange<'a> {
     ///
     /// Note also that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
-    pub fn pending_retrans(&self) -> Result<bool, Error> {
+    pub fn pending_retrans(&self) -> Result<bool, TransportError> {
         self.id.pending_retrans(self.transport)
     }
 
@@ -1434,7 +1476,7 @@ impl<'a> Exchange<'a> {
     ///
     /// Note also that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
-    pub fn pending_ack(&self) -> Result<bool, Error> {
+    pub fn pending_ack(&self) -> Result<bool, TransportError> {
         self.id.pending_ack(self.transport)
     }
 
@@ -1447,7 +1489,7 @@ impl<'a> Exchange<'a> {
     /// Note that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
     #[inline(always)]
-    pub async fn acknowledge(&mut self) -> Result<(), Error> {
+    pub async fn acknowledge(&mut self) -> Result<(), TransportError> {
         if self.pending_ack()? {
             let tx = self.id.init_send(self.transport).await?;
 
@@ -1470,7 +1512,7 @@ impl<'a> Exchange<'a> {
     /// Call this after `acknowledge` and before a long computation that blocks the executor
     /// (the PASE and CASE crypto on a small MCU), so that the peer does not retransmit its
     /// message meanwhile.
-    pub async fn flush(&mut self) -> Result<(), Error> {
+    pub async fn flush(&mut self) -> Result<(), TransportError> {
         self.id.init_send(self.transport).await?;
 
         Timer::after(Duration::from_millis(FLUSH_DELAY_MS)).await;
@@ -1483,7 +1525,7 @@ impl<'a> Exchange<'a> {
     ///
     /// Note that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
-    pub fn sender(&mut self) -> Result<Sender<'_>, Error> {
+    pub fn sender(&mut self) -> Result<Sender<'_>, TransportError> {
         self.rx = None;
 
         Sender::new(self)
@@ -1500,7 +1542,7 @@ impl<'a> Exchange<'a> {
     /// Used by consumers — such as the IM client — that take an
     /// `Exchange` by value and need to drive a send + receive cycle
     /// in sequence without giving up ownership.
-    pub fn into_sender(mut self) -> Result<OwnedSender<'a>, Error> {
+    pub fn into_sender(mut self) -> Result<OwnedSender<'a>, TransportError> {
         self.rx = None;
 
         OwnedSender::new(self)
@@ -1513,11 +1555,14 @@ impl<'a> Exchange<'a> {
     ///
     /// Note that the closure is expected to construct the exact same message when called multiple times.
     ///
+    /// The closure can fail with an error of its own, which ends the sending and is returned.
+    ///
     /// Note also that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
-    pub async fn send_with<F>(&mut self, mut f: F) -> Result<(), Error>
+    pub async fn send_with<F, E>(&mut self, mut f: F) -> Result<(), E>
     where
-        F: FnMut(&Exchange, &mut WriteBuf) -> Result<Option<MessageMeta>, Error>,
+        F: FnMut(&Exchange, &mut WriteBuf) -> Result<Option<MessageMeta>, E>,
+        E: From<TransportError>,
     {
         let mut sender = self.sender()?;
 
@@ -1546,16 +1591,17 @@ impl<'a> Exchange<'a> {
     ///
     /// Note that if the uderlying session or exchange tracked by the Matter stack is dropped
     /// (say, because of lack of resources or a hard networking error), the method will return an error.
-    pub async fn send<M>(&mut self, meta: M, payload: &[u8]) -> Result<(), Error>
+    pub async fn send<M>(&mut self, meta: M, payload: &[u8]) -> Result<(), TransportError>
     where
         M: Into<MessageMeta>,
     {
         let meta = meta.into();
 
         self.send_with(|_, wb| {
-            wb.append(payload)?;
+            wb.append(payload)
+                .map_err(|e| e.convert(TransportErrorCode::BufferTooSmall))?;
 
-            Ok(Some(meta))
+            Ok::<_, TransportError>(Some(meta))
         })
         .await
     }
@@ -1564,7 +1610,7 @@ impl<'a> Exchange<'a> {
     /// Messages**, i.e. payloads that do not fit the MRP MTU.
     ///
     /// In practice that means TCP.
-    pub fn supports_large_payload(&self) -> Result<bool, Error> {
+    pub fn supports_large_payload(&self) -> Result<bool, TransportError> {
         self.id.supports_large_payload(self.transport)
     }
 
@@ -1573,11 +1619,11 @@ impl<'a> Exchange<'a> {
     /// UDP, BTP and group messages stay within the UDP size even with a
     /// `large-buffers-*` feature, which only TCP uses. Over TCP, messages also
     /// stay within the `MAX_TCP_MESSAGE_SIZE` the peer advertised.
-    pub fn max_tx_payload_size(&self) -> Result<usize, Error> {
+    pub fn max_tx_payload_size(&self) -> Result<usize, TransportError> {
         self.id.max_tx_payload_size(self.transport)
     }
 
-    pub fn is_groupcast(&self) -> Result<bool, Error> {
+    pub fn is_groupcast(&self) -> Result<bool, TransportError> {
         self.id.with_sessions(self.transport, |sessions| {
             Ok(matches!(
                 self.id().session(sessions).get_session_mode(),
@@ -1638,7 +1684,7 @@ impl Display for Exchange<'_> {
 mod tests {
     use super::*;
     use crate::crypto::test_only_crypto;
-    use crate::error::ErrorCode;
+    use crate::error::TransportErrorCode;
     use crate::im::{self, PROTO_ID_INTERACTION_MODEL};
     use crate::sc::{SessionParameters, DEFAULT_MAX_TCP_MESSAGE_SIZE};
     use crate::session::SessionMode;
@@ -1751,7 +1797,7 @@ mod tests {
                 im::OpCode::ReportData,
             )
             .unwrap_err();
-        assert_eq!(err.code(), ErrorCode::Invalid);
+        assert_eq!(err.code(), TransportErrorCode::BufferTooSmall);
     }
 
     #[test]
@@ -1834,8 +1880,8 @@ mod tests {
         let result = block_on(Exchange::initiate_plaintext(&transport, &crypto, peer));
 
         match result {
-            Err(err) => assert!(matches!(err.code(), ErrorCode::NoSpaceSessions)),
-            Ok(_) => panic!("expected NoSpaceSessions error"),
+            Err(err) => assert!(matches!(err.code(), TransportErrorCode::ResourceExhausted)),
+            Ok(_) => panic!("expected ResourceExhausted error"),
         }
     }
 

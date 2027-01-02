@@ -42,7 +42,6 @@ rs-matter-transport = { workspace = true }
 rs-matter-sc = { workspace = true }
 rs-matter-bdx = { workspace = true }
 bitflags = { workspace = true }
-either = { workspace = true }
 heapless = { workspace = true }
 num = { workspace = true }
 rand_core = { workspace = true }

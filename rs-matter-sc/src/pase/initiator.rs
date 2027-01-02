@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -186,7 +186,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
                         wb.as_slice(),
                     )?);
 
-                    Ok(Some(OpCode::PBKDFParamRequest.into()))
+                    Ok::<_, Error>(Some(OpCode::PBKDFParamRequest.into()))
                 })
                 .await?;
             context.ok_or(ErrorCode::Invalid)?
@@ -286,7 +286,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         exchange
             .send_with(|_, wb| {
                 pake1.to_tlv(&TagType::Anonymous, wb)?;
-                Ok(Some(OpCode::PASEPake1.into()))
+                Ok::<_, Error>(Some(OpCode::PASEPake1.into()))
             })
             .await?;
 
@@ -352,7 +352,7 @@ impl<'a, M: ScHost, C: Crypto> PaseInitiator<'a, M, C> {
         exchange
             .send_with(|_, wb| {
                 pake3.to_tlv(&TagType::Anonymous, wb)?;
-                Ok(Some(OpCode::PASEPake3.into()))
+                Ok::<_, Error>(Some(OpCode::PASEPake3.into()))
             })
             .await?;
 

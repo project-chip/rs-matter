@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -17,7 +17,7 @@
 
 //! Deferred persistence of fast-changing cluster state.
 
-use crate::error::Error;
+use crate::persist::PersistError;
 use crate::utils::futures::{select, Either};
 use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::Notification;
@@ -57,7 +57,7 @@ impl DeferredPersist {
     /// `delay_ms`. Never returns.
     pub async fn run<F>(&self, delay_ms: u32, mut save: F)
     where
-        F: FnMut() -> Result<(), Error>,
+        F: FnMut() -> Result<(), PersistError>,
     {
         let delay = Duration::from_millis(delay_ms as _);
 

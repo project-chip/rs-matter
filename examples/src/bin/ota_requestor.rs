@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -56,7 +56,7 @@ use rs_matter::dm::endpoints::ROOT_ENDPOINT_ID;
 use rs_matter::dm::networks::SysNetifs;
 use rs_matter::dm::{
     Async, DataModel, Dataver, EmptyHandler, Endpoint, Handler, HandlerContext, MatchContext, Node,
-    NonBlockingHandler, ReadContext, ReadReply,
+    NonBlockingHandler, ReadContext, ReadReply, RunError,
 };
 use rs_matter::dm::{DmError, DmErrorCode, ImStatusErrorCode};
 use rs_matter::error::{Error, ErrorCode};
@@ -249,7 +249,7 @@ struct OtaUpdater<'a> {
 impl OtaUpdater<'_> {
     /// Whenever the provider set changes (or periodically), try each known provider
     /// until one yields an applied update.
-    async fn run_updates(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run_updates(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         let mut scratch = self.scratch.lock().await;
 
         loop {
@@ -447,7 +447,10 @@ impl Handler for OtaUpdater<'_> {
 
     fn bump_dataver(&self, _ctx: impl MatchContext) {}
 
-    fn run(&self, ctx: impl HandlerContext) -> impl Future<Output = Result<(), Error>> + MaybeSend {
+    fn run(
+        &self,
+        ctx: impl HandlerContext,
+    ) -> impl Future<Output = Result<(), RunError>> + MaybeSend {
         self.run_updates(ctx)
     }
 }

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2023-2026 Project CHIP Authors
+ *    Copyright (c) 2023-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -19,12 +19,13 @@
 
 use cfg_if::cfg_if;
 
+use crate::im::ImStatusErrorCode;
 use crate::tlv::{FromTLV, TLVElement, TLVTag, TlvError, TlvErrorCode, ToTLV};
 use crate::utils::error::ErrorCode;
 use crate::utils::storage::WriteBuf;
 use crate::utils::sync::blocking::Mutex;
 use crate::utils::sync::{MaybeSend, MaybeSendSync};
-use crate::Loggable;
+use crate::{DmError, DmErrorCode, Loggable};
 
 #[cfg(feature = "std")]
 pub use fileio::*;
@@ -289,6 +290,20 @@ rs_matter_utils::error_from!(TlvError => PersistError, |err| {
 
     err.convert(code).into()
 });
+
+impl From<PersistErrorCode> for DmErrorCode {
+    fn from(code: PersistErrorCode) -> Self {
+        Self::Status(match code {
+            PersistErrorCode::NoSpace => ImStatusErrorCode::ResourceExhausted,
+            PersistErrorCode::BufferTooSmall
+            | PersistErrorCode::Io
+            | PersistErrorCode::InvalidValue => ImStatusErrorCode::Failure,
+        })
+    }
+}
+
+// With `alloc` and `backtrace`, the `PersistError` is kept as the source.
+rs_matter_utils::error_from!(PersistError => DmError);
 
 #[cfg(feature = "std")]
 impl From<std::io::Error> for PersistError {

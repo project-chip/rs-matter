@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -40,6 +40,7 @@ use rs_matter_dm::networks::wireless::{
 };
 use rs_matter_dm::networks::NetChangeNotif;
 use rs_matter_dm_core::persist::{KvBlobStore, MemKvBlobStore, NETWORKS_KEY};
+use rs_matter_dm_core::DmError;
 use rs_matter_dm_core::{Async, EmptyHandler, Node};
 use rs_matter_node::Matter;
 use rs_matter_node::MATTER_PORT;
@@ -64,7 +65,9 @@ use rs_matter_transport::network::mdns::builtin::BuiltinMdns;
 use rs_matter_transport::network::mdns::{
     MDNS_IPV4_BROADCAST_ADDR, MDNS_IPV6_BROADCAST_ADDR, MDNS_PORT,
 };
-use rs_matter_transport::network::{Address, NetworkMulticast, NetworkSend, NoNetwork};
+use rs_matter_transport::network::{
+    Address, NetworkError, NetworkMulticast, NetworkSend, NoNetwork,
+};
 use rs_matter_utils::error::Error;
 use rs_matter_utils::futures::{select, yield_now, Either};
 use rs_matter_utils::init::InitMaybeUninit;
@@ -175,7 +178,7 @@ impl<'a> NetTcpStack for FakeTcpNetStack<'a> {
     ) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> + MaybeSend {
         assert_eq!(addr.port(), MATTER_PORT);
         self.log.event("tcp listener bound");
-        ready(TcpNetwork::new(NoTcp, self.buffers, &TcpConfig::new()))
+        ready(TcpNetwork::new(NoTcp, self.buffers, &TcpConfig::new()).map_err(|e| e.into()))
     }
 
     fn supports_client(&self) -> bool {
@@ -215,7 +218,7 @@ struct MockTcpRead<'a>(&'a MockTcpStream);
 struct MockTcpWrite<'a>(&'a MockTcpStream);
 
 impl TcpNetworkRead for MockTcpRead<'_> {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, NetworkError> {
         core::future::poll_fn(|cx| {
             let mut rx = self.0.rx.lock().unwrap();
             if rx.is_empty() {
@@ -234,7 +237,7 @@ impl TcpNetworkRead for MockTcpRead<'_> {
 }
 
 impl TcpNetworkWrite for MockTcpWrite<'_> {
-    async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, NetworkError> {
         self.0.tx.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
     }
@@ -248,7 +251,7 @@ impl TcpNetworkSocket for MockTcpStream {
         (MockTcpRead(self), MockTcpWrite(self))
     }
 
-    async fn close(&mut self) -> Result<(), Error> {
+    async fn close(&mut self) -> Result<(), NetworkError> {
         Ok(())
     }
 }
@@ -261,7 +264,7 @@ struct MockTcpListener {
 impl TcpNetworkSockets for MockTcpListener {
     type Socket = MockTcpStream;
 
-    async fn accept(&self) -> Result<(SocketAddr, Self::Socket), Error> {
+    async fn accept(&self) -> Result<(SocketAddr, Self::Socket), NetworkError> {
         let peer = self.peers.lock().unwrap().pop_front();
         match peer {
             Some(peer) => Ok(peer),
@@ -315,13 +318,16 @@ impl<'a> NetTcpStack for StreamTcpNetStack<'a> {
     ) -> impl Future<Output = Result<Self::Tcp<'_>, Error>> + MaybeSend {
         assert_eq!(addr.port(), MATTER_PORT);
         self.log.event("tcp listener bound");
-        ready(TcpNetwork::new(
-            MockTcpListener {
-                peers: self.peers.clone(),
-            },
-            self.buffers,
-            &TcpConfig::new(),
-        ))
+        ready(
+            TcpNetwork::new(
+                MockTcpListener {
+                    peers: self.peers.clone(),
+                },
+                self.buffers,
+                &TcpConfig::new(),
+            )
+            .map_err(|e| e.into()),
+        )
     }
 }
 
@@ -351,7 +357,7 @@ impl<'a> NetSocket for FakeSocket<'a> {
 struct FakeHalf<'a>(&'a Log);
 
 impl NetworkSend for FakeHalf<'_> {
-    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), Error> {
+    async fn send_to(&mut self, _data: &[u8], _addr: Address) -> Result<(), NetworkError> {
         *self.0.sends.lock().unwrap() += 1;
 
         Ok(())
@@ -359,13 +365,13 @@ impl NetworkSend for FakeHalf<'_> {
 }
 
 impl NetworkMulticast for FakeHalf<'_> {
-    async fn join(&mut self, addr: IpAddr) -> Result<(), Error> {
+    async fn join(&mut self, addr: IpAddr) -> Result<(), NetworkError> {
         self.0.joins.lock().unwrap().push(addr);
 
         Ok(())
     }
 
-    async fn leave(&mut self, _addr: IpAddr) -> Result<(), Error> {
+    async fn leave(&mut self, _addr: IpAddr) -> Result<(), NetworkError> {
         Ok(())
     }
 }
@@ -373,7 +379,7 @@ impl NetworkMulticast for FakeHalf<'_> {
 struct FakeNetif;
 
 impl NetifDiag for FakeNetif {
-    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), Error>) -> Result<(), Error> {
+    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
         f(&NetifInfo {
             name: "fake0",
             operational: true,
@@ -441,7 +447,7 @@ impl NetCtl for ConnectingNetCtl<'_> {
 }
 
 impl WirelessDiag for ConnectingNetCtl<'_> {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         Ok(self.log.events.lock().unwrap().last() == Some(&"connect"))
     }
 }
@@ -651,7 +657,7 @@ impl ThreadDiag for FakeWirelessDiag {}
 struct FakeHostNetifs;
 
 impl NetifDiag for FakeHostNetifs {
-    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), Error>) -> Result<(), Error> {
+    fn netifs(&self, f: &mut dyn FnMut(&NetifInfo) -> Result<(), DmError>) -> Result<(), DmError> {
         let netif = |name, ipv4_addrs, ipv6_addrs, netif_index| NetifInfo {
             name,
             operational: true,
@@ -720,11 +726,11 @@ impl UserTask for FakeUserTask<'_> {
 struct NodeDiag<'a>(&'a Matter<'a>);
 
 impl GenDiag for NodeDiag<'_> {
-    fn test_event_triggers_enabled(&self) -> Result<bool, Error> {
+    fn test_event_triggers_enabled(&self) -> Result<bool, DmError> {
         Ok(self.0.port() != 0)
     }
 
-    fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), Error> {
+    fn test_event_trigger(&self, _key: &[u8], _trigger: u64) -> Result<(), DmError> {
         Ok(())
     }
 }

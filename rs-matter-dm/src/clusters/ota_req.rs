@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -41,14 +41,15 @@ use core::num::NonZeroU8;
 
 use crate::crypto::Crypto;
 use crate::dm::{
-    ArrayAttributeRead, ArrayAttributeWrite, AttrChangeNotifier, Cluster, Dataver, EventEmitter,
-    HandlerContext, InvokeContext, LifecycleOp, ReadContext, WriteContext,
+    ArrayAttributeRead, ArrayAttributeWrite, AttrChangeNotifier, Cluster, Dataver, DmError,
+    EventEmitter, HandlerContext, InvokeContext, LifecycleOp, ReadContext, WriteContext,
 };
 use crate::dm::{AttrId, EndptId, NodeId};
 use crate::error::{Error, ErrorCode};
 use crate::fabric::MAX_FABRICS;
+use crate::im::ImStatusErrorCode;
 use crate::persist::{
-    KvBlobStore, KvBlobStoreAccess, Persist, OTA_PROVIDERS_KEY, RUNNING_VERSION_KEY,
+    KvBlobStore, KvBlobStoreAccess, Persist, PersistError, OTA_PROVIDERS_KEY, RUNNING_VERSION_KEY,
 };
 use crate::sc::ExchangeInitiator as _;
 use crate::tlv::{FromTLV, Nullable, Octets, TLVArray, TLVBuilderParent, ToTLV};
@@ -259,7 +260,9 @@ impl Provider {
                         .software_version(software_version)?
                         .end()
                 })
-                .await
+                .await?;
+
+            Ok(())
         }
     }
 }
@@ -317,7 +320,7 @@ impl Providers {
     ///
     /// Called on startup via the [`LifecycleOp::Startup`] lifecycle operation
     /// delivered to the [`OtaRequestorHandler`] borrowing this registry.
-    fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), Error> {
+    fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), PersistError> {
         let Some(loaded) =
             Persist::new(kv).load_tlv::<Vec<Provider, MAX_FABRICS>>(OTA_PROVIDERS_KEY)?
         else {
@@ -338,13 +341,17 @@ impl Providers {
     ///
     /// Called on factory reset via the [`LifecycleOp::FactoryReset`] lifecycle
     /// operation delivered to the [`OtaRequestorHandler`] borrowing this registry.
-    fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
+    fn reset_persist<S: KvBlobStore>(
+        &self,
+        mut store: S,
+        buf: &mut [u8],
+    ) -> Result<(), PersistError> {
         self.state.lock(|state| {
             state.default.clear();
             state.announced.clear();
         });
 
-        Ok(store.remove(OTA_PROVIDERS_KEY, buf)?)
+        store.remove(OTA_PROVIDERS_KEY, buf)
     }
 
     /// Drop the default and announced providers belonging to `fab_idx`,
@@ -374,13 +381,13 @@ impl Providers {
     }
 
     /// Persist the default provider list to `ctx.kv()`.
-    fn store_persist<C: HandlerContext>(&self, ctx: &C) -> Result<(), Error> {
+    fn store_persist<C: HandlerContext>(&self, ctx: &C) -> Result<(), PersistError> {
         let mut persist = Persist::new(ctx.kv());
 
         self.state
             .lock(|state| persist.store_tlv(OTA_PROVIDERS_KEY, &state.default))?;
 
-        Ok(persist.run()?)
+        persist.run()
     }
 
     /// The number of configured default providers (across all fabrics).
@@ -444,21 +451,21 @@ impl Providers {
         ctx: &C,
         fab_idx: NonZeroU8,
         provider: Option<Provider>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.state.lock(|state| {
             state.default.retain(|p| p.fab_idx != fab_idx);
             if let Some(provider) = provider {
                 state
                     .default
                     .push(provider)
-                    .map_err(|_| ErrorCode::ResourceExhausted)?;
+                    .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
             }
-            Ok::<_, Error>(())
+            Ok::<_, DmError>(())
         })?;
 
         self.changed.notify();
 
-        self.store_persist(ctx)
+        Ok(self.store_persist(ctx)?)
     }
 
     /// Add a default provider for `fab_idx`, failing with `CONSTRAINT_ERROR` if it
@@ -468,21 +475,21 @@ impl Providers {
         ctx: &C,
         fab_idx: NonZeroU8,
         provider: Provider,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.state.lock(|state| {
             if state.default.iter().any(|p| p.fab_idx == fab_idx) {
-                return Err(ErrorCode::ConstraintError.into());
+                return Err(ImStatusErrorCode::ConstraintError.into());
             }
             state
                 .default
                 .push(provider)
-                .map_err(|_| ErrorCode::ResourceExhausted)?;
-            Ok::<_, Error>(())
+                .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
+            Ok::<_, DmError>(())
         })?;
 
         self.changed.notify();
 
-        self.store_persist(ctx)
+        Ok(self.store_persist(ctx)?)
     }
 
     /// Cache a transient provider learned via `AnnounceOTAProvider` and wake any
@@ -507,7 +514,7 @@ impl Providers {
         &self,
         fab_filter: Option<NonZeroU8>,
         builder: ArrayAttributeRead<ProviderLocationArrayBuilder<P>, ProviderLocationBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         self.state.lock(|state| {
             let mut iter = state
                 .default
@@ -528,7 +535,7 @@ impl Providers {
                 }
                 ArrayAttributeRead::ReadOne(index, item) => {
                     let Some(p) = iter.nth(index as usize) else {
-                        return Err(ErrorCode::ConstraintError.into());
+                        return Err(ImStatusErrorCode::ConstraintError.into());
                     };
                     item.provider_node_id(p.node_id)?
                         .endpoint(p.endpoint)?
@@ -833,7 +840,7 @@ impl<'a> OtaRequestorHandler<'a> {
     /// Emit the `VersionApplied` event if the node runs another software
     /// version than at its last boot - however it got it - and note the one
     /// it runs.
-    fn note_running_version(&self, ctx: &impl HandlerContext) -> Result<(), Error> {
+    fn note_running_version(&self, ctx: &impl HandlerContext) -> Result<(), DmError> {
         let dev = self.matter.dev_det();
 
         // An unreadable version counts as none: there is no telling an update happened
@@ -879,21 +886,17 @@ impl ClusterHandler for OtaRequestorHandler<'_> {
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
             LifecycleOp::Startup => {
                 self.providers.load_persist(ctx.kv())?;
 
-                self.note_running_version(&ctx)
+                Ok(self.note_running_version(&ctx)?)
             }
             LifecycleOp::FactoryReset => ctx.kv().access(|mut store, buf| {
                 let result = self.providers.reset_persist(&mut store, buf);
 
-                result.and(
-                    store
-                        .remove(RUNNING_VERSION_KEY, buf)
-                        .map_err(|err| -> Error { err.into() }),
-                )
+                Ok(result.and(store.remove(RUNNING_VERSION_KEY, buf))?)
             }),
             LifecycleOp::FailSafeCommit | LifecycleOp::FailSafeExpiry => Ok(()),
             LifecycleOp::FabricRemoval { fab_idx } => {
@@ -910,10 +913,10 @@ impl ClusterHandler for OtaRequestorHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<ProviderLocationArrayBuilder<P>, ProviderLocationBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let attr = ctx.attr();
         let fab_filter = if attr.fab_filter {
-            Some(NonZeroU8::new(attr.fab_idx).ok_or(ErrorCode::UnsupportedAccess)?)
+            Some(NonZeroU8::new(attr.fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess)?)
         } else {
             None
         };
@@ -921,15 +924,15 @@ impl ClusterHandler for OtaRequestorHandler<'_> {
         self.providers.render(fab_filter, builder)
     }
 
-    fn update_possible(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    fn update_possible(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         Ok(self.state.update_possible())
     }
 
-    fn update_state(&self, _ctx: impl ReadContext) -> Result<UpdateStateEnum, Error> {
+    fn update_state(&self, _ctx: impl ReadContext) -> Result<UpdateStateEnum, DmError> {
         Ok(self.state.update_state())
     }
 
-    fn update_state_progress(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, Error> {
+    fn update_state_progress(&self, _ctx: impl ReadContext) -> Result<Nullable<u8>, DmError> {
         Ok(self
             .state
             .progress()
@@ -941,11 +944,12 @@ impl ClusterHandler for OtaRequestorHandler<'_> {
         &self,
         ctx: impl WriteContext,
         value: ArrayAttributeWrite<TLVArray<'_, ProviderLocation<'_>>, ProviderLocation<'_>>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         // Fabric-scoped writes require a valid accessing fabric.
-        let fab_idx = NonZeroU8::new(ctx.attr().fab_idx).ok_or(ErrorCode::UnsupportedAccess)?;
+        let fab_idx =
+            NonZeroU8::new(ctx.attr().fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess)?;
 
-        let to_provider = |loc: &ProviderLocation<'_>| -> Result<Provider, Error> {
+        let to_provider = |loc: &ProviderLocation<'_>| -> Result<Provider, DmError> {
             Ok(Provider {
                 fab_idx,
                 node_id: loc.provider_node_id()?,
@@ -960,7 +964,7 @@ impl ClusterHandler for OtaRequestorHandler<'_> {
                 let mut iter = list.iter();
                 let first = iter.next().transpose()?;
                 if iter.next().is_some() {
-                    return Err(ErrorCode::ConstraintError.into());
+                    return Err(ImStatusErrorCode::ConstraintError.into());
                 }
 
                 // Parse before mutating, so a malformed entry leaves the existing
@@ -977,7 +981,7 @@ impl ClusterHandler for OtaRequestorHandler<'_> {
             // Per-index update/remove on a fabric-scoped list are converted to
             // `InvalidAction` by the framework; reject defensively.
             ArrayAttributeWrite::Update(_, _) | ArrayAttributeWrite::Remove(_) => {
-                return Err(ErrorCode::InvalidAction.into());
+                return Err(ImStatusErrorCode::InvalidAction.into());
             }
         }
 
@@ -991,8 +995,9 @@ impl ClusterHandler for OtaRequestorHandler<'_> {
         &self,
         ctx: impl InvokeContext,
         request: AnnounceOTAProviderRequest<'_>,
-    ) -> Result<(), Error> {
-        let fab_idx = NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ErrorCode::UnsupportedAccess)?;
+    ) -> Result<(), DmError> {
+        let fab_idx =
+            NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess)?;
 
         let provider = Provider {
             fab_idx,

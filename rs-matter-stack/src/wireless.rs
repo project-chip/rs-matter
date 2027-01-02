@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -26,6 +26,7 @@ use rs_matter_dm::clusters::wifi_diag::WirelessDiag;
 use rs_matter_dm::clusters::{thread_diag, wifi_diag};
 use rs_matter_dm::networks::wireless::NetCtlState;
 use rs_matter_dm::networks::NetChangeNotif;
+use rs_matter_dm_core::DmError;
 use rs_matter_sc::pase::CommWindowState;
 use rs_matter_transport::network::btp::{AdvData, Btp};
 use rs_matter_transport::network::NoNetwork;
@@ -185,7 +186,7 @@ impl<Q> WirelessDiag for WirelessNetCtl<'_, Q>
 where
     Q: WirelessDiag,
 {
-    fn connected(&self) -> Result<bool, Error> {
+    fn connected(&self) -> Result<bool, DmError> {
         match self {
             Self::Commissioning(_) => Ok(false),
             Self::Operational(q) => q.connected(),
@@ -204,89 +205,96 @@ impl<Q> wifi_diag::WifiDiag for WirelessNetCtl<'_, Q>
 where
     Q: wifi_diag::WifiDiag,
 {
-    fn bssid(&self, f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>) -> Result<(), Error> {
+    fn bssid(
+        &self,
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => f(None),
             Self::Operational(q) => q.bssid(f),
         }
     }
 
-    fn security_type(&self) -> Result<rs_matter_tlv::Nullable<wifi_diag::SecurityTypeEnum>, Error> {
+    fn security_type(
+        &self,
+    ) -> Result<rs_matter_tlv::Nullable<wifi_diag::SecurityTypeEnum>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.security_type(),
         }
     }
 
-    fn wi_fi_version(&self) -> Result<rs_matter_tlv::Nullable<wifi_diag::WiFiVersionEnum>, Error> {
+    fn wi_fi_version(
+        &self,
+    ) -> Result<rs_matter_tlv::Nullable<wifi_diag::WiFiVersionEnum>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.wi_fi_version(),
         }
     }
 
-    fn channel_number(&self) -> Result<rs_matter_tlv::Nullable<u16>, Error> {
+    fn channel_number(&self) -> Result<rs_matter_tlv::Nullable<u16>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.channel_number(),
         }
     }
 
-    fn rssi(&self) -> Result<rs_matter_tlv::Nullable<i8>, Error> {
+    fn rssi(&self) -> Result<rs_matter_tlv::Nullable<i8>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.rssi(),
         }
     }
-    fn beacon_lost_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, Error> {
+    fn beacon_lost_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.beacon_lost_count(),
         }
     }
-    fn beacon_rx_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, Error> {
+    fn beacon_rx_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.beacon_rx_count(),
         }
     }
-    fn packet_multicast_rx_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, Error> {
+    fn packet_multicast_rx_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.packet_multicast_rx_count(),
         }
     }
-    fn packet_multicast_tx_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, Error> {
+    fn packet_multicast_tx_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.packet_multicast_tx_count(),
         }
     }
-    fn packet_unicast_rx_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, Error> {
+    fn packet_unicast_rx_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.packet_unicast_rx_count(),
         }
     }
-    fn packet_unicast_tx_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, Error> {
+    fn packet_unicast_tx_count(&self) -> Result<rs_matter_tlv::Nullable<u32>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.packet_unicast_tx_count(),
         }
     }
-    fn current_max_rate(&self) -> Result<rs_matter_tlv::Nullable<u64>, Error> {
+    fn current_max_rate(&self) -> Result<rs_matter_tlv::Nullable<u64>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.current_max_rate(),
         }
     }
-    fn overrun_count(&self) -> Result<rs_matter_tlv::Nullable<u64>, Error> {
+    fn overrun_count(&self) -> Result<rs_matter_tlv::Nullable<u64>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(rs_matter_tlv::Nullable::none()),
             Self::Operational(q) => q.overrun_count(),
         }
     }
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => Ok(()),
             Self::Operational(q) => q.reset_counts(),
@@ -298,13 +306,13 @@ impl<Q> thread_diag::ThreadDiag for WirelessNetCtl<'_, Q>
 where
     Q: thread_diag::ThreadDiag,
 {
-    fn channel(&self) -> Result<Option<u16>, Error> {
+    fn channel(&self) -> Result<Option<u16>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.channel(),
         }
     }
-    fn routing_role(&self) -> Result<Option<thread_diag::RoutingRoleEnum>, Error> {
+    fn routing_role(&self) -> Result<Option<thread_diag::RoutingRoleEnum>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.routing_role(),
@@ -312,20 +320,20 @@ where
     }
     fn network_name(
         &self,
-        f: &mut dyn FnMut(Option<&str>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&str>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => f(None),
             Self::Operational(q) => q.network_name(f),
         }
     }
-    fn pan_id(&self) -> Result<Option<u16>, Error> {
+    fn pan_id(&self) -> Result<Option<u16>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.pan_id(),
         }
     }
-    fn extended_pan_id(&self) -> Result<Option<u64>, Error> {
+    fn extended_pan_id(&self) -> Result<Option<u64>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.extended_pan_id(),
@@ -333,8 +341,8 @@ where
     }
     fn mesh_local_prefix(
         &self,
-        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => f(None),
             Self::Operational(q) => q.mesh_local_prefix(f),
@@ -342,8 +350,8 @@ where
     }
     fn neighbor_table(
         &self,
-        f: &mut dyn FnMut(&thread_diag::NeighborTable) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(&thread_diag::NeighborTable) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => Ok(()),
             Self::Operational(q) => q.neighbor_table(f),
@@ -351,56 +359,56 @@ where
     }
     fn route_table(
         &self,
-        f: &mut dyn FnMut(&thread_diag::RouteTable) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(&thread_diag::RouteTable) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => Ok(()),
             Self::Operational(q) => q.route_table(f),
         }
     }
-    fn partition_id(&self) -> Result<Option<u32>, Error> {
+    fn partition_id(&self) -> Result<Option<u32>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.partition_id(),
         }
     }
-    fn weighting(&self) -> Result<Option<u16>, Error> {
+    fn weighting(&self) -> Result<Option<u16>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.weighting(),
         }
     }
-    fn data_version(&self) -> Result<Option<u16>, Error> {
+    fn data_version(&self) -> Result<Option<u16>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.data_version(),
         }
     }
-    fn stable_data_version(&self) -> Result<Option<u16>, Error> {
+    fn stable_data_version(&self) -> Result<Option<u16>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.stable_data_version(),
         }
     }
-    fn leader_router_id(&self) -> Result<Option<u8>, Error> {
+    fn leader_router_id(&self) -> Result<Option<u8>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.leader_router_id(),
         }
     }
-    fn ext_address(&self) -> Result<Option<u64>, Error> {
+    fn ext_address(&self) -> Result<Option<u64>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.ext_address(),
         }
     }
-    fn rloc_16(&self) -> Result<Option<u16>, Error> {
+    fn rloc_16(&self) -> Result<Option<u16>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.rloc_16(),
         }
     }
-    fn security_policy(&self) -> Result<Option<thread_diag::SecurityPolicy>, Error> {
+    fn security_policy(&self) -> Result<Option<thread_diag::SecurityPolicy>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.security_policy(),
@@ -408,8 +416,8 @@ where
     }
     fn channel_page0_mask(
         &self,
-        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&[u8]>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => f(None),
             Self::Operational(q) => q.channel_page0_mask(f),
@@ -417,8 +425,10 @@ where
     }
     fn operational_dataset_components(
         &self,
-        f: &mut dyn FnMut(Option<&thread_diag::OperationalDatasetComponents>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(
+            Option<&thread_diag::OperationalDatasetComponents>,
+        ) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => f(None),
             Self::Operational(q) => q.operational_dataset_components(f),
@@ -426,8 +436,8 @@ where
     }
     fn active_network_faults_list(
         &self,
-        f: &mut dyn FnMut(thread_diag::NetworkFaultEnum) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(thread_diag::NetworkFaultEnum) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => Ok(()),
             Self::Operational(q) => q.active_network_faults_list(f),
@@ -435,8 +445,8 @@ where
     }
     fn mac_counters(
         &self,
-        f: &mut dyn FnMut(Option<&thread_diag::MacCounters>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&thread_diag::MacCounters>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => f(None),
             Self::Operational(q) => q.mac_counters(f),
@@ -444,38 +454,38 @@ where
     }
     fn mle_counters(
         &self,
-        f: &mut dyn FnMut(Option<&thread_diag::MleCounters>) -> Result<(), Error>,
-    ) -> Result<(), Error> {
+        f: &mut dyn FnMut(Option<&thread_diag::MleCounters>) -> Result<(), DmError>,
+    ) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => f(None),
             Self::Operational(q) => q.mle_counters(f),
         }
     }
-    fn overrun_count(&self) -> Result<u64, Error> {
+    fn overrun_count(&self) -> Result<u64, DmError> {
         match self {
             Self::Commissioning(_) => Ok(0),
             Self::Operational(q) => q.overrun_count(),
         }
     }
-    fn reset_counts(&self) -> Result<(), Error> {
+    fn reset_counts(&self) -> Result<(), DmError> {
         match self {
             Self::Commissioning(_) => Ok(()),
             Self::Operational(q) => q.reset_counts(),
         }
     }
-    fn active_timestamp(&self) -> Result<Option<u64>, Error> {
+    fn active_timestamp(&self) -> Result<Option<u64>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.active_timestamp(),
         }
     }
-    fn pending_timestamp(&self) -> Result<Option<u64>, Error> {
+    fn pending_timestamp(&self) -> Result<Option<u64>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.pending_timestamp(),
         }
     }
-    fn delay(&self) -> Result<Option<u32>, Error> {
+    fn delay(&self) -> Result<Option<u32>, DmError> {
         match self {
             Self::Commissioning(_) => Ok(None),
             Self::Operational(q) => q.delay(),

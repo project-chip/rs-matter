@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -38,11 +38,11 @@ use core::future::{ready, Future};
 use core::num::NonZeroU8;
 
 use crate::dm::{
-    ArrayAttributeRead, AttrId, Cluster, ClusterId, Dataver, EndptId, GroupMembership,
+    ArrayAttributeRead, AttrId, Cluster, ClusterId, Dataver, DmError, EndptId, GroupMembership,
     HandlerContext, InvokeContext, LifecycleOp, ReadContext, SceneId,
 };
-use crate::error::{Error, ErrorCode};
-use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist};
+use crate::im::ImStatusErrorCode;
+use crate::persist::{KvBlobStore, KvBlobStoreAccess, Persist, PersistError};
 use crate::tlv::{
     FromTLV, Nullable, OptionalBuilder, TLVArray, TLVBuilder, TLVBuilderParent, TLVElement,
     TLVSequence, TLVTag, TLVWrite, TLVWriteParent, TlvError, TlvErrorCode, ToTLV, TLV,
@@ -111,7 +111,7 @@ pub trait SceneClusterHandler: MaybeSendSync {
     fn capture<P: TLVBuilderParent>(
         &self,
         avp_array: AttributeValuePairStructArrayBuilder<P>,
-    ) -> Result<AttributeValuePairStructArrayBuilder<P>, Error>;
+    ) -> Result<AttributeValuePairStructArrayBuilder<P>, DmError>;
 
     /// Apply captured AVPs to the cluster's internal state. Async
     /// because some clusters (LevelControl) kick off transition
@@ -133,7 +133,7 @@ pub trait SceneClusterHandler: MaybeSendSync {
         ctx: &C,
         avp_list: &TLVArray<'_, AttributeValuePairStruct<'_>>,
         transition_time_ms: u32,
-    ) -> impl Future<Output = Result<(), Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<(), DmError>> + MaybeSend;
 }
 
 /// Lets the application pass `&handler` into the scenes registry
@@ -153,7 +153,7 @@ impl<T: SceneClusterHandler + ?Sized> SceneClusterHandler for &T {
     fn capture<P: TLVBuilderParent>(
         &self,
         avp_array: AttributeValuePairStructArrayBuilder<P>,
-    ) -> Result<AttributeValuePairStructArrayBuilder<P>, Error> {
+    ) -> Result<AttributeValuePairStructArrayBuilder<P>, DmError> {
         T::capture(*self, avp_array)
     }
 
@@ -162,7 +162,7 @@ impl<T: SceneClusterHandler + ?Sized> SceneClusterHandler for &T {
         ctx: &C,
         avp_list: &TLVArray<'_, AttributeValuePairStruct<'_>>,
         transition_time_ms: u32,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         T::apply(*self, ctx, avp_list, transition_time_ms).await
     }
 }
@@ -175,7 +175,7 @@ pub trait SceneClusters: MaybeSendSync {
     /// `endpoint_id()` matches `endpoint_id`. EFS structs are written
     /// directly into the parent without an outer array wrapper; the
     /// caller is responsible for the trailing array terminator.
-    fn capture<P: TLVBuilderParent>(&self, endpoint_id: EndptId, parent: P) -> Result<P, Error>;
+    fn capture<P: TLVBuilderParent>(&self, endpoint_id: EndptId, parent: P) -> Result<P, DmError>;
 
     /// `Some(true)` if `cluster_id` is registered and `attribute_id`
     /// is scenable on it; `Some(false)` if registered but
@@ -195,11 +195,11 @@ pub trait SceneClusters: MaybeSendSync {
         cluster_id: ClusterId,
         avp_list: &TLVArray<'_, AttributeValuePairStruct<'_>>,
         transition_time_ms: u32,
-    ) -> impl Future<Output = Result<bool, Error>> + MaybeSend;
+    ) -> impl Future<Output = Result<bool, DmError>> + MaybeSend;
 }
 
 impl SceneClusters for () {
-    fn capture<P: TLVBuilderParent>(&self, _endpoint_id: EndptId, parent: P) -> Result<P, Error> {
+    fn capture<P: TLVBuilderParent>(&self, _endpoint_id: EndptId, parent: P) -> Result<P, DmError> {
         Ok(parent)
     }
 
@@ -214,7 +214,7 @@ impl SceneClusters for () {
         _cluster_id: ClusterId,
         _avp_list: &TLVArray<'_, AttributeValuePairStruct<'_>>,
         _transition_time_ms: u32,
-    ) -> impl Future<Output = Result<bool, Error>> {
+    ) -> impl Future<Output = Result<bool, DmError>> {
         ready(Ok(false))
     }
 }
@@ -232,7 +232,7 @@ where
         }
     }
 
-    fn capture<P: TLVBuilderParent>(&self, endpoint_id: EndptId, parent: P) -> Result<P, Error> {
+    fn capture<P: TLVBuilderParent>(&self, endpoint_id: EndptId, parent: P) -> Result<P, DmError> {
         let parent = if self.0.endpoint_id() == endpoint_id {
             let efs = ExtensionFieldSetStructBuilder::new(parent, &TLVTag::Anonymous)?;
             let efs = efs.cluster_id(H::CLUSTER_ID)?;
@@ -253,7 +253,7 @@ where
         cluster_id: ClusterId,
         avp_list: &TLVArray<'_, AttributeValuePairStruct<'_>>,
         transition_time_ms: u32,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, DmError> {
         if H::CLUSTER_ID == cluster_id && self.0.endpoint_id() == endpoint_id {
             self.0.apply(ctx, avp_list, transition_time_ms).await?;
             Ok(true)
@@ -271,10 +271,10 @@ where
 /// Pushing attribute values of the common integer types to an attribute value list
 pub trait AttributeValuePairPush: Sized {
     /// Push one AVP element with a `valueUnsigned8` value.
-    fn push_u8(self, attr_id: AttrId, value: u8) -> Result<Self, Error>;
+    fn push_u8(self, attr_id: AttrId, value: u8) -> Result<Self, DmError>;
 
     /// Push one AVP element with a `valueUnsigned16` value.
-    fn push_u16(self, attr_id: AttrId, value: u16) -> Result<Self, Error>;
+    fn push_u16(self, attr_id: AttrId, value: u16) -> Result<Self, DmError>;
 }
 
 impl<P> AttributeValuePairPush for AttributeValuePairStructArrayBuilder<P>
@@ -282,7 +282,7 @@ where
     P: TLVBuilderParent,
 {
     /// Push one AVP element with a `valueUnsigned8` value.
-    fn push_u8(self, attr_id: AttrId, value: u8) -> Result<Self, Error> {
+    fn push_u8(self, attr_id: AttrId, value: u8) -> Result<Self, DmError> {
         Ok(self
             .push()?
             .attribute_id(attr_id)?
@@ -298,7 +298,7 @@ where
     }
 
     /// Push one AVP element with a `valueUnsigned16` value.
-    fn push_u16(self, attr_id: AttrId, value: u16) -> Result<Self, Error> {
+    fn push_u16(self, attr_id: AttrId, value: u16) -> Result<Self, DmError> {
         Ok(self
             .push()?
             .attribute_id(attr_id)?
@@ -592,7 +592,7 @@ impl<const N: usize, const M: usize> ScenesState<N, M> {
     ///
     /// Called on startup via the [`LifecycleOp::Startup`] lifecycle operation
     /// delivered to the [`ScenesHandler`] borrowing this state.
-    fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), Error> {
+    fn load_persist<S: KvBlobStoreAccess>(&self, kv: S) -> Result<(), PersistError> {
         let Some(loaded) = Persist::new(kv).load_tlv::<ScenesStateInner<N, M>>(SCENES_KEY)? else {
             // Reset to empty so a `load_persist` after a key
             // `remove` is deterministic.
@@ -621,14 +621,18 @@ impl<const N: usize, const M: usize> ScenesState<N, M> {
     ///
     /// Called on factory reset via the [`LifecycleOp::FactoryReset`] lifecycle
     /// operation delivered to the [`ScenesHandler`] borrowing this state.
-    fn reset_persist<S: KvBlobStore>(&self, mut store: S, buf: &mut [u8]) -> Result<(), Error> {
+    fn reset_persist<S: KvBlobStore>(
+        &self,
+        mut store: S,
+        buf: &mut [u8],
+    ) -> Result<(), PersistError> {
         self.with(|inner| {
             inner.table.clear();
             inner.current_per_fabric.clear();
             inner.bump_info_dataver();
         });
 
-        Ok(store.remove(SCENES_KEY, buf)?)
+        store.remove(SCENES_KEY, buf)
     }
 
     /// Drop every scene-table row and `CurrentScene` slot belonging to
@@ -657,13 +661,13 @@ impl<const N: usize, const M: usize> ScenesState<N, M> {
     /// Persist the current state under [`SCENES_KEY`]. Called from
     /// every mutating handler path after the in-memory change is
     /// committed.
-    fn store_persist<C: HandlerContext>(&self, ctx: &C) -> Result<(), Error> {
+    fn store_persist<C: HandlerContext>(&self, ctx: &C) -> Result<(), PersistError> {
         let mut persist = Persist::new(ctx.kv());
 
         self.inner
             .lock(|inner| persist.store_tlv(SCENES_KEY, &*inner))?;
 
-        Ok(persist.run()?)
+        persist.run()
     }
 }
 
@@ -720,8 +724,8 @@ where
         HandlerAsyncAdaptor(self)
     }
 
-    fn fab_idx<C: InvokeContext>(ctx: &C) -> Result<NonZeroU8, Error> {
-        NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ErrorCode::UnsupportedAccess.into())
+    fn fab_idx<C: InvokeContext>(ctx: &C) -> Result<NonZeroU8, DmError> {
+        NonZeroU8::new(ctx.cmd().fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess.into())
     }
 
     /// Per-fabric `RemainingCapacity` for `GetSceneMembership` and
@@ -745,12 +749,12 @@ where
         fab_idx: NonZeroU8,
         endpoint_id: EndptId,
         group_id: u16,
-    ) -> Result<bool, Error> {
+    ) -> Result<bool, DmError> {
         if group_id == 0 {
             return Ok(true);
         }
 
-        self.groups.is_member(fab_idx, group_id, endpoint_id)
+        Ok(self.groups.is_member(fab_idx, group_id, endpoint_id)?)
     }
 
     /// Stamp `(endpoint, group, scene)` as the recalled scene for
@@ -939,10 +943,10 @@ where
         &self,
         ctx: &impl ReadContext,
         builder: ArrayAttributeRead<SceneInfoStructArrayBuilder<P>, SceneInfoStructBuilder<P>>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let endpoint_id = ctx.attr().endpoint_id;
         let accessor_fab_idx =
-            NonZeroU8::new(ctx.attr().fab_idx).ok_or(ErrorCode::UnsupportedAccess)?;
+            NonZeroU8::new(ctx.attr().fab_idx).ok_or(ImStatusErrorCode::UnsupportedAccess)?;
 
         // Snapshot the relevant scalars under a single lock, then
         // build the response outside the lock. A fabric gets a row
@@ -995,7 +999,7 @@ where
             ArrayAttributeRead::ReadOne(_idx, _entry) => {
                 // Indexed single-row reads aren't useful here (we only
                 // emit one row); reject as not found.
-                Err(ErrorCode::AttributeNotFound.into())
+                Err(ImStatusErrorCode::UnsupportedAttribute.into())
             }
         }
     }
@@ -1005,7 +1009,7 @@ where
         ctx: &impl InvokeContext,
         request: &AddSceneRequest<'_>,
         response: AddSceneResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Self::fab_idx(ctx)?;
         let endpoint_id = ctx.cmd().endpoint_id;
         let group_id = request.group_id()?;
@@ -1070,7 +1074,7 @@ where
         // The field sets go back to the peers as they are, so all of their
         // elements must read, e.g. their strings must be valid UTF-8
         for tlv in TLVSequence(raw).tlv_iter() {
-            tlv.map_err(|_| ErrorCode::InvalidCommand)?;
+            tlv.map_err(|_| ImStatusErrorCode::InvalidCommand)?;
         }
 
         // An oversized EFS payload is a per-scene capacity failure,
@@ -1095,7 +1099,7 @@ where
                     if !raw.is_empty() {
                         ext_fields
                             .extend_from_slice(raw)
-                            .map_err(|_| ErrorCode::NoSpace)?;
+                            .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
                     }
                     Ok(())
                 },
@@ -1132,9 +1136,9 @@ where
         scene_id: SceneId,
         transition_time: u32,
         fill: F,
-    ) -> Result<u8, Error>
+    ) -> Result<u8, DmError>
     where
-        F: FnOnce(&mut Vec<u8, M>) -> Result<(), Error>,
+        F: FnOnce(&mut Vec<u8, M>) -> Result<(), DmError>,
     {
         if let Some(pos) = inner
             .table
@@ -1177,7 +1181,7 @@ where
         ctx: &impl InvokeContext,
         request: &ViewSceneRequest<'_>,
         response: ViewSceneResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Self::fab_idx(ctx)?;
         let endpoint_id = ctx.cmd().endpoint_id;
         let group_id = request.group_id()?;
@@ -1211,7 +1215,7 @@ where
         // Build the response inside the lock so the stored
         // `extension_fields` slice can be spliced without cloning.
         // The builder chain is sync; holding the mutex is fine.
-        self.state.with(|inner| -> Result<P, Error> {
+        self.state.with(|inner| -> Result<P, DmError> {
             let entry = inner
                 .table
                 .iter()
@@ -1245,7 +1249,7 @@ where
     /// (the `ExtensionFieldSetStructs` field). The blob is the array
     /// container's value bytes (contents + terminator). Empty blob
     /// ⇒ skip the field via `OptionalBuilder::none`.
-    fn write_blob_or_none<P, Q>(mut opt: OptionalBuilder<P, Q>, blob: &[u8]) -> Result<P, Error>
+    fn write_blob_or_none<P, Q>(mut opt: OptionalBuilder<P, Q>, blob: &[u8]) -> Result<P, DmError>
     where
         P: TLVBuilderParent,
         Q: TLVBuilder<P>,
@@ -1263,7 +1267,7 @@ where
         ctx: &impl InvokeContext,
         request: &RemoveSceneRequest<'_>,
         response: RemoveSceneResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Self::fab_idx(ctx)?;
         let endpoint_id = ctx.cmd().endpoint_id;
         let group_id = request.group_id()?;
@@ -1317,7 +1321,7 @@ where
         ctx: &impl InvokeContext,
         request: &RemoveAllScenesRequest<'_>,
         response: RemoveAllScenesResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Self::fab_idx(ctx)?;
         let endpoint_id = ctx.cmd().endpoint_id;
         let group_id = request.group_id()?;
@@ -1357,7 +1361,7 @@ where
         ctx: &impl InvokeContext,
         request: &StoreSceneRequest<'_>,
         response: StoreSceneResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Self::fab_idx(ctx)?;
         let endpoint_id = ctx.cmd().endpoint_id;
         let group_id = request.group_id()?;
@@ -1418,7 +1422,7 @@ where
                     if !stored_bytes.is_empty() {
                         ext_fields
                             .extend_from_slice(stored_bytes)
-                            .map_err(|_| ErrorCode::NoSpace)?;
+                            .map_err(|_| ImStatusErrorCode::ResourceExhausted)?;
                     }
                     Ok(())
                 },
@@ -1431,7 +1435,7 @@ where
             if status == 0 {
                 Self::remember_current(inner, fab_idx, endpoint_id, group_id, scene_id);
             }
-            Ok::<_, Error>(status)
+            Ok::<_, DmError>(status)
         })?;
 
         if status_code == 0 {
@@ -1454,7 +1458,7 @@ where
         &self,
         ctx: &impl InvokeContext,
         request: &RecallSceneRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let fab_idx = Self::fab_idx(ctx)?;
         let endpoint_id = ctx.cmd().endpoint_id;
         let group_id = request.group_id()?;
@@ -1462,19 +1466,17 @@ where
 
         // `RecallScene` has no response struct (returns `()`), so
         // the spec status comes out as an IM-level
-        // `CommandStatusIB.status` via `Err(ErrorCode::*)`. The
-        // `ErrorCode → ImStatusErrorCode` map in `rs-matter-im-core` produces the
-        // right wire codes; `set_cluster_status` would wrap as
-        // `FAILURE` and chip-tool's certification suites reject that
-        // shape.
+        // `CommandStatusIB.status` via `Err(ImStatusErrorCode::*)`.
+        // `set_cluster_status` would wrap as `FAILURE` and chip-tool's
+        // certification suites reject that shape.
 
         // `SceneID = 0x00` (Global Scene) and `0xFF` are reserved.
         if scene_id == GLOBAL_SCENE_ID || scene_id == RESERVED_SCENE_ID {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         if !self.group_in_table(fab_idx, endpoint_id, group_id)? {
-            return Err(ErrorCode::InvalidCommand.into());
+            return Err(ImStatusErrorCode::InvalidCommand.into());
         }
 
         // The request's optional+nullable `transition_time` override
@@ -1487,7 +1489,7 @@ where
         // "EFS structs + 0x18 terminator" shape directly — no need
         // to re-attach the missing `start_array(Anonymous)` byte.
         let mut blob = [0u8; M];
-        let (blob_len, stored_tt_ms) = self.state.with(|inner| -> Result<_, Error> {
+        let (blob_len, stored_tt_ms) = self.state.with(|inner| -> Result<_, DmError> {
             let Some(e) = inner
                 .table
                 .iter()
@@ -1500,7 +1502,7 @@ where
             Ok((Some(len), Some(e.transition_time)))
         })?;
         let (Some(blob_len), Some(stored_tt_ms)) = (blob_len, stored_tt_ms) else {
-            return Err(ErrorCode::NotFound.into());
+            return Err(ImStatusErrorCode::NotFound.into());
         };
 
         let effective_tt_ms = override_tt_ms.unwrap_or(stored_tt_ms);
@@ -1530,7 +1532,7 @@ where
         ctx: &impl InvokeContext,
         request: &GetSceneMembershipRequest<'_>,
         response: GetSceneMembershipResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Self::fab_idx(ctx)?;
         let endpoint_id = ctx.cmd().endpoint_id;
         let group_id = request.group_id()?;
@@ -1551,7 +1553,7 @@ where
         // streamed directly without snapshotting into a stack `Vec`.
         // `SceneList` is always emitted on the success path (empty
         // when the group has no scenes on this endpoint).
-        self.state.with(|inner| -> Result<P, Error> {
+        self.state.with(|inner| -> Result<P, DmError> {
             let remaining = Self::remaining_capacity_for_fab(inner, fab_idx);
 
             let resp = response
@@ -1576,7 +1578,7 @@ where
         ctx: &impl InvokeContext,
         request: &CopySceneRequest<'_>,
         response: CopySceneResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let fab_idx = Self::fab_idx(ctx)?;
         let endpoint_id = ctx.cmd().endpoint_id;
         let mode = request.mode()?;
@@ -1654,16 +1656,16 @@ where
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         match op {
-            LifecycleOp::Startup => self.state.load_persist(ctx.kv()),
-            LifecycleOp::FactoryReset => ctx
+            LifecycleOp::Startup => Ok(self.state.load_persist(ctx.kv())?),
+            LifecycleOp::FactoryReset => Ok(ctx
                 .kv()
-                .access(|store, buf| self.state.reset_persist(store, buf)),
+                .access(|store, buf| self.state.reset_persist(store, buf))?),
             LifecycleOp::FailSafeCommit | LifecycleOp::FailSafeExpiry => Ok(()),
             LifecycleOp::FabricRemoval { fab_idx } => {
                 if self.state.remove_for_fabric(fab_idx) {
-                    self.state.store_persist(&ctx)
+                    Ok(self.state.store_persist(&ctx)?)
                 } else {
                     Ok(())
                 }
@@ -1671,7 +1673,10 @@ where
         }
     }
 
-    fn scene_table_size(&self, _ctx: impl ReadContext) -> impl Future<Output = Result<u16, Error>> {
+    fn scene_table_size(
+        &self,
+        _ctx: impl ReadContext,
+    ) -> impl Future<Output = Result<u16, DmError>> {
         ready(Ok(N as u16))
     }
 
@@ -1679,7 +1684,7 @@ where
         &self,
         ctx: impl ReadContext,
         builder: ArrayAttributeRead<SceneInfoStructArrayBuilder<P>, SceneInfoStructBuilder<P>>,
-    ) -> impl Future<Output = Result<P, Error>> {
+    ) -> impl Future<Output = Result<P, DmError>> {
         ready(self.read_fabric_scene_info(&ctx, builder))
     }
 
@@ -1688,7 +1693,7 @@ where
         ctx: impl InvokeContext,
         request: AddSceneRequest<'_>,
         response: AddSceneResponseBuilder<P>,
-    ) -> impl Future<Output = Result<P, Error>> {
+    ) -> impl Future<Output = Result<P, DmError>> {
         ready(self.add_scene(&ctx, &request, response))
     }
 
@@ -1697,7 +1702,7 @@ where
         ctx: impl InvokeContext,
         request: ViewSceneRequest<'_>,
         response: ViewSceneResponseBuilder<P>,
-    ) -> impl Future<Output = Result<P, Error>> {
+    ) -> impl Future<Output = Result<P, DmError>> {
         ready(self.view_scene(&ctx, &request, response))
     }
 
@@ -1706,7 +1711,7 @@ where
         ctx: impl InvokeContext,
         request: RemoveSceneRequest<'_>,
         response: RemoveSceneResponseBuilder<P>,
-    ) -> impl Future<Output = Result<P, Error>> {
+    ) -> impl Future<Output = Result<P, DmError>> {
         ready(self.remove_scene(&ctx, &request, response))
     }
 
@@ -1715,7 +1720,7 @@ where
         ctx: impl InvokeContext,
         request: RemoveAllScenesRequest<'_>,
         response: RemoveAllScenesResponseBuilder<P>,
-    ) -> impl Future<Output = Result<P, Error>> {
+    ) -> impl Future<Output = Result<P, DmError>> {
         ready(self.remove_all_scenes(&ctx, &request, response))
     }
 
@@ -1724,7 +1729,7 @@ where
         ctx: impl InvokeContext,
         request: StoreSceneRequest<'_>,
         response: StoreSceneResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         self.store_scene(&ctx, &request, response).await
     }
 
@@ -1732,7 +1737,7 @@ where
         &self,
         ctx: impl InvokeContext,
         request: RecallSceneRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         self.recall_scene(&ctx, &request).await
     }
 
@@ -1741,7 +1746,7 @@ where
         ctx: impl InvokeContext,
         request: GetSceneMembershipRequest<'_>,
         response: GetSceneMembershipResponseBuilder<P>,
-    ) -> impl Future<Output = Result<P, Error>> {
+    ) -> impl Future<Output = Result<P, DmError>> {
         ready(self.get_scene_membership(&ctx, &request, response))
     }
 
@@ -1750,7 +1755,7 @@ where
         ctx: impl InvokeContext,
         request: CopySceneRequest<'_>,
         response: CopySceneResponseBuilder<P>,
-    ) -> impl Future<Output = Result<P, Error>> {
+    ) -> impl Future<Output = Result<P, DmError>> {
         ready(self.copy_scene(&ctx, &request, response))
     }
 }
@@ -2279,10 +2284,10 @@ mod tests {
     // ---- AddScene / StoreScene shared `upsert_scene` path ----
 
     /// Fill closure that copies a fixed slice into the slot Vec.
-    fn fill_with<'a>(blob: &'a [u8]) -> impl FnOnce(&mut Vec<u8, 128>) -> Result<(), Error> + 'a {
+    fn fill_with<'a>(blob: &'a [u8]) -> impl FnOnce(&mut Vec<u8, 128>) -> Result<(), DmError> + 'a {
         move |ext| {
             ext.extend_from_slice(blob)
-                .map_err(|_| ErrorCode::NoSpace.into())
+                .map_err(|_| ImStatusErrorCode::ResourceExhausted.into())
         }
     }
 
@@ -2491,7 +2496,7 @@ mod tests {
             10,
             42, // brand new
             200,
-            |_| Err(ErrorCode::NoSpace.into()),
+            |_| Err(ImStatusErrorCode::ResourceExhausted.into()),
         );
 
         assert!(result.is_err());

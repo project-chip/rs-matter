@@ -557,7 +557,7 @@ async fn add_light_to_group<C: Crypto>(
         assert_eq!(resp.status()?, 0, "AddGroup on the light failed");
     }
 
-    handle.complete().await
+    Ok(handle.complete().await?)
 }
 
 /// Replace A's binding list with a single *group* target — the switch now
@@ -955,7 +955,7 @@ async fn read_light_on_off<C: Crypto>(
 ) -> Result<bool, Error> {
     let exchange = Exchange::initiate(matter, crypto, fab_idx, NODE_ID_B).await?;
 
-    exchange.on_off().on_off_read(LIGHT_ENDPOINT).await
+    Ok(exchange.on_off().on_off_read(LIGHT_ENDPOINT).await?)
 }
 
 /// The `[::]:<port>` address a device binds.

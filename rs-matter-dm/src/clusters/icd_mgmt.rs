@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -45,9 +45,8 @@
 use core::future::Future;
 use core::pin::pin;
 
-use crate::dm::HandlerContext;
-use crate::dm::ImStats;
-use crate::error::Error;
+use crate::dm::{HandlerContext, ImStats, RunError};
+use crate::persist::PersistError;
 use crate::utils::futures::{select, select4, Either, Either4};
 use crate::utils::init::{init, Init};
 use crate::utils::sync::blocking::Mutex;
@@ -274,7 +273,7 @@ trait CheckIns {
         &self,
         matter: &Matter<'_>,
         ctx: impl HandlerContext,
-    ) -> impl Future<Output = Result<(), Error>>;
+    ) -> impl Future<Output = Result<(), PersistError>>;
 }
 
 impl<T: CheckIns> CheckIns for &T {
@@ -284,7 +283,7 @@ impl<T: CheckIns> CheckIns for &T {
         &self,
         matter: &Matter<'_>,
         ctx: impl HandlerContext,
-    ) -> impl Future<Output = Result<(), Error>> {
+    ) -> impl Future<Output = Result<(), PersistError>> {
         T::send_check_ins(self, matter, ctx)
     }
 }
@@ -296,7 +295,7 @@ impl CheckIns for () {
         &self,
         _matter: &Matter<'_>,
         _ctx: impl HandlerContext,
-    ) -> impl Future<Output = Result<(), Error>> {
+    ) -> impl Future<Output = Result<(), PersistError>> {
         core::future::ready(Ok(()))
     }
 }
@@ -666,7 +665,7 @@ impl Icd {
         matter: &Matter<'_>,
         ctx: impl HandlerContext,
         check_ins: X,
-    ) -> Result<(), Error> {
+    ) -> Result<(), RunError> {
         let transport = matter.transport();
 
         let dev_det = matter.dev_det();
@@ -726,7 +725,7 @@ impl Icd {
         matter: &Matter<'_>,
         ctx: impl HandlerContext,
         check_ins: X,
-    ) -> Result<(), Error> {
+    ) -> Result<(), RunError> {
         let stats = ctx.im_stats();
 
         // Work in flight that keeps the device active past its deadline, as the

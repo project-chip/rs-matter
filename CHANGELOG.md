@@ -8,6 +8,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 * New: `transport::network::paftp::Paftp`, the platform-neutral part of commissioning over Wi-Fi Public Action Frames (PAF), for both the commissioner and the commissionee (#756). `paftp::wpa_supp` is its driver for Linux, over the D-Bus API of a wpa-supplicant built with `CONFIG_NAN_USD`
   * Breaking: `Address` has a new variant, `Address::Paf`
+* Breaking: `rs-matter-transport` returns errors of its own rather than the legacy `Error`. The networks (UDP, TCP, BTP) and mDNS return `NetworkError`, the exchanges and the sessions return `TransportError`, the message headers return `PacketError`, and the IM client returns `ImClientError`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles (#760)
+  * Breaking: the implementations of `NetworkSend`, `NetworkReceive`, `NetworkMulticast`, `TcpNetworkSockets` and their sockets return `NetworkError`. An error of the operating system or the driver is `NetworkErrorCode::Platform`
+  * Breaking: `Exchange::send_with` takes a closure with any error type that `TransportError` converts to. When its result is used with `?`, the closure has to name its error, e.g. `Ok::<_, Error>(..)`
+  * Breaking: `TransportErrorCode::ResourceExhausted` replaces `NoSpaceSessions` and `NoSpaceExchanges`
+  * Breaking: a BLE scan that does not find the device fails with `NotFound`, rather than `NoNetworkInterface`
+  * Breaking: the `bluer` feature of `rs-matter-utils` is gone. That of `rs-matter` stays
+  * New: the IM client reports the status of the peer as it is, as `ImClientErrorCode::Im(ImErrorCode::Status(..))`. Before, a status without a legacy code of its own became `Failure`
+  * Breaking: the errors of the IM, the TLV, the buffers, the crypto and the storage do not convert to `TransportError`, and neither `TransportError` nor `ImClientError` converts to `DmError`. The code that meets one decides whether to handle it, to answer with a status, or to end the exchange
+  * Fix: a packet that cannot be encoded is dropped, rather than ending the transport
+* Breaking: the cluster handlers return `DmError` rather than the legacy `Error`: the handler traits that `codegen` generates, and the traits that a handler calls to answer a request, such as `ModeSelectHooks`, `GenDiag` and `WifiDiag`. A handler fails with a status: `Err(ImStatusErrorCode::ConstraintError.into())` (#754)
+  * Breaking: `Handler::lifecycle` and `HandlerContext::broadcast_lifecycle` return `DmError`
+  * Breaking: `Handler::run` returns the new `RunError`, which has a single code, `Failed`. `DmError`, `PersistError` and `Error` convert to it, so `?` still works
+  * Breaking: `Transaction::accessor`, `Transaction::peer_node_id` and `Accessor::for_operation` return `DmError`. `Transaction::with_state` takes a closure with any error type that `DmError` converts to, and replaces `with_state_ex`
+  * Fix: when the session of a request goes away while a handler uses it, the Interaction Model ends the request, rather than go on with its other paths. `Transaction::with_state` reports it as `DmErrorCode::NoTransaction`
+  * Fix: the peer gets the status that a handler fails with, also when it has no legacy `ErrorCode`, e.g. `TIMEOUT`. It was `FAILURE` (#754)
+  * Breaking: `HandlerInvoker::read`, `write` and `invoke` return `DmError`
+  * Breaking: `LitIcd::persist_counter` returns `PersistError`
+  * Fix: `QueryImage` answers `RESOURCE_EXHAUSTED` when the image URI is too long, rather than no status
+* Fix: BTP selects version 4 when the peer offers other versions too, and refuses a peer which does not offer it (#755)
 * Fix: the `StepColorTemperature` command of Color Control no longer panics when its bounds are out of the range of the device (#758)
 * Fix: `max-groups-per-fabric-8` gives 8 groups per fabric rather than 9. A fabric stored with 9 groups can no longer be loaded after the update, and is skipped (#752)
 * Breaking: the supported Matter specification version is now 1.6.1, and the clusters are generated from its IDL. A node with a Groups or a Binding server now needs the Groupcast cluster on its root endpoint (#749)

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2023-2026 Project CHIP Authors
+ *    Copyright (c) 2023-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -24,11 +24,11 @@ use domain::base::wire::Composer;
 use domain::base::{Message, MessageBuilder, RecordSectionBuilder, Rtype, ToName};
 use domain::rdata::{Aaaa, Ptr, Srv, A};
 
-use crate::error::Error;
 use crate::network::mdns::builtin::types::{Buf, NameSlice, Txt};
+use crate::network::NetworkError;
 use crate::utils::bitflags::bitflags;
 
-use super::{buffer_too_small, mdns_error, MdnsLocalService};
+use super::{buffer_too_small, invalid_message, MdnsLocalService};
 
 // What additional data to be set in the mDNS reply
 bitflags! {
@@ -88,7 +88,7 @@ impl Host<'_> {
         buf: &mut [u8],
         host_ttl_sec: u32,
         service_ttl_sec: u32,
-    ) -> Result<usize, Error>
+    ) -> Result<usize, NetworkError>
     where
         S: Iterator<Item = &'a str> + Clone,
         T: Iterator<Item = (&'a str, &'a str)> + Clone,
@@ -156,12 +156,12 @@ impl Host<'_> {
         buf: &mut [u8],
         ttl_sec: u32,
         legacy_unicast: bool,
-    ) -> Result<(usize, RespondMode), Error>
+    ) -> Result<(usize, RespondMode), NetworkError>
     where
         S: Iterator<Item = &'a str> + Clone,
         T: Iterator<Item = (&'a str, &'a str)> + Clone,
     {
-        let message_in = Message::from_octets(data).map_err(mdns_error)?;
+        let message_in = Message::from_octets(data).map_err(invalid_message)?;
 
         // Only respond to queries (QR bit = 0); ignore responses from other mDNS responders.
         if message_in.header().flags().qr {
@@ -186,7 +186,7 @@ impl Host<'_> {
         let (mut answer, response_id) = if legacy_unicast {
             let mut qb = builder.question();
             for question in message_in.question() {
-                let q = question.map_err(mdns_error)?;
+                let q = question.map_err(invalid_message)?;
                 qb.push((q.qname(), q.qtype(), q.qclass()))
                     .map_err(buffer_too_small)?;
             }
@@ -246,7 +246,7 @@ impl Host<'_> {
         delay: &mut bool,
         ttl_sec: u32,
         flush: bool,
-    ) -> Result<bool, Error>
+    ) -> Result<bool, NetworkError>
     where
         S: Iterator<Item = &'a str> + Clone,
         T: Iterator<Item = (&'a str, &'a str)> + Clone,
@@ -257,7 +257,7 @@ impl Host<'_> {
         for question in message.question() {
             trace!("Handling question {:?}", debug2format!(question));
 
-            let question = question.map_err(mdns_error)?;
+            let question = question.map_err(invalid_message)?;
 
             replied |= self.answer_one(
                 question.qname(),
@@ -290,7 +290,7 @@ impl Host<'_> {
         additional: &mut AdditionalBuilder<C>,
         ttl_sec: u32,
         flush: bool,
-    ) -> Result<bool, Error>
+    ) -> Result<bool, NetworkError>
     where
         S: Iterator<Item = &'a str> + Clone,
         T: Iterator<Item = (&'a str, &'a str)> + Clone,
@@ -343,7 +343,7 @@ impl Host<'_> {
         delay: &mut bool,
         ttl_sec: u32,
         flush: bool,
-    ) -> Result<bool, Error>
+    ) -> Result<bool, NetworkError>
     where
         N: ToName,
         R: RecordSectionBuilder<C>,
@@ -415,7 +415,7 @@ impl Host<'_> {
         delay: &mut bool,
         ttl_sec: u32,
         flush: bool,
-    ) -> Result<bool, Error>
+    ) -> Result<bool, NetworkError>
     where
         N: ToName,
         R: RecordSectionBuilder<C>,

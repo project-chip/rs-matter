@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -15,9 +15,11 @@
  *    limitations under the License.
  */
 
-//! The error of `rs-matter-dm-core`, and its bridges to the legacy `Error`.
+//! The errors of `rs-matter-dm-core`, and their bridges to the legacy `Error`.
 
+use crate::crypto::{CryptoError, CryptoErrorCode};
 use crate::im::ImStatusErrorCode;
+use crate::persist::PersistError;
 use crate::tlv::{TlvError, TlvErrorCode};
 
 // Only for the bridges to the legacy `Error` below
@@ -27,7 +29,7 @@ rs_matter_utils::error_type!(
     /// The error of the cluster handlers.
     ///
     /// The Interaction Model turns each of these errors into a status in its
-    /// reply to the peer, except `TlvNoSpace`. See [`DmErrorCode`].
+    /// reply to the peer, except `TlvNoSpace` and `NoTransaction`. See [`DmErrorCode`].
     pub DmError, DmErrorCode
 );
 
@@ -37,7 +39,7 @@ rs_matter_utils::error_type!(
 /// to the peer. The Interaction Model picks the status for a TLV error by where
 /// it happened, e.g. `CONSTRAINT_ERROR` when it decodes the value of a write.
 /// `TlvNoSpace` is not reported at all: the Interaction Model splits the reply
-/// into chunks instead.
+/// into chunks instead. Nor is `NoTransaction`: there is nobody to reply to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum DmErrorCode {
@@ -70,7 +72,11 @@ pub enum DmErrorCode {
     TlvNoSpace,
     /// A failure to report to the peer as this status.
     Status(ImStatusErrorCode),
-    // Codes of `DmError`'s own, if it ever needs any, go here
+    // The codes of `DmError`'s own. They must come last, so that the TLV codes
+    // keep their values.
+    /// The transaction that the operation is part of no longer exists, because
+    /// its session was removed while the handler ran. There is nobody to reply to.
+    NoTransaction,
 }
 
 impl From<TlvErrorCode> for DmErrorCode {
@@ -95,11 +101,73 @@ rs_matter_utils::error_from!(
     TlvError => DmError
 );
 
-// TODO: Remove the two bridges below once the cluster handlers in `rs-matter-dm`
-// return `DmError`, and nothing else in `rs-matter-dm-core` returns the legacy
-// `Error`.
+impl From<ImStatusErrorCode> for DmErrorCode {
+    fn from(status: ImStatusErrorCode) -> Self {
+        Self::Status(status)
+    }
+}
 
-/// For the code that still returns the legacy `Error`.
+/// So that a handler can fail with a status directly, e.g.
+/// `Err(ImStatusErrorCode::ConstraintError.into())`.
+impl From<ImStatusErrorCode> for DmError {
+    rs_matter_utils::__error_track_caller! {
+        fn from(status: ImStatusErrorCode) -> Self {
+            Self::new(status.into())
+        }
+    }
+}
+
+impl From<CryptoErrorCode> for DmErrorCode {
+    fn from(code: CryptoErrorCode) -> Self {
+        Self::Status(match code {
+            CryptoErrorCode::NoMemory => ImStatusErrorCode::ResourceExhausted,
+            CryptoErrorCode::InvalidInput | CryptoErrorCode::BufferTooSmall => {
+                ImStatusErrorCode::Failure
+            }
+        })
+    }
+}
+
+// With `alloc` and `backtrace`, the `CryptoError` is kept as the source.
+rs_matter_utils::error_from!(CryptoError => DmError);
+
+rs_matter_utils::error_type!(
+    /// The error of the background job of a handler, [`Handler::run`](crate::Handler::run).
+    ///
+    /// It ends the Interaction Model, and with it the node. The caller can only
+    /// log it and, for example, restart. So it does not say what failed: the
+    /// handler should log that before it returns the error.
+    pub RunError, RunErrorCode
+);
+
+/// The code of a [`RunError`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum RunErrorCode {
+    /// The job cannot go on.
+    Failed,
+}
+
+// With `alloc` and `backtrace`, the error converted is kept as the source.
+rs_matter_utils::error_from!(DmError => RunError, |err| err.convert(RunErrorCode::Failed).into());
+rs_matter_utils::error_from!(PersistError => RunError, |err| err.convert(RunErrorCode::Failed).into());
+
+// TODO: Remove the two bridges of `RunError` together with the legacy `Error`
+
+impl From<RunErrorCode> for ErrorCode {
+    fn from(code: RunErrorCode) -> Self {
+        match code {
+            RunErrorCode::Failed => Self::Failure,
+        }
+    }
+}
+
+rs_matter_utils::error_from!(Error => RunError, |err| err.convert(RunErrorCode::Failed).into());
+
+// TODO: Remove the two bridges below once neither the code that calls the cluster
+// handlers, nor the code that they call, uses the legacy `Error`.
+
+/// For the callers of the cluster handlers, which still return the legacy `Error`.
 ///
 /// A TLV code becomes the legacy code that the same `TlvErrorCode` becomes. A
 /// status becomes its legacy code, or `Failure` if it has none.
@@ -114,6 +182,7 @@ impl From<DmErrorCode> for ErrorCode {
             DmErrorCode::TlvUnexpectedNull => TlvErrorCode::UnexpectedNull.into(),
             DmErrorCode::TlvNoSpace => TlvErrorCode::NoSpace.into(),
             DmErrorCode::Status(status) => status.to_error_code(),
+            DmErrorCode::NoTransaction => ErrorCode::NoSession,
         }
     }
 }
@@ -121,11 +190,14 @@ impl From<DmErrorCode> for ErrorCode {
 // The legacy `Error` is not defined with `error_type!`, but it has a `convert`
 // like the types that are, so `error_from!` works for it too.
 rs_matter_utils::error_from!(
-    /// For the cluster handlers that still return the legacy `Error`.
+    /// For the code that the cluster handlers call, and that still returns the
+    /// legacy `Error`.
     ///
     /// The legacy `NoSpace` becomes `TlvNoSpace`, so that the Interaction Model
     /// still splits the reply into chunks. Every other legacy code becomes the
     /// status it is reported as today (`From<ErrorCode> for ImStatusErrorCode`).
+    /// That includes `NoSession`, which may be about a session to another peer
+    /// that the handler talks to, rather than about the transaction.
     ///
     /// With `alloc` and `backtrace`, the legacy `Error` is kept as the source.
     /// With `error-location`, its places are kept, followed by the place of the
@@ -191,6 +263,49 @@ mod tests {
         }
     }
 
+    /// The status is the one that the legacy `Error` of the same failure has.
+    #[test]
+    fn persist_and_crypto_errors_become_statuses() {
+        use crate::persist::{PersistError, PersistErrorCode};
+
+        for code in [
+            PersistErrorCode::NoSpace,
+            PersistErrorCode::BufferTooSmall,
+            PersistErrorCode::Io,
+            PersistErrorCode::InvalidValue,
+        ] {
+            assert_eq!(
+                DmError::from(PersistError::new(code)).code(),
+                DmError::from(Error::new(code.into())).code(),
+            );
+        }
+
+        for code in [
+            CryptoErrorCode::InvalidInput,
+            CryptoErrorCode::NoMemory,
+            CryptoErrorCode::BufferTooSmall,
+        ] {
+            assert_eq!(
+                DmError::from(CryptoError::new(code)).code(),
+                DmError::from(Error::new(code.into())).code(),
+            );
+        }
+    }
+
+    #[test]
+    fn errors_fail_a_background_job() {
+        use crate::persist::PersistErrorCode;
+
+        for err in [
+            RunError::from(DmError::from(ImStatusErrorCode::Busy)),
+            RunError::from(PersistError::new(PersistErrorCode::Io)),
+            RunError::from(Error::new(ErrorCode::NoNetworkInterface)),
+        ] {
+            assert_eq!(err.code(), RunErrorCode::Failed);
+            assert_eq!(Error::from(err).code(), ErrorCode::Failure);
+        }
+    }
+
     #[test]
     fn bridge_to_legacy_error() {
         let legacy = |code: DmErrorCode| Error::from(DmError::new(code)).code();
@@ -209,6 +324,7 @@ mod tests {
             legacy(DmErrorCode::Status(ImStatusErrorCode::Timeout)),
             ErrorCode::Failure
         );
+        assert_eq!(legacy(DmErrorCode::NoTransaction), ErrorCode::NoSession);
     }
 
     #[test]
@@ -229,6 +345,11 @@ mod tests {
         );
         assert_eq!(
             from_legacy(ErrorCode::InvalidData),
+            DmErrorCode::Status(ImStatusErrorCode::Failure)
+        );
+        // Not `NoTransaction`, as it may be about a session to another peer
+        assert_eq!(
+            from_legacy(ErrorCode::NoSession),
             DmErrorCode::Status(ImStatusErrorCode::Failure)
         );
     }

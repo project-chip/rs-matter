@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -50,7 +50,7 @@ pub use buffer::*;
 pub use cluster::*;
 pub use command::*;
 pub use dataver::*;
-pub use error::{DmError, DmErrorCode};
+pub use error::{DmError, DmErrorCode, RunError, RunErrorCode};
 // For `DmErrorCode::Status`, and for the exported macros that create one
 pub use crate::im::{ImStatusCode, ImStatusErrorCode};
 pub use endpoint::*;

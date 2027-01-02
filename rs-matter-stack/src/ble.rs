@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -85,13 +85,13 @@ mod bluer {
             service_name: &str,
             service_adv: &AdvData,
         ) -> Result<(), Error> {
-            rs_matter_transport::network::btp::bluer::run_peripheral(
+            Ok(rs_matter_transport::network::btp::bluer::run_peripheral(
                 self.0,
                 service_name,
                 service_adv,
                 btp,
             )
-            .await
+            .await?)
         }
     }
 }
@@ -126,14 +126,14 @@ mod bluez {
             service_name: &str,
             service_adv: &AdvData,
         ) -> Result<(), Error> {
-            rs_matter_transport::network::btp::bluez::run_peripheral(
+            Ok(rs_matter_transport::network::btp::bluez::run_peripheral(
                 self.connection,
                 self.adapter_name,
                 service_name,
                 service_adv,
                 btp,
             )
-            .await
+            .await?)
         }
     }
 }
@@ -164,7 +164,7 @@ mod win32 {
             _service_name: &str,
             service_adv: &AdvData,
         ) -> Result<(), Error> {
-            rs_matter_transport::network::btp::win32::run_peripheral(service_adv, btp).await
+            Ok(rs_matter_transport::network::btp::win32::run_peripheral(service_adv, btp).await?)
         }
     }
 }

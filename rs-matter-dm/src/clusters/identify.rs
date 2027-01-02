@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -39,8 +39,9 @@
 use core::pin::pin;
 
 use crate::dm::EndptId;
-use crate::dm::{Cluster, Dataver, HandlerContext, InvokeContext, ReadContext, WriteContext};
-use crate::error::Error;
+use crate::dm::{
+    Cluster, Dataver, DmError, HandlerContext, InvokeContext, ReadContext, RunError, WriteContext,
+};
 use crate::utils::futures::{select, Either};
 use crate::utils::sync::blocking::CellMutex;
 use crate::utils::sync::{MaybeSendSync, Notification};
@@ -321,15 +322,15 @@ where
         self.dataver.changed();
     }
 
-    fn identify_time(&self, _ctx: impl ReadContext) -> Result<u16, Error> {
+    fn identify_time(&self, _ctx: impl ReadContext) -> Result<u16, DmError> {
         Ok(self.remaining())
     }
 
-    fn identify_type(&self, _ctx: impl ReadContext) -> Result<IdentifyTypeEnum, Error> {
+    fn identify_type(&self, _ctx: impl ReadContext) -> Result<IdentifyTypeEnum, DmError> {
         Ok(self.hooks.identify_type())
     }
 
-    fn set_identify_time(&self, ctx: impl WriteContext, value: u16) -> Result<(), Error> {
+    fn set_identify_time(&self, ctx: impl WriteContext, value: u16) -> Result<(), DmError> {
         self.set_identify_time_internal(ctx.attr().endpoint_id, value);
         // The shortcut for "the attribute the framework just wrote": fans
         // out a `notify_attr_changed` for `IdentifyTime`, which
@@ -343,7 +344,7 @@ where
         &self,
         ctx: impl InvokeContext,
         request: IdentifyRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let time = request.identify_time()?;
         self.set_identify_time_internal(ctx.cmd().endpoint_id, time);
         // The Identify command mutates an attribute that lives on the
@@ -358,14 +359,14 @@ where
         &self,
         _ctx: impl InvokeContext,
         request: TriggerEffectRequest<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), DmError> {
         let effect = request.effect_identifier()?;
         let variant = request.effect_variant()?;
         self.hooks.identify(IdentifyAction::Effect(effect, variant));
         Ok(())
     }
 
-    async fn run(&self, ctx: impl HandlerContext) -> Result<(), Error> {
+    async fn run(&self, ctx: impl HandlerContext) -> Result<(), RunError> {
         loop {
             let Some(Session {
                 endpoint_id,

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2025-2026 Project CHIP Authors
+ *    Copyright (c) 2025-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -32,9 +32,9 @@ use zeroconf::service::TMdnsService;
 use zeroconf::txt_record::TTxtRecord;
 use zeroconf::{BrowserEvent, MdnsBrowser, ServiceDiscovery, ServiceType};
 
-use crate::error::{Error, ErrorCode};
 use crate::network::mdns::{DottedName, MdnsRemoteService};
 use crate::network::MatterLocalService;
+use crate::network::NetworkError;
 use crate::utils::futures::{select3, Coalesce};
 use crate::utils::storage;
 use crate::utils::timers::Timer;
@@ -83,7 +83,7 @@ impl ZeroconfMdns {
     ///
     /// # Arguments
     /// - `matter`: A reference to the Matter instance to get mDNS services from.
-    pub async fn run(&mut self, node: &dyn TransportHost) -> Result<(), Error> {
+    pub async fn run(&mut self, node: &dyn TransportHost) -> Result<(), NetworkError> {
         let responder = node.transport().mdns_responder();
         let mut respond = pin!(self.run_respond(node));
         let mut resolve = pin!(Self::run_resolve(node, &responder));
@@ -95,7 +95,7 @@ impl ZeroconfMdns {
     }
 
     /// Publish the local Matter services and keep them in sync with the stack.
-    async fn run_respond(&mut self, node: &dyn TransportHost) -> Result<(), Error> {
+    async fn run_respond(&mut self, node: &dyn TransportHost) -> Result<(), NetworkError> {
         loop {
             node.transport().wait_mdns().await;
 
@@ -120,7 +120,7 @@ impl ZeroconfMdns {
     async fn run_resolve(
         node: &dyn TransportHost,
         responder: &MdnsResponder<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         loop {
             let service = responder.wait_resolve_request().await;
 
@@ -132,7 +132,7 @@ impl ZeroconfMdns {
             let mut parts = service.service_type().trim_start_matches('_').split("._");
             let svc_name = parts.next().unwrap_or("matter");
             let proto = parts.next().unwrap_or("tcp");
-            let service_type = ServiceType::new(svc_name, proto).map_err(mdns_error)?;
+            let service_type = ServiceType::new(svc_name, proto)?;
 
             let (discovered, _stop) = Self::spawn_browser(service_type);
 
@@ -175,7 +175,7 @@ impl ZeroconfMdns {
     async fn run_browse(
         node: &dyn TransportHost,
         responder: &MdnsResponder<'_>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         loop {
             let query = responder.wait_browse_request().await;
 
@@ -183,8 +183,7 @@ impl ZeroconfMdns {
             let service_type = ServiceType::new(
                 service.trim_start_matches('_'),
                 protocol.trim_start_matches('_'),
-            )
-            .map_err(mdns_error)?;
+            )?;
             let (discovered, _stop) = Self::spawn_browser(service_type);
 
             while node.transport().mdns_browse_in_flight() {
@@ -266,7 +265,7 @@ impl ZeroconfMdns {
         &mut self,
         node: &dyn TransportHost,
         services: &HashSet<MatterLocalService>,
-    ) -> Result<(), Error> {
+    ) -> Result<(), NetworkError> {
         for service in services {
             if !self.services.contains_key(service) {
                 info!("Registering mDNS service: {:?}", service);
@@ -313,7 +312,10 @@ struct SendableZeroconfMdnsService {
 
 impl SendableZeroconfMdnsService {
     /// Create a new `SendableZeroconfMdnsService` from a `MatterLocalService`.
-    fn new(node: &dyn TransportHost, mdns_service: &MatterLocalService) -> Result<Self, Error> {
+    fn new(
+        node: &dyn TransportHost,
+        mdns_service: &MatterLocalService,
+    ) -> Result<Self, NetworkError> {
         // Scratch buffer for expanding `MatterLocalService` into a `MdnsLocalService` view —
         // the strings (name, subtypes, TXT values) are formatted into this buffer.
         let mut buf = [0u8; 512];
@@ -333,9 +335,9 @@ impl SendableZeroconfMdnsService {
             .collect();
 
         let service_type = if !subtypes.is_empty() {
-            ServiceType::with_sub_types(service_name, protocol, subtypes).map_err(mdns_error)?
+            ServiceType::with_sub_types(service_name, protocol, subtypes)?
         } else {
-            ServiceType::new(service_name, protocol).map_err(mdns_error)?
+            ServiceType::new(service_name, protocol)?
         };
 
         let txt_kvs = service
@@ -376,13 +378,13 @@ impl SendableZeroconfMdnsService {
 
     /// Register the service and poll it. Returns `Ok` once told to stop, and an error if the
     /// registration fails or is lost.
-    fn run_once(&self, receiver: &Receiver<()>) -> Result<(), Error> {
+    fn run_once(&self, receiver: &Receiver<()>) -> Result<(), NetworkError> {
         let mut mdns_service = zeroconf::MdnsService::new(self.service_type.clone(), self.port);
 
         let mut txt_record = zeroconf::TxtRecord::new();
         for (k, v) in &self.txt_kvs {
             trace!("mDNS TXT key {} val {}", k, v);
-            txt_record.insert(k, v).map_err(mdns_error)?;
+            txt_record.insert(k, v)?;
         }
 
         // Polling does not fail when Avahi goes away. This callback could tell, but
@@ -397,18 +399,16 @@ impl SendableZeroconfMdnsService {
             }
         }));
 
-        let event_loop = mdns_service.register().map_err(mdns_error)?;
+        let event_loop = mdns_service.register()?;
 
         // Stop on a sent `()` or on disconnect (the `MdnsEntry` was dropped);
         // see the matching note in `spawn_browser`.
         while matches!(receiver.try_recv(), Err(TryRecvError::Empty)) {
             if let Ok(e) = failed.try_recv() {
-                return Err(mdns_error(e));
+                return Err(e.into());
             }
 
-            event_loop
-                .poll(Duration::from_secs(1))
-                .map_err(mdns_error)?;
+            event_loop.poll(Duration::from_secs(1))?;
         }
 
         Ok(())
@@ -425,9 +425,4 @@ impl Drop for MdnsEntry {
             error!("Deregistering mDNS entry failed: {}", debug2format!(e));
         }
     }
-}
-
-/// Map the errors of `zeroconf`
-fn mdns_error(e: zeroconf::error::Error) -> Error {
-    Error::new_with_details(ErrorCode::MdnsError, Box::new(e))
 }

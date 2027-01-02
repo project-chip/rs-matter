@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -19,20 +19,19 @@
 
 use core::fmt::Debug;
 
-use either::Either;
-
 use crate::basic_info::RegulatoryLocationType;
 use crate::clusters::basic_info::random_setting;
 use crate::dm::{
-    Cluster, Dataver, HandlerContext, InvokeContext, LifecycleOp, OperationContext, ReadContext,
-    WriteContext,
+    Cluster, Dataver, DmError, HandlerContext, InvokeContext, LifecycleOp, OperationContext,
+    ReadContext, WriteContext,
 };
 use crate::error::{Error, ErrorCode};
 use crate::fabric::FabricPersist;
 use crate::failsafe::{FailSafe, FailSafeError, FailSafeErrorCode};
-use crate::persist::Persist;
+use crate::im::ImStatusErrorCode;
+use crate::persist::{Persist, PersistError};
 use crate::sc::pase::MAX_COMM_WINDOW_TIMEOUT_SECS;
-use crate::tlv::{Nullable, Octets, OctetsBuilder, TLVBuilderParent};
+use crate::tlv::{Nullable, Octets, OctetsBuilder, TLVBuilderParent, TlvError};
 use crate::transport::session::SessionMode;
 use crate::utils::sync::MaybeSendSync;
 use crate::{except, with, Matter, MatterState};
@@ -40,40 +39,73 @@ use rs_matter_node::Transaction as _;
 
 pub use crate::dm::clusters::decl::general_commissioning::*;
 
-/// Mapping of the results of the commissioning operations to their error codes
-trait CommissioningErrorMap: Sized {
-    fn map(result: Result<(), Error>) -> Result<Self, Error>;
-
-    fn map_result<T>(result: Result<T, Error>) -> Result<Either<T, Self>, Error>;
-
-    fn ok<T>(value: Either<T, Self>) -> Self;
+/// The failure of a command that its cluster answers either with a status code of
+/// its own, `S`, or with an IM status.
+pub(crate) enum CmdError<S> {
+    /// Answer with this status code of the cluster.
+    Status(S),
+    /// Fail the command with this error.
+    Other(DmError),
 }
 
-impl CommissioningErrorMap for CommissioningErrorEnum {
-    fn map(result: Result<(), Error>) -> Result<Self, Error> {
-        Self::map_result(result).map(Self::ok)
-    }
-
-    fn map_result<T>(result: Result<T, Error>) -> Result<Either<T, Self>, Error> {
+impl<S> CmdError<S> {
+    /// The status code to answer `result` with, where `ok` stands for success, or
+    /// the error to fail the command with.
+    pub(crate) fn status(result: Result<(), Self>, ok: S) -> Result<S, DmError> {
         match result {
-            Ok(value) => Ok(Either::Left(value)),
-            Err(err) => match err.code() {
-                ErrorCode::Busy | ErrorCode::NocInvalidFabricIndex => {
-                    Ok(Either::Right(Self::BusyWithOtherAdmin))
-                }
-                ErrorCode::GennCommInvalidAuthentication => {
-                    Ok(Either::Right(Self::InvalidAuthentication))
-                }
-                ErrorCode::FailSafeRequired => Ok(Either::Right(Self::NoFailSafe)),
-                _ => Err(err),
-            },
+            Ok(()) => Ok(ok),
+            Err(Self::Status(status)) => Ok(status),
+            Err(Self::Other(err)) => Err(err),
         }
     }
+}
 
-    fn ok<T>(value: Either<T, Self>) -> Self {
-        match value {
-            Either::Left(_) => Self::OK,
-            Either::Right(code) => code,
+impl<S> From<DmError> for CmdError<S> {
+    fn from(err: DmError) -> Self {
+        Self::Other(err)
+    }
+}
+
+impl<S> From<TlvError> for CmdError<S> {
+    rs_matter_utils::__error_track_caller! {
+        fn from(err: TlvError) -> Self {
+            Self::Other(err.into())
+        }
+    }
+}
+
+impl<S> From<PersistError> for CmdError<S> {
+    rs_matter_utils::__error_track_caller! {
+        fn from(err: PersistError) -> Self {
+            Self::Other(err.into())
+        }
+    }
+}
+
+// TODO: Remove together with the legacy `Error`
+impl<S> From<Error> for CmdError<S> {
+    rs_matter_utils::__error_track_caller! {
+        fn from(err: Error) -> Self {
+            Self::Other(err.into())
+        }
+    }
+}
+
+impl From<FailSafeError> for CmdError<CommissioningErrorEnum> {
+    rs_matter_utils::__error_track_caller! {
+        fn from(err: FailSafeError) -> Self {
+            match err.code() {
+                FailSafeErrorCode::Busy | FailSafeErrorCode::ArmedForOtherFabric => {
+                    Self::Status(CommissioningErrorEnum::BusyWithOtherAdmin)
+                }
+                FailSafeErrorCode::InvalidAuthentication => {
+                    Self::Status(CommissioningErrorEnum::InvalidAuthentication)
+                }
+                FailSafeErrorCode::FailSafeRequired => {
+                    Self::Status(CommissioningErrorEnum::NoFailSafe)
+                }
+                _ => Self::Other(err.into()),
+            }
         }
     }
 }
@@ -203,21 +235,6 @@ impl<'a> GenCommHandler<'a> {
             .with_state(|state| state.failsafe.set_max_cumulative_secs(secs));
     }
 
-    /// Execute the provided closure after checking that the failsafe is armed for the
-    /// fabric of this session.
-    ///
-    /// If the check fail, an appropriate error is returned.
-    pub(crate) fn with_armed_failsafe<'m, F, T>(
-        matter: &'m Matter<'m>,
-        ctx: impl OperationContext,
-        f: F,
-    ) -> Result<T, Error>
-    where
-        F: FnOnce(&mut MatterState, &mut dyn FnMut()) -> Result<T, Error>,
-    {
-        Self::with_armed_failsafe_ex(matter, ctx, f)
-    }
-
     /// Return whether the supplied `NewRegulatoryConfig` value is allowed
     /// given the device's `LocationCapability`. Mirrors the matrix in Matter
     /// Core spec.
@@ -240,37 +257,36 @@ impl<'a> GenCommHandler<'a> {
     ///
     /// A fail-safe armed by another fabric fails with `InvalidAuthentication`,
     /// the status that the General Commissioning cluster gives for it.
-    // Not inlined, so that `with_armed_failsafe_ex`, which is generic and is
+    // Not inlined, so that `with_armed_failsafe`, which is generic and is
     // copied for each command that calls it, does not copy this too.
     #[inline(never)]
-    fn check_armed(failsafe: &FailSafe, session_mode: &SessionMode) -> Result<(), Error> {
-        failsafe.check_armed(session_mode).map_err(|err| -> Error {
-            match err.code() {
+    fn check_armed(failsafe: &FailSafe, session_mode: &SessionMode) -> Result<(), FailSafeError> {
+        failsafe
+            .check_armed(session_mode)
+            .map_err(|err| match err.code() {
                 FailSafeErrorCode::ArmedForOtherFabric => {
-                    FailSafeError::from(err.convert(FailSafeErrorCode::InvalidAuthentication))
-                        .into()
+                    err.convert(FailSafeErrorCode::InvalidAuthentication).into()
                 }
-                _ => err.into(),
-            }
-        })
+                _ => err,
+            })
     }
 
     /// Execute the provided closure after checking that the failsafe is armed for the
     /// fabric of this session.
     ///
-    /// If the check fail, an appropriate error is returned.
-    pub(crate) fn with_armed_failsafe_ex<'m, F, T, E>(
+    /// If the check fails, an appropriate error is returned.
+    pub(crate) fn with_armed_failsafe<'m, F, T, E>(
         matter: &'m Matter<'m>,
         ctx: impl OperationContext,
         f: F,
     ) -> Result<T, E>
     where
         F: FnOnce(&mut MatterState, &mut dyn FnMut()) -> Result<T, E>,
-        E: From<Error>,
+        E: From<DmError> + From<FailSafeError>,
     {
         let mut notify_mdns = || matter.transport().notify_comm_window_changed();
 
-        ctx.transaction_id().with_state_ex(matter, |state| {
+        ctx.transaction_id().with_state(matter, |state| {
             let sess = ctx.transaction_id().session(state.sessions);
 
             Self::check_armed(state.failsafe, sess.get_session_mode())?;
@@ -311,7 +327,7 @@ impl ClusterHandler for GenCommHandler<'_> {
         self.dataver.changed();
     }
 
-    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), Error> {
+    fn lifecycle(&self, ctx: impl HandlerContext, op: LifecycleOp) -> Result<(), DmError> {
         // Before any fail-safe is armed, including the one a PASE session arms
         if matches!(op, LifecycleOp::Startup) {
             self.apply_max_cumulative_failsafe();
@@ -335,12 +351,12 @@ impl ClusterHandler for GenCommHandler<'_> {
         Ok(())
     }
 
-    fn breadcrumb(&self, ctx: impl ReadContext) -> Result<u64, Error> {
+    fn breadcrumb(&self, ctx: impl ReadContext) -> Result<u64, DmError> {
         ctx.transaction_id()
             .with_state(self.matter, |state| Ok(state.failsafe.breadcrumb()))
     }
 
-    fn set_breadcrumb(&self, ctx: impl WriteContext, value: u64) -> Result<(), Error> {
+    fn set_breadcrumb(&self, ctx: impl WriteContext, value: u64) -> Result<(), DmError> {
         ctx.transaction_id().with_state(self.matter, |state| {
             state.failsafe.set_breadcrumb(value);
 
@@ -352,7 +368,7 @@ impl ClusterHandler for GenCommHandler<'_> {
         &self,
         _ctx: impl ReadContext,
         builder: BasicCommissioningInfoBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         Ok(builder
             .fail_safe_expiry_length_seconds(self.commissioning_policy.failsafe_expiry_len_secs())?
             .max_cumulative_failsafe_seconds(self.commissioning_policy.failsafe_max_cml_secs())?
@@ -362,7 +378,7 @@ impl ClusterHandler for GenCommHandler<'_> {
     fn regulatory_config(
         &self,
         ctx: impl ReadContext,
-    ) -> Result<RegulatoryLocationTypeEnum, Error> {
+    ) -> Result<RegulatoryLocationTypeEnum, DmError> {
         // Until `SetRegulatoryConfig` stores an explicit value, report
         // `LocationCapability` - per the Matter Core spec that is the
         // default of `RegulatoryConfig`.
@@ -378,11 +394,11 @@ impl ClusterHandler for GenCommHandler<'_> {
     fn location_capability(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<RegulatoryLocationTypeEnum, Error> {
+    ) -> Result<RegulatoryLocationTypeEnum, DmError> {
         Ok(self.commissioning_policy.location_cap())
     }
 
-    fn supports_concurrent_connection(&self, _ctx: impl ReadContext) -> Result<bool, Error> {
+    fn supports_concurrent_connection(&self, _ctx: impl ReadContext) -> Result<bool, DmError> {
         Ok(self.commissioning_policy.concurrent_connection_supported())
     }
 
@@ -390,7 +406,7 @@ impl ClusterHandler for GenCommHandler<'_> {
         &self,
         ctx: impl ReadContext,
         builder: OctetsBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         // The 8-byte, big-endian encoding of the stable random identifier.
         // The same byte sequence is what a Recovery Node would carry in its
         // BLE Network-Recovery advertisement (see `RecoveryAdvData`).
@@ -404,7 +420,7 @@ impl ClusterHandler for GenCommHandler<'_> {
     fn network_recovery_reason(
         &self,
         _ctx: impl ReadContext,
-    ) -> Result<Nullable<NetworkRecoveryReasonEnum>, Error> {
+    ) -> Result<Nullable<NetworkRecoveryReasonEnum>, DmError> {
         // Matter Core Spec 11.10.6.12: this attribute is null whenever the
         // node is not undergoing a Network Recovery flow. rs-matter core never
         // autonomously enters recovery mode (the flow is a platform-layer
@@ -417,7 +433,7 @@ impl ClusterHandler for GenCommHandler<'_> {
         ctx: impl InvokeContext,
         request: ArmFailSafeRequest<'_>,
         response: ArmFailSafeResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         let expiry_length_seconds = request.expiry_length_seconds()?;
 
         info!(
@@ -438,39 +454,45 @@ impl ClusterHandler for GenCommHandler<'_> {
             let notify_mdns = || self.matter.transport().notify_comm_window_changed();
             let notify_change = |endpt_id, clust_id| ctx.notify_cluster_changed(endpt_id, clust_id);
 
-            CommissioningErrorEnum::map(ctx.transaction_id().with_state(self.matter, |state| {
-                let sess = ctx.transaction_id().session(state.sessions);
-                let pase_sess_id =
-                    matches!(sess.get_session_mode(), SessionMode::Pase { .. }).then(|| sess.id());
+            CmdError::status(
+                ctx.transaction_id().with_state(self.matter, |state| {
+                    let sess = ctx.transaction_id().session(state.sessions);
+                    let pase_sess_id = matches!(sess.get_session_mode(), SessionMode::Pase { .. })
+                        .then(|| sess.id());
 
-                expiry = state.failsafe.expire(
-                    state.fabrics,
-                    || {
-                        state.sessions.remove_pase(pase_sess_id);
-                    },
-                    ctx.kv(),
-                    notify_mdns,
-                    notify_change,
-                )?;
+                    expiry = state.failsafe.expire(
+                        state.fabrics,
+                        || {
+                            state.sessions.remove_pase(pase_sess_id);
+                        },
+                        ctx.kv(),
+                        notify_mdns,
+                        notify_change,
+                    )?;
 
-                Ok(())
-            }))?
+                    Ok(())
+                }),
+                CommissioningErrorEnum::OK,
+            )?
         } else {
-            CommissioningErrorEnum::map(ctx.transaction_id().with_state(self.matter, |state| {
-                let sess = ctx.transaction_id().session(state.sessions);
+            CmdError::status(
+                ctx.transaction_id().with_state(self.matter, |state| {
+                    let sess = ctx.transaction_id().session(state.sessions);
 
-                // Also here, for a node whose handlers never saw `Startup`
-                state
-                    .failsafe
-                    .set_max_cumulative_secs(self.commissioning_policy.failsafe_max_cml_secs());
+                    // Also here, for a node whose handlers never saw `Startup`
+                    state
+                        .failsafe
+                        .set_max_cumulative_secs(self.commissioning_policy.failsafe_max_cml_secs());
 
-                Ok(state.failsafe.arm(
-                    expiry_length_seconds,
-                    request.breadcrumb()?,
-                    sess.get_session_mode(),
-                    state.pase.comm_window().is_some(),
-                )?)
-            }))?
+                    Ok(state.failsafe.arm(
+                        expiry_length_seconds,
+                        request.breadcrumb()?,
+                        sess.get_session_mode(),
+                        state.pase.comm_window().is_some(),
+                    )?)
+                }),
+                CommissioningErrorEnum::OK,
+            )?
         };
 
         self.matter.transport().notify_timeouts_changed();
@@ -493,12 +515,12 @@ impl ClusterHandler for GenCommHandler<'_> {
         ctx: impl InvokeContext,
         request: SetRegulatoryConfigRequest<'_>,
         response: SetRegulatoryConfigResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Got Set Regulatory Config Request");
 
         let country_code = request.country_code()?;
         if country_code.len() != 2 {
-            return Err(ErrorCode::ConstraintError.into());
+            return Err(ImStatusErrorCode::ConstraintError.into());
         }
 
         // Per Matter Core spec, `NewRegulatoryConfig`
@@ -529,18 +551,17 @@ impl ClusterHandler for GenCommHandler<'_> {
 
         let mut persist = Persist::new(ctx.kv());
 
-        let status =
-            CommissioningErrorEnum::map(ctx.transaction_id().with_state(self.matter, |state| {
-                state.basic_info_settings.set_location(country_code);
-                state.basic_info_settings.location_type =
-                    Some(regulatory_location_from_cluster(location_type));
+        ctx.transaction_id().with_state(self.matter, |state| {
+            state.basic_info_settings.set_location(country_code);
+            state.basic_info_settings.location_type =
+                Some(regulatory_location_from_cluster(location_type));
 
-                state.failsafe.set_breadcrumb(breadcrumb);
+            state.failsafe.set_breadcrumb(breadcrumb);
 
-                state.basic_info_settings.store_persist(&mut persist)?;
+            state.basic_info_settings.store_persist(&mut persist)?;
 
-                Ok(())
-            }))?;
+            Ok::<_, DmError>(())
+        })?;
 
         persist.run()?;
 
@@ -548,14 +569,17 @@ impl ClusterHandler for GenCommHandler<'_> {
         // and Basic Information (Location) on the same endpoint
         ctx.notify_own_endpoint_changed();
 
-        Ok(response.error_code(status)?.debug_text("")?.end()?)
+        Ok(response
+            .error_code(CommissioningErrorEnum::OK)?
+            .debug_text("")?
+            .end()?)
     }
 
     fn handle_commissioning_complete<P: TLVBuilderParent>(
         &self,
         ctx: impl InvokeContext,
         response: CommissioningCompleteResponseBuilder<P>,
-    ) -> Result<P, Error> {
+    ) -> Result<P, DmError> {
         info!("Got Commissioning Complete Request");
 
         let notify_change = |endpt_id, clust_id| ctx.notify_cluster_changed(endpt_id, clust_id);
@@ -563,10 +587,8 @@ impl ClusterHandler for GenCommHandler<'_> {
         // The commissioning fails rather than succeeding without the fabric
         let mut persist = FabricPersist::strict(ctx.kv());
 
-        let status = CommissioningErrorEnum::map(Self::with_armed_failsafe(
-            self.matter,
-            &ctx,
-            |state, notify_mdns| {
+        let status = CmdError::status(
+            Self::with_armed_failsafe(self.matter, &ctx, |state, notify_mdns| {
                 let sess = ctx.transaction_id().session(state.sessions);
                 // Spec: on
                 // `CommissioningComplete` the PASE session SHALL be
@@ -599,7 +621,7 @@ impl ClusterHandler for GenCommHandler<'_> {
                 state.failsafe.disarm_with(
                     sess.get_session_mode(),
                     state.fabrics,
-                    |fabric| -> Result<(), Error> {
+                    |fabric| -> Result<(), CmdError<_>> {
                         persist.store_next_fab_idx(next_fab_idx)?;
                         Ok(persist.store(fabric)?)
                     },
@@ -610,8 +632,9 @@ impl ClusterHandler for GenCommHandler<'_> {
                 self.matter.transport().notify_session_removed();
 
                 Ok(())
-            },
-        ))?;
+            }),
+            CommissioningErrorEnum::OK,
+        )?;
 
         persist.run()?;
 
@@ -637,8 +660,8 @@ impl ClusterHandler for GenCommHandler<'_> {
         _ctx: impl InvokeContext,
         _request: SetTCAcknowledgementsRequest<'_>,
         _response: SetTCAcknowledgementsResponseBuilder<P>,
-    ) -> Result<P, Error> {
-        Err(ErrorCode::CommandNotFound.into())
+    ) -> Result<P, DmError> {
+        Err(ImStatusErrorCode::UnsupportedCommand.into())
     }
 }
 
@@ -674,5 +697,57 @@ fn regulatory_location_to_cluster(location: RegulatoryLocationType) -> Regulator
         RegulatoryLocationType::Indoor => RegulatoryLocationTypeEnum::Indoor,
         RegulatoryLocationType::Outdoor => RegulatoryLocationTypeEnum::Outdoor,
         RegulatoryLocationType::IndoorOutdoor => RegulatoryLocationTypeEnum::IndoorOutdoor,
+    }
+}
+
+#[cfg(test)]
+#[cfg_attr(coverage_nightly, coverage(off))]
+mod tests {
+    use crate::dm::DmErrorCode;
+    use crate::fabric::FabricErrorCode;
+
+    use super::*;
+
+    #[test]
+    fn failsafe_errors_are_answered_as_the_cluster_defines() {
+        let status = |code: FailSafeErrorCode| {
+            CmdError::status(
+                Err(FailSafeError::new(code).into()),
+                CommissioningErrorEnum::OK,
+            )
+            .map_err(|err| err.code())
+        };
+
+        for (code, expected) in [
+            (
+                FailSafeErrorCode::Busy,
+                CommissioningErrorEnum::BusyWithOtherAdmin,
+            ),
+            (
+                FailSafeErrorCode::ArmedForOtherFabric,
+                CommissioningErrorEnum::BusyWithOtherAdmin,
+            ),
+            (
+                FailSafeErrorCode::InvalidAuthentication,
+                CommissioningErrorEnum::InvalidAuthentication,
+            ),
+            (
+                FailSafeErrorCode::FailSafeRequired,
+                CommissioningErrorEnum::NoFailSafe,
+            ),
+        ] {
+            assert_eq!(status(code), Ok(expected), "{code:?}");
+        }
+
+        // Not a status of the cluster
+        assert_eq!(
+            status(FailSafeErrorCode::Fabric(FabricErrorCode::NotFound)),
+            Err(DmErrorCode::Status(ImStatusErrorCode::NotFound))
+        );
+
+        assert_eq!(
+            CmdError::status(Ok(()), CommissioningErrorEnum::OK).map_err(|err| err.code()),
+            Ok(CommissioningErrorEnum::OK)
+        );
     }
 }
