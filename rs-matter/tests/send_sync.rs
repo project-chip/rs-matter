@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2026 Project CHIP Authors
+ *    Copyright (c) 2026-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -46,6 +46,15 @@ use rs_matter::respond::DefaultResponder;
 use rs_matter::sc::ExchangeInitiator as _;
 use rs_matter::transport::exchange::Exchange;
 use rs_matter::transport::network::mdns::builtin::{BuiltinMdns, Host};
+#[cfg(all(feature = "zbus", unix))]
+use rs_matter::transport::network::{
+    btp::AdvData,
+    mdns::CommissionableFilter,
+    paftp::{
+        wpa_supp::{self, Subscription},
+        Paftp,
+    },
+};
 use rs_matter::transport::network::{Address, Ipv4Addr};
 use rs_matter::transport::MatterBuffers;
 use rs_matter::utils::init::InitMaybeUninit;
@@ -200,6 +209,38 @@ fn download_future_is_send<C: Crypto + 'static>(matter: &'static Matter<'static>
         let mut reader = exchange.download(b"image", None, 1024).await?;
 
         reader.read(&mut [0; 16]).await
+    });
+}
+
+/// The futures of the Wi-Fi PAF driver. Only compiled, as it takes a D-Bus connection to call it.
+#[cfg(all(feature = "zbus", unix))]
+#[allow(dead_code)]
+fn wifi_paf_futures_are_send(
+    connection: &'static rs_matter::utils::zbus::Connection,
+    adv_data: &'static AdvData,
+    filter: &'static CommissionableFilter,
+    paftp: &'static Paftp,
+) {
+    assert_spawnable(&wpa_supp::run_publisher(
+        connection,
+        "wlan0",
+        Default::default(),
+        adv_data,
+        paftp,
+    ));
+    assert_spawnable(&wpa_supp::scan(
+        connection,
+        "wlan0",
+        wpa_supp::DEFAULT_FREQ,
+        filter,
+        1,
+        |_| Some(()),
+    ));
+    assert_spawnable(&async move {
+        Subscription::new(connection, "wlan0", wpa_supp::DEFAULT_FREQ, filter, 1)
+            .await?
+            .run(paftp)
+            .await
     });
 }
 

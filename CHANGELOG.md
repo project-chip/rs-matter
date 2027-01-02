@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
+* New: `transport::network::paftp::Paftp`, the platform-neutral part of commissioning over Wi-Fi Public Action Frames (PAF), for both the commissioner and the commissionee (#756). `paftp::wpa_supp` is its driver for Linux, over the D-Bus API of a wpa-supplicant built with `CONFIG_NAN_USD`
+  * Breaking: `Address` has a new variant, `Address::Paf`
 * Breaking: `rs-matter-transport` returns errors of its own rather than the legacy `Error`. The networks (UDP, TCP, BTP) and mDNS return `NetworkError`, the exchanges and the sessions return `TransportError`, the message headers return `PacketError`, and the IM client returns `ImClientError`. All convert to `Error`, so `?` into a `Result<_, Error>` still compiles (#760)
   * Breaking: the implementations of `NetworkSend`, `NetworkReceive`, `NetworkMulticast`, `TcpNetworkSockets` and their sockets return `NetworkError`. An error of the operating system or the driver is `NetworkErrorCode::Platform`
   * Breaking: `Exchange::send_with` takes a closure with any error type that `TransportError` converts to. When its result is used with `?`, the closure has to name its error, e.g. `Ok::<_, Error>(..)`

@@ -144,7 +144,7 @@ jobs:
 
       - name: Test - Send Sync
         if: matrix.features == 'os' && matrix.crypto-backend == 'rustcrypto'
-        run: cd rs-matter; cargo test --features send-sync --test send_sync
+        run: cd rs-matter; cargo test --features send-sync,zbus --test send_sync
 
       - name: Test - Stack Send Sync
         if: matrix.features == 'os' && matrix.crypto-backend == 'rustcrypto'
@@ -153,6 +153,11 @@ jobs:
       - name: Test - Astro mDNS
         if: matrix.features == 'os' && matrix.crypto-backend == 'rustcrypto'
         run: cargo test -p rs-matter-transport --lib --features astro-dnssd -- network::mdns::astro::tests
+
+      # Against simulated `wpa-supplicant`s, without a D-Bus daemon
+      - name: Test - Wi-Fi PAF
+        if: matrix.features == 'os' && matrix.crypto-backend == 'rustcrypto'
+        run: cargo test -p rs-matter-transport --lib --features zbus -- network::paftp::wpa_supp
 
       - name: Test - Large Buffers
         if: matrix.features == 'os' && matrix.crypto-backend == 'rustcrypto'

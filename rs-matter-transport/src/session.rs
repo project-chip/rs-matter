@@ -79,6 +79,10 @@ const TCP_RX_TIMEOUT_MS: u64 = 30_000;
 /// spec allows a commissioning step at least 30 seconds.
 const BTP_RX_TIMEOUT_MS: u64 = 30_000;
 
+/// Receive timeout for a PAFTP (Wi-Fi PAF) session, for the same reasons as
+/// `BTP_RX_TIMEOUT_MS`.
+const PAFTP_RX_TIMEOUT_MS: u64 = 30_000;
+
 pub const ATT_CHALLENGE_LEN: usize = 16;
 
 canon!(
@@ -645,11 +649,12 @@ impl Session {
     /// `isFirstMessageOnExchange` flag.
     ///
     /// Non-UDP transports derive nothing: TCP is a reliable stream with no MRP
-    /// ladder to account for, and BTP carries its own acknowledgement timeout.
+    /// ladder to account for, and BTP and PAFTP carry their own acknowledgement timeout.
     pub(crate) fn rx_timeout_ms(&self, local_active_interval_ms: u32) -> u64 {
         match self.peer_addr {
             Address::Tcp(_) => TCP_RX_TIMEOUT_MS,
             Address::Btp(_) => BTP_RX_TIMEOUT_MS,
+            Address::Paf(_) => PAFTP_RX_TIMEOUT_MS,
             Address::Udp(_) => {
                 // Outbound: our message reaching the peer, paced by the peer's own
                 // retry configuration, and allowed to fall back to its idle

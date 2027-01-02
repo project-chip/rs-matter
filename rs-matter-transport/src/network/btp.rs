@@ -35,7 +35,7 @@ use crate::utils::timers::{Instant, Timer};
 pub use gatt::*;
 
 mod gatt;
-mod session;
+pub(crate) mod session;
 
 /// The maximum size of a BTP segment.
 pub(crate) const MAX_BTP_SEGMENT_SIZE: usize = 244;

@@ -1,6 +1,6 @@
 /*
  *
- *    Copyright (c) 2024-2026 Project CHIP Authors
+ *    Copyright (c) 2024-2027 Project CHIP Authors
  *
  *    Licensed under the Apache License, Version 2.0 (the "License");
  *    you may not use this file except in compliance with the License.
@@ -28,6 +28,8 @@ const AD_TYPE_SERVICE_DATA_UUID16: u8 = 0x16;
 /// (the bytes _following_ the 2-byte service UUID16 in the AD2 record), as per
 /// the Matter Core spec, section "5.4.2.5.6. Advertising Data".
 const MATTER_SERVICE_DATA_PAYLOAD_LEN: usize = 8;
+/// The length, in bytes, of the service info published over Wi-Fi PAF.
+pub const PAF_SERVICE_INFO_LEN: usize = 7;
 /// The Matter BLE advertisement OpCode designating a commissionable device.
 const MATTER_ADV_OPCODE_COMMISSIONABLE: u8 = 0x00;
 /// The Matter BLE advertisement OpCode designating a node in Network Recovery mode.
@@ -101,6 +103,17 @@ impl AdvData {
         Self {
             vid: dev_det.vid,
             pid: dev_det.pid,
+            discriminator,
+            additional_data: false,
+        }
+    }
+
+    /// Create an instance which only carries a discriminator, for looking for a device.
+    #[cfg(all(feature = "zbus", unix))]
+    pub(crate) const fn for_discriminator(discriminator: u16) -> Self {
+        Self {
+            vid: 0,
+            pid: 0,
             discriminator,
             additional_data: false,
         }
@@ -238,6 +251,46 @@ impl AdvData {
             pid,
             discriminator,
             additional_data,
+        })
+    }
+
+    /// The service info with which the same data is published over Wi-Fi PAF.
+    ///
+    /// Unlike in the BLE advertising data, the Product ID comes before the Vendor ID. This is
+    /// the order of the C++ SDK. The specification has the Vendor ID first, but the plan is to
+    /// correct it (project-chip/connectedhomeip#74291).
+    pub fn paf_service_info(&self) -> [u8; PAF_SERVICE_INFO_LEN] {
+        let [disc_lo, disc_hi] = self.discriminator.to_le_bytes();
+        let [vid_lo, vid_hi] = self.vid.to_le_bytes();
+        let [pid_lo, pid_hi] = self.pid.to_le_bytes();
+
+        [
+            MATTER_ADV_OPCODE_COMMISSIONABLE,
+            disc_lo,
+            disc_hi,
+            pid_lo,
+            pid_hi,
+            vid_lo,
+            vid_hi,
+        ]
+    }
+
+    /// Parse the service info published over Wi-Fi PAF, as produced by
+    /// [`AdvData::paf_service_info`].
+    ///
+    /// Returns `None` if it is not the one of a commissionable Matter device.
+    pub fn parse_paf_service_info(info: &[u8]) -> Option<Self> {
+        let &[MATTER_ADV_OPCODE_COMMISSIONABLE, disc_lo, disc_hi, pid_lo, pid_hi, vid_lo, vid_hi, ..] =
+            info
+        else {
+            return None;
+        };
+
+        Some(Self {
+            vid: u16::from_le_bytes([vid_lo, vid_hi]),
+            pid: u16::from_le_bytes([pid_lo, pid_hi]),
+            discriminator: u16::from_le_bytes([disc_lo, disc_hi]) & 0x0FFF,
+            additional_data: false,
         })
     }
 
